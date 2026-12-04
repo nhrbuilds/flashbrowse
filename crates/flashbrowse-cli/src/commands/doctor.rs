@@ -4,7 +4,7 @@
 //! is the cache writable, is there disk/memory headroom, are there stale
 //! sessions or orphaned browsers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use flashbrowse_core::{BrowserEngine, EngineSession, EngineSessionConfig, SessionConfig};
 use serde_json::json;
@@ -316,7 +316,7 @@ fn first_line(text: &str) -> String {
 /// Uses `df -m` (1 MiB blocks), which is portable across GNU coreutils and
 /// BSD/macOS, and locates the "Available"/"Avail" column from the header
 /// instead of assuming a fixed index.
-fn fs_free_mb(path: &PathBuf) -> Option<u64> {
+fn fs_free_mb(path: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         let out = std::process::Command::new("df")
