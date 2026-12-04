@@ -193,6 +193,17 @@ fn firefox_available(test_name: &str) -> bool {
     }
 }
 
+/// Firefox launches spawn a full browser process plus the WebDriver BiDi
+/// handshake; the suite runs one launch per test, so launches must not race
+/// each other on a loaded CI runner.
+static FIREFOX_SESSION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_firefox_session() -> std::sync::MutexGuard<'static, ()> {
+    FIREFOX_SESSION_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[test]
 fn persistent_session_survives_cli_exit_and_accepts_act() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
@@ -251,6 +262,7 @@ fn firefox_persistent_session_recovers_after_invalid_action_id() {
         return;
     }
 
+    let _ff_session_guard = lock_firefox_session();
     let bin = env!("CARGO_BIN_EXE_flashbrowse");
     let session_id = format!("test-firefox-persist-{}", std::process::id());
     let _guard = SessionGuard {
@@ -496,6 +508,7 @@ fn firefox_open_keeps_caller_profile_preferences_unchanged() {
         return;
     }
 
+    let _ff_session_guard = lock_firefox_session();
     let bin = env!("CARGO_BIN_EXE_flashbrowse");
     let session_id = format!("test-firefox-profile-{}", std::process::id());
     let profile = std::env::temp_dir().join(&session_id);
