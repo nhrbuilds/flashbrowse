@@ -83,9 +83,9 @@ impl CdpSession {
         );
         if let Ok(r) = title_r {
             if let Some(Value::String(s)) = r.result.value {
-                if !s.is_empty() {
-                    self.title = s;
-                }
+                // An empty title is a valid answer: the header must describe
+                // the current document, not the previous one.
+                self.title = s;
             }
         }
         if let Ok(r) = url_r {

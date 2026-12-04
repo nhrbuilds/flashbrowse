@@ -3,9 +3,7 @@ use super::*;
 impl BidiSession {
     pub(super) async fn refresh_title_url(&mut self) {
         if let Ok(Value::String(s)) = self.driver.evaluate("document.title").await {
-            if !s.is_empty() {
-                self.title = s;
-            }
+            self.title = s;
         }
         if let Ok(Value::String(s)) = self.driver.evaluate("location.href").await {
             if !s.is_empty() {

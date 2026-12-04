@@ -767,3 +767,37 @@ async fn paragraph_text_after_many_links_survives() {
     }
     session.shutdown().await;
 }
+
+// ------------------------------------------------------------ header state
+
+#[tokio::test]
+async fn open_without_title_does_not_keep_previous_title() {
+    // The header must describe the current document. A page with no
+    // <title> used to inherit the title of the page opened before it.
+    if flashbrowse_cdp::find_chrome(None).is_err() {
+        eprintln!("SKIP: no Chromium binary found");
+        return;
+    }
+    let mut session =
+        flashbrowse_core::BrowserSession::launch(flashbrowse_core::SessionConfig::default())
+            .await
+            .expect("launch");
+
+    let a = session
+        .open("data:text/html,<html><head><title>Page A title</title></head><body><h1>Alpha</h1></body></html>")
+        .await
+        .expect("open a");
+    assert!(a.contains("Page A title"), "page A header:\n{a}");
+
+    let b = session
+        .open("data:text/html,<html><body><h1>Beta</h1></body></html>")
+        .await
+        .expect("open b");
+    assert!(
+        !b.contains("Page A title"),
+        "page B must not show page A's title:\n{b}"
+    );
+    assert_eq!(session.page_title(), "");
+
+    session.shutdown().await;
+}

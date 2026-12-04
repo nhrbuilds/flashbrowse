@@ -127,9 +127,9 @@ impl CdpSession {
     pub(super) async fn refresh_title_url(&mut self) {
         if let Ok(r) = runtime::evaluate(&self.client, &self.session_id, "document.title").await {
             if let Some(Value::String(s)) = r.result.value {
-                if !s.is_empty() {
-                    self.title = s;
-                }
+                // An empty title is a valid answer: the header must describe
+                // the current document, not the previous one.
+                self.title = s;
             }
         }
         if let Ok(r) = runtime::evaluate(&self.client, &self.session_id, "location.href").await {
