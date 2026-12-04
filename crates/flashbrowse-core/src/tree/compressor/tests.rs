@@ -467,3 +467,52 @@ fn clickable_non_aria_div_gets_action_id_without_duplicating_text_or_wrapping_bu
     assert_eq!(out[1].role, "button");
     assert_eq!(out[1].name, "Real Button");
 }
+
+#[test]
+fn paragraph_text_after_many_links_survives() {
+    // <p>Visit <a>L1</a>, ... <a>L6</a> and TAILWORD here.</p>
+    // The paragraph's StaticText children are suppressed as duplicates of
+    // the paragraph's derived name, so that name must hold ALL of them.
+    // A cap on the derived text dropped everything after the sixth run.
+    let mut nodes = Vec::new();
+    let mut kids: Vec<String> = Vec::new();
+    let mut rest = Vec::new();
+    let mut next = 2;
+    let text = |t: &str, kids: &mut Vec<String>, rest: &mut Vec<AXNode>, next: &mut i32| {
+        let id = next.to_string();
+        *next += 1;
+        kids.push(id.clone());
+        rest.push(node(&id, "statictext", t, None));
+    };
+    text("Visit ", &mut kids, &mut rest, &mut next);
+    for i in 1..=6 {
+        let link_id = next.to_string();
+        let text_id = (next + 1).to_string();
+        next += 2;
+        kids.push(link_id.clone());
+        let label = format!("L{i}");
+        rest.push(with_children(
+            node(&link_id, "link", &label, Some(i64::from(i))),
+            &[text_id.as_str()],
+        ));
+        rest.push(node(&text_id, "statictext", &label, None));
+        let sep = if i < 6 { ", " } else { " and TAILWORD here." };
+        text(sep, &mut kids, &mut rest, &mut next);
+    }
+    let kid_refs: Vec<&str> = kids.iter().map(String::as_str).collect();
+    nodes.push(with_children(node("1", "paragraph", "", None), &kid_refs));
+    nodes.extend(rest);
+
+    let (out, map) = compress(&nodes);
+    assert_eq!(map.len(), 6);
+    let para = out
+        .iter()
+        .find(|n| n.node_id == "1")
+        .unwrap_or_else(|| panic!("paragraph missing: {out:?}"));
+    assert!(
+        para.name.contains("and TAILWORD here."),
+        "tail text dropped: {:?}",
+        para.name
+    );
+    assert!(para.name.starts_with("Visit"), "{:?}", para.name);
+}

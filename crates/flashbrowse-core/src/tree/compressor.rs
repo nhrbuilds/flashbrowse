@@ -339,16 +339,18 @@ fn derive_name_with_sources<'a>(
 ) -> (String, Vec<&'a str>) {
     let mut parts: Vec<String> = Vec::with_capacity(4);
     let mut sources: Vec<&'a str> = Vec::with_capacity(4);
-    let mut stack: Vec<&'a str> = children_of
-        .get(node_id)
-        .map(|v| v.to_vec())
-        .unwrap_or_default();
+    let direct: &[&'a str] = children_of.get(node_id).map(Vec::as_slice).unwrap_or(&[]);
+    let mut stack: Vec<&'a str> = direct.to_vec();
     stack.reverse();
     let mut visited: usize = 0;
+    let mut deep_parts: usize = 0;
     while let Some(id) = stack.pop() {
-        visited = visited.saturating_add(1);
-        if visited > 64 {
-            break;
+        let is_direct = direct.contains(&id);
+        if !is_direct {
+            visited = visited.saturating_add(1);
+            if visited > 64 {
+                continue;
+            }
         }
         let Some(child) = index.get(id) else { continue };
         if child.ignored {
@@ -361,10 +363,13 @@ fn derive_name_with_sources<'a>(
         if role == "statictext" {
             let text = ax_name(child);
             if !text.is_empty() {
-                parts.push(text);
-                sources.push(id);
-                if parts.len() >= 6 {
-                    break;
+                if is_direct {
+                    parts.push(text);
+                    sources.push(id);
+                } else if deep_parts < 6 {
+                    deep_parts += 1;
+                    parts.push(text);
+                    sources.push(id);
                 }
             }
         } else if role != "inlinetextbox" {
@@ -384,22 +389,29 @@ fn derive_name_with_sources<'a>(
 /// Descendants that are themselves actionable (a link inside a list item,
 /// a button inside a table cell) are SKIPPED: they are emitted on their
 /// own with an action ID, so including their text here would duplicate it.
+///
+/// Direct `StaticText` children are always kept in full: the compressor
+/// suppresses them as duplicates of this name, so this name is their only
+/// copy (a paragraph whose text runs alternate with many links). The caps
+/// only bound how much deeper descendant text is pulled in.
 fn derive_name(
     node_id: &str,
     children_of: &HashMap<&str, Vec<&str>>,
     index: &HashMap<&str, &AXNode>,
 ) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(4);
-    let mut stack: Vec<&str> = children_of
-        .get(node_id)
-        .map(|v| v.to_vec())
-        .unwrap_or_default();
+    let direct: &[&str] = children_of.get(node_id).map(Vec::as_slice).unwrap_or(&[]);
+    let mut stack: Vec<&str> = direct.to_vec();
     stack.reverse();
     let mut visited: usize = 0;
+    let mut deep_parts: usize = 0;
     while let Some(id) = stack.pop() {
-        visited = visited.saturating_add(1);
-        if visited > 64 {
-            break;
+        let is_direct = direct.contains(&id);
+        if !is_direct {
+            visited = visited.saturating_add(1);
+            if visited > 64 {
+                continue;
+            }
         }
         let Some(child) = index.get(id) else { continue };
         let role = ax_role(child);
@@ -410,9 +422,11 @@ fn derive_name(
         if role == "statictext" {
             let text = ax_name(child);
             if !text.is_empty() {
-                parts.push(text);
-                if parts.len() >= 6 {
-                    break;
+                if is_direct {
+                    parts.push(text);
+                } else if deep_parts < 6 {
+                    deep_parts += 1;
+                    parts.push(text);
                 }
             }
         } else if role != "inlinetextbox" {

@@ -733,3 +733,37 @@ document.getElementById('wrap').addEventListener('click', () => {});
 
     session.shutdown().await;
 }
+
+/// A paragraph's plain text must survive however many inline links it holds.
+///
+/// The paragraph's own `StaticText` children are suppressed as duplicates of
+/// its derived name, and that name was capped at six text runs, so the text
+/// after the sixth run ("and TAILWORD here.") appeared nowhere.
+#[tokio::test]
+async fn paragraph_text_after_many_links_survives() {
+    if flashbrowse_cdp::find_chrome(None).is_err() {
+        eprintln!("SKIP: no Chromium binary found");
+        return;
+    }
+    use flashbrowse_core::{BrowserSession, SessionConfig};
+
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+    let tree = session
+        .open(
+            "data:text/html,<html><body><p>Visit <a href=%231>L1</a>, <a href=%232>L2</a>, \
+             <a href=%233>L3</a>, <a href=%234>L4</a>, <a href=%235>L5</a>, \
+             <a href=%236>L6</a> and TAILWORD here.</p></body></html>",
+        )
+        .await
+        .expect("open");
+    assert!(tree.contains("TAILWORD"), "tail text dropped:\n{tree}");
+    for i in 1..=6 {
+        assert!(
+            tree.contains(&format!("\"L{i}\"")),
+            "link L{i} missing:\n{tree}"
+        );
+    }
+    session.shutdown().await;
+}
