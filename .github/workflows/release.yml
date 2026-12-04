@@ -75,4 +75,4 @@ jobs:
           body_path: RELEASE_BODY.md
           generate_release_notes: true
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
