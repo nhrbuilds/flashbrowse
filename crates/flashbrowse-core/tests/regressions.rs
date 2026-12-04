@@ -801,3 +801,74 @@ async fn open_without_title_does_not_keep_previous_title() {
 
     session.shutdown().await;
 }
+
+
+// ------------------------------------------------------------ header state
+
+/// Tiny two-page HTTP server: `/a.html` links to `/b.html`.
+fn spawn_two_page_server() -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let body = if request_line.contains("/b.html") {
+                "<html><head><title>Page B title</title></head><body><h1>Beta body text</h1></body></html>"
+            } else {
+                "<html><head><title>Page A title</title></head><body><h1>Alpha</h1><a href=\"/b.html\">Go to B</a></body></html>"
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn click_navigation_refreshes_header_and_tree() {
+    // After a click that navigates, the header and the tree must describe
+    // the new page, and the action map must belong to it.
+    if flashbrowse_cdp::find_chrome(None).is_err() {
+        eprintln!("SKIP: no Chromium binary found");
+        return;
+    }
+    let port = spawn_two_page_server();
+    let mut session =
+        flashbrowse_core::BrowserSession::launch(flashbrowse_core::SessionConfig::default())
+            .await
+            .expect("launch");
+
+    let a = session
+        .open(&format!("http://127.0.0.1:{port}/a.html"))
+        .await
+        .expect("open a");
+    assert!(a.contains("Page A title"), "page A header:\n{a}");
+    let link_id = *session
+        .action_map()
+        .keys()
+        .min()
+        .expect("link must be actionable");
+
+    let b = session.click(link_id).await.expect("click link");
+    assert!(b.contains("/b.html"), "header URL must be page B:\n{b}");
+    assert!(b.contains("Page B title"), "header title must be B:\n{b}");
+    assert!(b.contains("Beta body text"), "tree must be page B:\n{b}");
+    assert!(!b.contains("Page A title"), "stale page A header:\n{b}");
+
+    session.shutdown().await;
+}
