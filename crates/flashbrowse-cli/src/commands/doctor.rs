@@ -336,11 +336,40 @@ fn fs_free_mb(path: &PathBuf) -> Option<u64> {
         let digits: String = cell.chars().take_while(|c| c.is_ascii_digit()).collect();
         digits.parse::<u64>().ok()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Integer math inside PowerShell keeps the output locale-invariant.
+        let letter = drive_letter(path)?;
+        let script = format!(
+            "[int64][math]::Floor((New-Object System.IO.DriveInfo '{letter}').AvailableFreeSpace / 1MB)"
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u64>()
+            .ok()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         None
     }
+}
+
+/// Drive letter of a `C:\...` or `\\?\C:\...` path (`None` for UNC paths).
+#[cfg(any(test, windows))]
+fn drive_letter(path: &std::path::Path) -> Option<char> {
+    let s = path.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let mut chars = s.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    (chars.next() == Some(':')).then_some(letter.to_ascii_uppercase())
 }
 
 fn mem_available_mb() -> Option<u64> {
@@ -566,5 +595,26 @@ mod cmdline_tests {
         assert!(!chrome_cmdline_has_flashbrowse_profile(
             "/usr/bin/chrome --user-data-dir=/tmp/my-profile"
         ));
+    }
+}
+
+#[cfg(test)]
+mod drive_tests {
+    use super::drive_letter;
+    use std::path::Path;
+
+    #[test]
+    fn extracts_drive_letter() {
+        assert_eq!(drive_letter(Path::new(r"c:\Users\x\Temp")), Some('C'));
+        assert_eq!(drive_letter(Path::new(r"\\?\D:\tmp")), Some('D'));
+        assert_eq!(drive_letter(Path::new(r"\\server\share\tmp")), None);
+        assert_eq!(drive_letter(Path::new("/tmp")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reports_free_space_for_temp_dir() {
+        let free = super::fs_free_mb(&std::env::temp_dir());
+        assert!(free.is_some_and(|mb| mb > 0), "got {free:?}");
     }
 }
