@@ -50,22 +50,22 @@ async fn press_key_enter_submits_single_input_form() {
     let mut session = BrowserSession::launch(SessionConfig::default())
         .await
         .expect("launch");
-    // The form target is a data: URL so no server is needed.
+    // The form target is a data: URL so no server is needed. The submit
+    // handler records the submit in the title and cancels the navigation.
     let tree = session
-        .open("data:text/html,<html><body><form action='data:text/html,submitted'><input type='text' name='q' aria-label='Query'></form></body></html>")
+        .open(r#"data:text/html,<html><body><form action="data:text/html,submitted" onsubmit="document.title='submitted';return false"><input type="text" name="q" aria-label="Query"></form></body></html>"#)
         .await
         .expect("open");
     let id = only_action_id(&session, &tree);
     session.click(id).await.expect("click");
 
     session.press_key("Enter").await.expect("press Enter");
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-    let href = session.evaluate("location.href").await.expect("evaluate");
-    let href = href.as_str().unwrap_or_default().to_string();
-    assert!(
-        href.contains("submitted"),
-        "Enter must submit the form, href: {href}"
+    let title = session.evaluate("document.title").await.expect("evaluate");
+    assert_eq!(
+        title.as_str(),
+        Some("submitted"),
+        "Enter must submit the form"
     );
     session.shutdown().await;
 }

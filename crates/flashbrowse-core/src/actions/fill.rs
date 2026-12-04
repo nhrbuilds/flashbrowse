@@ -20,6 +20,7 @@ pub fn select_all_event() -> DispatchKeyEventParams {
         modifiers: Some(MODIFIER_CTRL),
         windows_virtual_key_code: Some(65),
         native_virtual_key_code: None,
+        text: None,
     }
 }
 
@@ -32,6 +33,7 @@ pub fn backspace_event() -> DispatchKeyEventParams {
         modifiers: None,
         windows_virtual_key_code: Some(8),
         native_virtual_key_code: None,
+        text: None,
     }
 }
 
@@ -44,6 +46,7 @@ pub fn escape_event() -> DispatchKeyEventParams {
         modifiers: None,
         windows_virtual_key_code: Some(27),
         native_virtual_key_code: None,
+        text: None,
     }
 }
 

@@ -180,6 +180,24 @@ fn modifier_alias(part: &str) -> Option<(&'static str, i64)> {
     None
 }
 
+/// Text a key inserts through `Input.dispatchKeyEvent`, or `None` for keys
+/// that only trigger a default action. Enter carries `"\r"` so the browser
+/// runs implicit form submission; Ctrl/Alt/Meta chords never type.
+pub fn typed_text(chord: &KeyChord) -> Option<String> {
+    if chord.modifiers & (1 | 2 | 4) != 0 {
+        return None;
+    }
+    if chord.key.key == "Enter" {
+        return Some("\r".to_string());
+    }
+    let mut chars = chord.key.key.chars();
+    chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(chord.key.key.clone())
+}
+
 /// Resolve a single key or `+`-delimited key chord (e.g. `"Control+K"`, `"Shift+Tab"`, `"Meta+Enter"`).
 pub fn resolve_chord(input: &str) -> Option<KeyChord> {
     let trimmed = input.trim();
@@ -218,7 +236,7 @@ pub fn resolve_chord(input: &str) -> Option<KeyChord> {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve, resolve_chord};
+    use super::{resolve, resolve_chord, typed_text};
 
     #[test]
     fn named_keys() {
@@ -251,6 +269,20 @@ mod tests {
         assert!(resolve("").is_none());
         assert!(resolve("   ").is_none());
         assert!(resolve("Ctrl+C").is_none());
+    }
+
+    #[test]
+    fn typed_text_only_for_printable_keys() {
+        let chord = |s: &str| resolve_chord(s).unwrap();
+        assert_eq!(typed_text(&chord("a")).as_deref(), Some("a"));
+        assert_eq!(typed_text(&chord("A")).as_deref(), Some("A"));
+        assert_eq!(typed_text(&chord("7")).as_deref(), Some("7"));
+        assert_eq!(typed_text(&chord("Space")).as_deref(), Some(" "));
+        assert_eq!(typed_text(&chord("Enter")).as_deref(), Some("\r"));
+        assert_eq!(typed_text(&chord("Tab")), None);
+        assert_eq!(typed_text(&chord("Control+a")), None);
+        assert_eq!(typed_text(&chord("Alt+a")), None);
+        assert_eq!(typed_text(&chord("Meta+a")), None);
     }
 
     #[test]

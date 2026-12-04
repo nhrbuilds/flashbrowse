@@ -49,6 +49,9 @@ pub struct DispatchKeyEventParams {
     pub windows_virtual_key_code: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_virtual_key_code: Option<i64>,
+    /// Text the key produces (`Input.dispatchKeyEvent` inserts it on keyDown).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// Dispatch a mouse event (`mouseMoved` | `mousePressed` | `mouseReleased` | `mouseWheel`).

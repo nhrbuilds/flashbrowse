@@ -429,6 +429,7 @@ impl CdpSession {
                     modifiers: Some(chord.modifiers),
                     windows_virtual_key_code: m.vk,
                     native_virtual_key_code: None,
+                    text: None,
                 },
             )
             .await?;
@@ -440,10 +441,14 @@ impl CdpSession {
             modifiers: (chord.modifiers != 0).then_some(chord.modifiers),
             windows_virtual_key_code: chord.key.vk,
             native_virtual_key_code: None,
+            // CDP does not synthesize text for a printable key by itself;
+            // without this, press_key("a") produces key events but no input.
+            text: crate::actions::keys::typed_text(&chord),
         };
         input::dispatch_key_event(&self.client, &self.session_id, &params).await?;
         let mut up = params;
         up.type_ = "keyUp".to_string();
+        up.text = None;
         input::dispatch_key_event(&self.client, &self.session_id, &up).await?;
         for m in chord.modifier_specs.iter().rev() {
             input::dispatch_key_event(
@@ -456,6 +461,7 @@ impl CdpSession {
                     modifiers: Some(0),
                     windows_virtual_key_code: m.vk,
                     native_virtual_key_code: None,
+                    text: None,
                 },
             )
             .await?;
