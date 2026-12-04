@@ -150,24 +150,57 @@ pub async fn latest_release(channel: Channel) -> Result<ReleaseInfo, String> {
 }
 
 /// Compare semver-ish tags. Returns `true` when `candidate` is newer.
+///
+/// The numeric core is compared first. At equal cores a version with a
+/// pre-release ranks below the same core without one, and pre-release
+/// identifiers are compared per semver.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
-    let parse = |s: &str| -> Vec<u64> {
-        s.trim()
-            .trim_start_matches('v')
-            .split(['.', '-'])
-            .map(|p| p.parse::<u64>().unwrap_or(0))
-            .collect()
-    };
-    let a = parse(candidate);
-    let b = parse(current);
-    for i in 0..a.len().max(b.len()) {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
+    use std::cmp::Ordering;
+
+    fn split(s: &str) -> (Vec<u64>, Option<Vec<&str>>) {
+        let s = s.trim().trim_start_matches('v');
+        let s = s.split('+').next().unwrap_or(s);
+        match s.split_once('-') {
+            Some((core, pre)) => (nums(core), Some(pre.split('.').collect())),
+            None => (nums(s), None),
+        }
+    }
+
+    fn nums(core: &str) -> Vec<u64> {
+        core.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+    }
+
+    fn cmp_ident(x: &str, y: &str) -> Ordering {
+        match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(a), Ok(b)) => a.cmp(&b),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => x.cmp(y),
+        }
+    }
+
+    let (a_core, a_pre) = split(candidate);
+    let (b_core, b_pre) = split(current);
+    for i in 0..a_core.len().max(b_core.len()) {
+        let x = a_core.get(i).copied().unwrap_or(0);
+        let y = b_core.get(i).copied().unwrap_or(0);
         if x != y {
             return x > y;
         }
     }
-    false
+    match (a_pre, b_pre) {
+        (None, Some(_)) => true,
+        (Some(a), Some(b)) => {
+            for (x, y) in a.iter().zip(b.iter()) {
+                match cmp_ident(x, y) {
+                    Ordering::Equal => {}
+                    ord => return ord == Ordering::Greater,
+                }
+            }
+            a.len() > b.len()
+        }
+        _ => false,
+    }
 }
 
 /// Return `(archive_name, binary_name)` for the target OS and architecture.
@@ -496,5 +529,19 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"new-binary");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn prerelease_ordering() {
+        assert!(is_newer("1.0.3", "1.0.2"));
+        assert!(!is_newer("v1.0.2", "1.0.2"));
+        assert!(!is_newer("1.0.2", "v1.0.2"));
+        assert!(is_newer("1.0.2", "1.0.2-rc.1"));
+        assert!(!is_newer("v1.0.2-rc.1", "1.0.2"));
+        assert!(is_newer("1.0.2-rc.2", "1.0.2-rc.1"));
+        assert!(!is_newer("1.0.2-rc.1", "1.0.2-rc.2"));
+        assert!(is_newer("1.1.0-beta.1", "1.0.2"));
+        assert!(is_newer("1.0.2-rc.10", "1.0.2-rc.9"));
+        assert!(is_newer("1.0.2-rc.1.1", "1.0.2-rc.1"));
+        assert!(is_newer("1.0.2-rc", "1.0.2-beta"));
     }
 }
