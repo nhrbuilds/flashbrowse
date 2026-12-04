@@ -52,6 +52,17 @@ fn ff_config(policy: ResourcePolicy) -> (EngineSessionConfig, tempfile::TempDir)
     (config, root)
 }
 
+/// Firefox launches spawn a full browser process plus the WebDriver BiDi
+/// handshake (`session.new` / `session.subscribe` inside the transport
+/// `CALL_TIMEOUT` budget). The suite runs one launch per test, so launches must
+/// not race each other on a loaded CI runner.
+static FIREFOX_SESSION_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+async fn lock_firefox_session() -> tokio::sync::MutexGuard<'static, ()> {
+    FIREFOX_SESSION_LOCK.lock().await
+}
+
 fn start_test_server() -> (String, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
     listener.set_nonblocking(true).expect("set nonblocking");
@@ -546,6 +557,7 @@ async fn firefox_tree_fidelity_actions_and_navigation() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(cfg)
         .await
         .expect("launch Firefox session");
@@ -724,6 +736,7 @@ async fn firefox_ax_fidelity_masks_password_and_names_image_inputs() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(cfg)
         .await
         .expect("launch Firefox session");
@@ -789,6 +802,7 @@ async fn firefox_closed_shadow_root_content_survives() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(cfg)
         .await
         .expect("launch Firefox session");
@@ -842,6 +856,7 @@ async fn firefox_download_events_stay_in_their_user_context() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
+    let _ff_session_guard = lock_firefox_session().await;
     let default_session = EngineSession::launch(cfg.clone())
         .await
         .expect("launch default Firefox context");
@@ -905,6 +920,7 @@ async fn firefox_cross_origin_iframe_tree_order_and_actions() {
     let (base, stop) = start_test_server();
     let frame_url = base.replacen("127.0.0.1", "localhost", 1) + "/cross-frame.html";
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(cfg)
         .await
         .expect("launch Firefox session");
@@ -963,6 +979,7 @@ async fn firefox_multi_frame_tree_order_survives_concurrent_fetches() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(cfg)
         .await
         .expect("launch Firefox session");
@@ -1001,6 +1018,7 @@ async fn firefox_screenshot_pdf_observability_routing_and_dialogs() {
         return;
     }
     let (base, stop) = start_test_server();
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(EngineSessionConfig {
         base: SessionConfig {
             engine: BrowserEngine::Firefox,
@@ -1174,6 +1192,7 @@ async fn firefox_tabs_isolated_context_storage_and_detach_reattach() {
         },
         ..EngineSessionConfig::default()
     };
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(cfg.clone())
         .await
         .expect("launch persistent Firefox");
@@ -1375,6 +1394,7 @@ async fn firefox_marked_screenshot_labels_visible_actions() {
         return;
     }
     let (base, stop) = start_test_server();
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(EngineSessionConfig {
         base: SessionConfig {
             engine: BrowserEngine::Firefox,
@@ -1463,6 +1483,7 @@ async fn firefox_select_handles_a_framework_combobox() {
         return;
     }
     let (base, stop) = start_test_server();
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(EngineSessionConfig {
         base: SessionConfig {
             engine: BrowserEngine::Firefox,
@@ -1531,6 +1552,7 @@ async fn firefox_select_does_not_click_a_decoy_outside_the_popup() {
         return;
     }
     let (base, stop) = start_test_server();
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(EngineSessionConfig {
         base: SessionConfig {
             engine: BrowserEngine::Firefox,
@@ -1588,6 +1610,7 @@ async fn firefox_marked_captures_and_selects_stay_correct_over_many_rounds() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(25);
     let (base, stop) = start_test_server();
+    let _ff_session_guard = lock_firefox_session().await;
     let mut session = EngineSession::launch(EngineSessionConfig {
         base: SessionConfig {
             engine: BrowserEngine::Firefox,
