@@ -367,7 +367,7 @@ fn derive_name_with_sources<'a>(
                     parts.push(text);
                     sources.push(id);
                 } else if deep_parts < 6 {
-                    deep_parts += 1;
+                    deep_parts = deep_parts.saturating_add(1);
                     parts.push(text);
                     sources.push(id);
                 }
@@ -425,7 +425,7 @@ fn derive_name(
                 if is_direct {
                     parts.push(text);
                 } else if deep_parts < 6 {
-                    deep_parts += 1;
+                    deep_parts = deep_parts.saturating_add(1);
                     parts.push(text);
                 }
             }
