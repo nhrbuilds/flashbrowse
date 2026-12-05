@@ -802,7 +802,6 @@ async fn open_without_title_does_not_keep_previous_title() {
     session.shutdown().await;
 }
 
-
 // ------------------------------------------------------------ header state
 
 /// Tiny two-page HTTP server: `/a.html` links to `/b.html`.

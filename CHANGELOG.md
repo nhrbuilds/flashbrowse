@@ -49,6 +49,33 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   frame stays in-process, and keeps the strict assertion for the browsers
   that can produce an out-of-process frame. CI now runs that one test
   against the full Chrome-for-Testing build on macOS and Windows.
+- The header kept the title of the previous page when the new document had no
+  title of its own. The header now always describes the current document.
+- The accessibility tree dropped the paragraph text that followed more than
+  six inline runs, because the name derived for the paragraph was capped at
+  six text runs and the paragraph's own text was then suppressed as a
+  duplicate of it. Direct text children are always kept now, and only deeper
+  descendant text is bounded.
+- The walk that derives the name of a node looked up its direct children with
+  a linear scan, so a node with many children turned the walk into a
+  quadratic scan: a page with twenty thousand text runs under one paragraph
+  took ten seconds longer to read than before. The lookup is constant time
+  now, and the walk stops once it has the descendant text it can use.
+- `press_key` produced key events but no input for a printable character, and
+  `Enter` did not run the implicit form submission of a single input form.
+  Chrome does not synthesize the text of a key by itself, so the key event now
+  carries the text it produces, and `Enter` submits. A key held with Shift
+  carries the shifted character, so `Shift+a` inserts `A`.
+- `flashbrowse update` mis-ordered release tags that carry a pre-release
+  suffix, so a user on a pre-release could not move to the final release of
+  the same version. The comparison follows semver now, and the release
+  workflow marks a hyphenated tag as a pre-release so it is never published
+  as a stable release.
+- The Windows CI leg failed in the Firefox BiDi tests. Every test in the
+  suite launches a full Firefox, and on a loaded runner the launch handshake
+  did not finish inside the 15 second call timeout, so five tests failed with
+  `Bidi(Timeout ...)`. The Firefox launches of the BiDi suite and of the
+  persistent session suite are serialized now.
 - The Windows CI leg failed in the Firefox persistent session tests. The Rust
   standard library always passes `bInheritHandles = TRUE` to `CreateProcessW`,
   so the detached Firefox inherited the write end of the CLI's own standard

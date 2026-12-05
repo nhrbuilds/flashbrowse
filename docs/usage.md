@@ -79,6 +79,11 @@ is available.
 selected profile. Use `--cdp-url <http://host:port>` or a browser `ws://`
 endpoint to attach to an existing Chrome process. Attached browsers remain
 running when flashbrowse disconnects. The two options cannot be combined.
+An encrypted WebSocket endpoint (`wss://`) is not supported by the released
+builds: the WebSocket dependency is compiled without a TLS backend, so such
+an endpoint fails the handshake with `TLS support not compiled in`. Attach
+to a plain `ws://` endpoint, or publish the browser through a plain HTTP or
+WebSocket endpoint.
 The MCP server accepts the same flags:
 
 ```text
