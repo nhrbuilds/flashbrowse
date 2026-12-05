@@ -150,6 +150,23 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   `cold_open` p95 by 29.4%, `warm_open` p95 by 16.8%, and `warm_act` p95 by
   85.8% (`445.2 ms -> 63.3 ms`).
 
+## Markdown extraction
+
+`flashbrowse dump <url> --format markdown` and the MCP tool
+`browser_extract_markdown` run the same in-page extractor, in Chrome and in
+Firefox alike. It walks the page in document order and keeps **every visible
+word**, so a table or `div` layout reads the same as a page built from
+paragraphs. Headings, lists, code blocks, table rows and links come out as
+Markdown, hidden text (`display:none`, `visibility:hidden`, `aria-hidden`,
+the `hidden` attribute) stays out, and no block is truncated.
+
+The extractor also measures itself: it compares the Markdown against the text
+the browser itself renders for the page and reports the coverage. When the
+Markdown carries less than 95% of that text, `dump` prints a warning on
+stderr and the MCP tool appends a warning line to its result. The command
+still succeeds, because a short page is allowed to be short: the warning
+reports a gap in the extraction, not a page that simply has little on it.
+
 ## URL handling and resource policy
 
 The scheme is optional, like an address bar: `flashbrowse open example.com`

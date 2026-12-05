@@ -94,7 +94,7 @@ smaller output or faster settling.
 | `actions/` | Shared action helpers: `click.rs`, `fill.rs`, `keys.rs`, `scroll.rs` |
 | `engine.rs` | Engine selection and engine-neutral types |
 | `marks.rs` | Set-of-marks geometry and PNG label compositing |
-| `markdown.rs` | Markdown extraction for `browser_extract_markdown` |
+| `markdown.rs` | Markdown extraction for `browser_extract_markdown`: a document-order walk that keeps every visible word, plus the page-text coverage it reports |
 | `interceptor.rs` | Resource blocking: trackers, fonts, and images, plus audio and video in `text-only` |
 | `resource_policy.rs` | `ResourcePolicy` parsing and precedence |
 | `url_norm.rs` | Scheme-less URL resolution for `open`, `dump`, `bench`, and MCP `browser_open` |
