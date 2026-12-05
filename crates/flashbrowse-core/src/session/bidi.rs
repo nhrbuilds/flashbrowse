@@ -11,6 +11,7 @@ use flashbrowse_bidi::protocol::{
     browser, browsing_context, emulation, input, network, permissions, script, session, storage,
 };
 use flashbrowse_bidi::transport::STARTUP_TIMEOUT;
+use flashbrowse_bidi::BidiEventObserver;
 use flashbrowse_bidi::{BidiClient, FirefoxLaunchOptions, FirefoxProcess};
 use flashbrowse_cdp::protocol::accessibility::AXNode;
 use flashbrowse_cdp::protocol::target::TargetInfo;
@@ -247,7 +248,10 @@ async fn bidi_recv_until_stop<T: Clone>(
             _ = stop.changed() => return None,
             res = rx.recv() => match res {
                 Ok(v) => return Some(v),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
+                    tracing::warn!(count, "Firefox BiDi observer lagged and lost events");
+                    continue;
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             }
         }
@@ -301,5 +305,8 @@ pub(super) struct BidiSession {
     pub(super) console_entries: Arc<Mutex<VecDeque<ConsoleEntry>>>,
     pub(super) network_entries: Arc<Mutex<VecDeque<NetworkEntry>>>,
     pub(super) extra_headers: HashMap<String, String>,
+    /// Inline observer that answers every blocked request. It must stay alive
+    /// for the life of the session: the emitter only holds a weak reference.
+    pub(super) _blocked_request_observer: Arc<BidiEventObserver>,
     pub(super) _stop_tx: tokio::sync::watch::Sender<()>,
 }

@@ -186,6 +186,9 @@ pub(crate) async fn handle_blocked_request(
         .and_then(|r| r.get("request"))
         .and_then(Value::as_str)
     else {
+        // Nothing can be answered without the request id, and the request
+        // then waits forever. It has never been observed, so make it loud.
+        tracing::error!("blocked Firefox request without a request id cannot be answered");
         return;
     };
     let url = params

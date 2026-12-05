@@ -217,7 +217,7 @@ impl BidiSession {
         // child context, a dialog, or a blocked request that nothing would ever
         // answer. The Chrome path subscribes before navigating for the same
         // reason (see `session/navigation.rs`).
-        install_bidi_observers(ObserverSetup {
+        let blocked_request_observer = install_bidi_observers(ObserverSetup {
             client: &client,
             context_id: context_id.clone(),
             intercept: intercept.clone(),
@@ -350,6 +350,7 @@ impl BidiSession {
             console_entries,
             network_entries,
             extra_headers: HashMap::new(),
+            _blocked_request_observer: blocked_request_observer,
             _stop_tx: stop_tx,
         })
     }
@@ -568,7 +569,7 @@ struct ObserverSetup<'a> {
     stop: tokio::sync::watch::Receiver<()>,
 }
 
-fn install_bidi_observers(setup: ObserverSetup<'_>) {
+fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
     let ObserverSetup {
         client,
         context_id,
@@ -582,6 +583,36 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) {
         stop,
     } = setup;
     let tracked_contexts = Arc::new(std::sync::RwLock::new(HashSet::from([context_id.clone()])));
+
+    // A request that an intercept blocks waits for an answer: the browser
+    // holds it in its blocked request map until the client calls continue,
+    // fail or provide. An unanswered request never proceeds, so the document
+    // that needs it never finishes loading and a navigation waits forever.
+    //
+    // This observer runs inline on the reader task, so no event can be lost
+    // or reordered before the answer is sent, and it answers every blocked
+    // request whatever its context is: an intercept on a context covers the
+    // requests of its frames too, and a frame context can be created before
+    // the tracker below has seen it. The tracked filter further down decides
+    // what is observed, never what is answered.
+    let answer_client = Arc::clone(client);
+    let answer_intercept = intercept.clone();
+    let blocked_request_observer =
+        client
+            .events()
+            .observe(&["network.beforeRequestSent"], move |_method, params| {
+                if params.get("isBlocked").and_then(Value::as_bool) != Some(true) {
+                    return;
+                }
+                let params = params.clone();
+                let controller = answer_intercept.clone();
+                let sender = Arc::clone(&answer_client);
+                if let Err(error) = flashbrowse_bidi::runtime::spawn(async move {
+                    handle_blocked_request(&controller, &sender, &params).await;
+                }) {
+                    tracing::error!(%error, "could not answer a blocked Firefox request");
+                }
+            });
 
     // Track child frames (e.g. same-origin/cross-origin iframes) belonging to this tab.
     {
@@ -673,7 +704,6 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) {
         let mut rx = client.events().subscribe("network.beforeRequestSent");
         let mut s = stop.clone();
         let tracked = tracked_contexts.clone();
-        let c = client.clone();
         let net_c = net.clone();
         let log_entries = network_entries.clone();
         spawn_bidi_supervised(client, async move {
@@ -723,14 +753,8 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) {
                         },
                     );
                 }
-                if ev.get("isBlocked").and_then(Value::as_bool) == Some(true) {
-                    let ic = intercept.clone();
-                    let cl = c.clone();
-                    let ev_clone = ev.clone();
-                    let _ = flashbrowse_bidi::runtime::spawn(async move {
-                        handle_blocked_request(&ic, &cl, &ev_clone).await;
-                    });
-                }
+                // Blocked requests are answered by the inline observer above.
+                // This loop only records what the tracked contexts did.
             }
         });
     }
@@ -990,6 +1014,8 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) {
             }
         });
     }
+
+    blocked_request_observer
 }
 
 fn download_event_is_tracked(
@@ -1009,9 +1035,110 @@ fn download_event_is_tracked(
 
 #[cfg(test)]
 mod tests {
+    use super::{browsing_context, network, BidiSession, Duration, EngineSessionConfig};
     use super::{download_event_is_tracked, resolve_attach_context};
+    use crate::engine::BrowserEngine;
     use crate::session::bidi::browsing_context::ContextInfo;
+    use crate::session::SessionConfig;
     use std::collections::HashSet;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Serve one page on a loopback port. A `data:` URL is not a network
+    /// request, so an intercept never sees it.
+    fn serve_one_page() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut buffer = [0u8; 2048];
+                    let _ = stream.read(&mut buffer);
+                    let body = "<!doctype html><title>untracked</title><h1>untracked</h1>";
+                    let response = format!(
+                        "HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Length: {}
+Connection: close
+
+{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                });
+            }
+        });
+        port
+    }
+
+    /// A blocked request of a context this session does not track must still
+    /// be answered.
+    ///
+    /// The browser holds an intercepted request in its blocked request map
+    /// until the client continues, fails or answers it, so a request that is
+    /// never answered leaves the navigation waiting forever. The observers
+    /// only track the session context and the frames created under it, and an
+    /// intercept on a context covers the requests of its frames, so a blocked
+    /// request of another context used to be dropped unanswered.
+    #[tokio::test]
+    async fn blocked_request_of_an_untracked_context_is_answered() {
+        if let Err(error) = flashbrowse_bidi::launcher::find_firefox(None) {
+            if std::env::var("FLASHBROWSE_REQUIRE_FIREFOX").as_deref() == Ok("1") {
+                panic!("this test requires Firefox, but discovery failed: {error:?}");
+            }
+            eprintln!("skipping: Firefox not found ({error:?})");
+            return;
+        }
+
+        let port = serve_one_page();
+        let session = BidiSession::launch(EngineSessionConfig {
+            base: SessionConfig {
+                engine: BrowserEngine::Firefox,
+                ..SessionConfig::default()
+            },
+            ..EngineSessionConfig::default()
+        })
+        .await
+        .expect("launch Firefox");
+
+        let other = browsing_context::create(&session.client, "tab", None, None)
+            .await
+            .expect("create a second context");
+        let intercept = network::add_intercept(
+            &session.client,
+            &["beforeRequestSent"],
+            Some(&[other.as_str()]),
+        )
+        .await
+        .expect("register an intercept");
+
+        // The navigation budget of the protocol is the only clock here: a
+        // request that is never answered makes the navigation wait for it.
+        let navigated = tokio::time::timeout(
+            Duration::from_secs(15),
+            browsing_context::navigate(
+                &session.client,
+                &other,
+                &format!("http://127.0.0.1:{port}/untracked"),
+                "complete",
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(flashbrowse_bidi::BidiError::Timeout {
+                method: "browsingContext.navigate".to_string(),
+            })
+        });
+
+        let _ = network::remove_intercept(&session.client, &intercept).await;
+        session.shutdown().await;
+
+        assert!(
+            navigated.is_ok(),
+            "a blocked request of an untracked context must be answered, got {navigated:?}"
+        );
+    }
 
     fn context(id: &str, url: &str) -> ContextInfo {
         ContextInfo {
