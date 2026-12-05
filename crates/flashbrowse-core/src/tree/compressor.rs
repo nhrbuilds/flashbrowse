@@ -48,6 +48,7 @@ const ACTIONABLE_ROLES: &[&str] = &[
     "textbox",
     "searchbox",
     "combobox",
+    "listbox",
     "spinbutton",
     "slider",
 ];

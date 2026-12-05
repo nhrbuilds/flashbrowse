@@ -426,6 +426,23 @@ fn actionable_descendant_is_not_duplicated_in_parent_text() {
 }
 
 #[test]
+fn a_listbox_gets_an_action_id_so_a_custom_dropdown_can_be_opened() {
+    // A page that builds its own dropdown instead of using a select: the
+    // accessibility tree exposes a listbox, and the options behind it only
+    // enter the tree once the control is opened. Without an action ID the
+    // caller cannot open it.
+    let nodes = vec![
+        with_children(node("1", "generic", "", None), &["2"]),
+        with_children(node("2", "listbox", "Language (English)", Some(20)), &["3"]),
+        node("3", "statictext", "Language (English)", None),
+    ];
+    let (out, map) = compress(&nodes);
+    assert_eq!(map.get(&1), Some(&20), "the listbox has no action id");
+    assert_eq!(out[0].action_id, Some(1));
+    assert_eq!(out[0].role, "listbox");
+}
+
+#[test]
 fn clickable_non_aria_div_gets_action_id_without_duplicating_text_or_wrapping_buttons() {
     let mut clickable_div = node("2", "generic", "", Some(20));
     clickable_div.properties = Some(vec![AXProperty {
