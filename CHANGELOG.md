@@ -76,9 +76,25 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   accessibility tree of a fresh session can take longer than the fifteen
   second budget of a normal command, so a session failed to start although
   the browser was fine. The startup commands of a session use a named sixty
-  second budget now. The tests held that budget for their whole body, so one
-  slow test delayed every other test, and the browser they waited for was
-  gone by the time they started; the lock now covers the launch only.
+  second budget now.
+- A navigation could wait for its whole budget on a page with frames, and
+  the Windows CI leg failed on exactly that. An intercept on a context
+  covers the requests of its frames, and the browser holds a request that
+  an intercept blocked until the client continues, fails or answers it. A
+  blocked request of a frame whose context the session did not track yet
+  was dropped without an answer: the frame never loaded, the document never
+  finished loading, and the navigation gave up after thirty seconds. Every
+  blocked request is answered now, on the reader task, whatever its context
+  is, and a test covers a blocked request of a context the session does not
+  track.
+- The Firefox suite of the core crate runs one browser at a time again. A
+  runner cannot feed twelve Firefox instances at once, and the launch
+  handshake of a session is the first thing to starve.
+- The leak check of the Firefox suite compared the mean of the last two
+  rounds with the mean of the first two, so one slow round was enough to
+  call a healthy browser a leak. It compares the median of the first third
+  of the rounds with the median of the last third now: a real leak makes
+  every later round slower, and the median moves with it.
 - `doctor` counted every process whose command line mentioned
   `flashbrowse-` and `chrome` as an orphan browser, so the query itself
   and any other tool with such an argument was counted as a leaked browser.
