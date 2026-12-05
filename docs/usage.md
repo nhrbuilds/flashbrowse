@@ -14,6 +14,8 @@ flashbrowse open <url> --session-id s1   # ...and keep the browser alive
 flashbrowse open <url> --engine firefox  # use an installed Firefox via WebDriver BiDi
 flashbrowse act <id> --session-id s1 --action click --value ...
 flashbrowse dump <url> --format markdown|axtree|raw|fidelity
+flashbrowse dump <url> --format markdown --strict   # fail when the extraction lost text
+flashbrowse dump <url> --format markdown --min-words 200  # fail when the payload is thin
 flashbrowse bench <url>              # latency + token self-measurement
 flashbrowse mcp                      # MCP stdio server for Claude Code / Cursor / Codex
 flashbrowse close --session-id s1    # stop a persistent browser
@@ -170,11 +172,41 @@ Markdown, hidden text (`display:none`, `visibility:hidden`, `aria-hidden`,
 the `hidden` attribute) stays out, and no block is truncated.
 
 The extractor also measures itself: it compares the Markdown against the text
-the browser itself renders for the page and reports the coverage. When the
-Markdown carries less than 95% of that text, `dump` prints a warning on
-stderr and the MCP tool appends a warning line to its result. The command
+the browser itself renders for the page and reports the coverage. `dump`
+prints that report on stderr for **every** Markdown extraction, and the MCP
+tool appends it to its result, so a reader can judge a short payload without
+guessing:
+
+```
+flashbrowse: markdown carries 661/662 words of the page text (99.8%), 336 links, 0 hidden words skipped, 0 collapsed sections
+```
+
+When the Markdown carries less than 95% of that text, `dump` prints a warning
+as well and the MCP tool appends a warning line to its result. The command
 still succeeds, because a short page is allowed to be short: the warning
 reports a gap in the extraction, not a page that simply has little on it.
+
+The report also counts the text the page hides and the collapsed sections on the
+page. A collapsed section, a hidden tab panel or a language picker is not
+rendered, so the accessibility tree never carried it and neither does the
+Markdown. When the page has collapsed sections, `dump` says how many and
+points at the way to read that text: open the page and click the control that
+reveals it.
+
+The same numbers go into `~/.cache/flashbrowse/metrics.jsonl` as the
+`coverage` field of the record, so a short extraction can be told apart from
+a complete one later, without the page.
+
+Two flags turn the report into a check, for a workflow that reads pages
+unattended:
+
+| flag | effect |
+|---|---|
+| `--strict` | exit non-zero when the Markdown covers less than 95% of the page text |
+| `--min-words N` | exit non-zero when the payload carries fewer than N words of the page text |
+
+Both write the payload to stdout first, so the caller can see what was
+extracted; the exit code is what an unattended workflow reads.
 
 ## URL handling and resource policy
 
@@ -360,6 +392,14 @@ selected with `FLASHBROWSE_UPDATE_CHANNEL`:
 Without `--check`, `flashbrowse update` downloads the matching platform
 archive from GitHub Releases and replaces the running executable in place. Pass
 `--check` to only report whether a newer release is available.
+
+The GitHub API allows 60 requests an hour per IP without a token, which a
+shared or CI network can use up. Set `GITHUB_TOKEN` (or `GH_TOKEN`) to a
+GitHub token and the update check authenticates with it. The stable channel
+does not need the API at all: the releases page redirects to the tag it
+shows, so `flashbrowse update` still works on a machine whose anonymous
+limit is used up. When neither path works, the error names the reset time and
+the way out, instead of a bare `403`.
 
 ## `flashbrowse doctor`
 

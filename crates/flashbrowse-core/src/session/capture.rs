@@ -24,6 +24,7 @@ impl CdpSession {
                     return Ok(MarkdownDocument {
                         markdown: s,
                         coverage: Coverage::default(),
+                        ..Default::default()
                     })
                 }
                 Value::Object(obj) => {
@@ -31,16 +32,27 @@ impl CdpSession {
                         .get("stats")
                         .and_then(|stats| serde_json::from_value::<Coverage>(stats.clone()).ok())
                         .unwrap_or_default();
+                    let stats = obj
+                        .get("stats")
+                        .and_then(|stats| {
+                            serde_json::from_value::<ExtractionStats>(stats.clone()).ok()
+                        })
+                        .unwrap_or_default();
                     let markdown = match obj.get("markdown") {
                         Some(Value::String(md)) => md.clone(),
                         _ => serde_json::to_string(&Value::Object(obj))?,
                     };
-                    return Ok(MarkdownDocument { markdown, coverage });
+                    return Ok(MarkdownDocument {
+                        markdown,
+                        coverage,
+                        stats,
+                    });
                 }
                 other => {
                     return Ok(MarkdownDocument {
                         markdown: other.to_string(),
                         coverage: Coverage::default(),
+                        ..Default::default()
                     })
                 }
             }

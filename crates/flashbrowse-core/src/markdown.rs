@@ -45,6 +45,7 @@ pub const EXTRACT_SCRIPT: &str = r#"
   const blocks = [];
   let visibleChars = 0;
   let hiddenSkipped = 0;
+  let hiddenWords = 0;
   let linkCount = 0;
   const ariaCounts = new Map();
   const noteAriaHidden = (el) => {
@@ -170,6 +171,7 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
     if (!isVisible(child)) {
       hiddenSkipped += 1;
+      hiddenWords += wordsOf(child.textContent || '').length;
       return '';
     }
     const role = (child.getAttribute('role') || '').toLowerCase();
@@ -242,6 +244,7 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
     if (!isVisible(child)) {
       hiddenSkipped += 1;
+      hiddenWords += wordsOf(child.textContent || '').length;
       return;
     }
     const role = (child.getAttribute('role') || '').toLowerCase();
@@ -334,6 +337,7 @@ pub const EXTRACT_SCRIPT: &str = r#"
         if (!CELL_TAGS.has(cellTag)) continue;
         if (!isVisible(cell)) {
           hiddenSkipped += 1;
+          hiddenWords += wordsOf(cell.textContent || '').length;
           continue;
         }
         if (hasBlockContent(cell)) blockContent = true;
@@ -424,6 +428,17 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
   }
 
+  // A collapsed section is a control that reveals more text when it is
+  // clicked. Its text is not rendered, so the accessibility tree never
+  // carried it and neither does the Markdown. The count tells the caller
+  // that a click is the way to read it.
+  let collapsedSections = 0;
+  try {
+    collapsedSections = document.querySelectorAll('details:not([open]), [aria-expanded="false"]').length;
+  } catch (_) {
+    collapsedSections = 0;
+  }
+
   return {
     title: title,
     url: url,
@@ -432,6 +447,8 @@ pub const EXTRACT_SCRIPT: &str = r#"
       blocks: blocks.length,
       visible_text_chars: visibleChars,
       hidden_text_nodes_skipped: hiddenSkipped,
+      hidden_text_words_skipped: hiddenWords,
+      collapsed_sections: collapsedSections,
       links: linkCount,
       browser_words: refWords.length,
       matched_words: matched,
@@ -498,6 +515,34 @@ impl Coverage {
     }
 }
 
+/// What the in-page extractor saw while it walked the page.
+///
+/// These counters describe the extraction itself, not the page. They let a
+/// caller say what happened: how many blocks were emitted, how many links
+/// were rendered in place, and how many hidden text nodes were left out
+/// because the page hides them (a collapsed section, a hidden tab panel).
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct ExtractionStats {
+    /// Leaf blocks emitted into the Markdown.
+    #[serde(default)]
+    pub blocks: usize,
+    /// Characters of visible text the walk read.
+    #[serde(default)]
+    pub visible_text_chars: usize,
+    /// Text nodes left out because the page hides them.
+    #[serde(default)]
+    pub hidden_text_nodes_skipped: usize,
+    /// Words of text left out because the page hides them.
+    #[serde(default)]
+    pub hidden_text_words_skipped: usize,
+    /// Collapsed sections on the page, the kind a click reveals.
+    #[serde(default)]
+    pub collapsed_sections: usize,
+    /// Links rendered in place.
+    #[serde(default)]
+    pub links: usize,
+}
+
 /// A Markdown payload plus the coverage of the page text it carries.
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownDocument {
@@ -505,6 +550,59 @@ pub struct MarkdownDocument {
     pub markdown: String,
     /// How much of the rendered page text the Markdown carries.
     pub coverage: Coverage,
+    /// What the extractor saw while it walked the page.
+    pub stats: ExtractionStats,
+}
+
+impl MarkdownDocument {
+    /// Words in the Markdown payload.
+    pub fn word_count(&self) -> usize {
+        words(&self.markdown).len()
+    }
+
+    /// Words of the page text the payload carries.
+    ///
+    /// The page words are the ones the browser itself renders. The payload
+    /// word count is different, because a link contributes its URL words
+    /// too, so the two are not comparable.
+    pub fn page_words_carried(&self) -> usize {
+        if self.coverage.browser_words == 0 {
+            // The extractor did not report a reference, so the payload word
+            // count is the only number there is.
+            self.word_count()
+        } else {
+            self.coverage.matched_words
+        }
+    }
+
+    /// One line describing the extraction, for a log or a tool result.
+    ///
+    /// The line is always safe to print: it states how much of the page text
+    /// the payload carries, so a reader can judge a short payload without
+    /// guessing.
+    pub fn summary(&self) -> String {
+        let mut line = String::new();
+        if self.coverage.browser_words > 0 {
+            line.push_str(&format!(
+                "markdown carries {}/{} words of the page text ({:.1}%)",
+                self.coverage.matched_words,
+                self.coverage.browser_words,
+                self.coverage.ratio() * 100.0
+            ));
+        } else {
+            line.push_str(&format!("markdown carries {} words", self.word_count()));
+        }
+        line.push_str(&format!(", {} links", self.stats.links));
+        line.push_str(&format!(
+            ", {} hidden words skipped",
+            self.stats.hidden_text_words_skipped
+        ));
+        line.push_str(&format!(
+            ", {} collapsed sections",
+            self.stats.collapsed_sections
+        ));
+        line
+    }
 }
 
 /// Split a string into lowercase word tokens.
@@ -555,7 +653,8 @@ pub fn word_coverage(markdown: &str, reference: &str) -> Coverage {
 #[cfg(test)]
 mod tests {
     use super::{
-        word_coverage, words, Coverage, COVERAGE_MIN_WORDS, COVERAGE_WARN_RATIO, EXTRACT_SCRIPT,
+        word_coverage, words, Coverage, ExtractionStats, MarkdownDocument, COVERAGE_MIN_WORDS,
+        COVERAGE_WARN_RATIO, EXTRACT_SCRIPT,
     };
 
     #[test]
@@ -579,6 +678,42 @@ mod tests {
             words("Hello, World 42!"),
             vec!["hello".to_string(), "world".to_string(), "42".to_string()]
         );
+    }
+
+    #[test]
+    fn the_summary_states_what_the_payload_carries() {
+        let doc = MarkdownDocument {
+            markdown: "# Title\n\nSome words here".to_string(),
+            coverage: Coverage {
+                browser_words: 10,
+                matched_words: 9,
+                missing: Vec::new(),
+            },
+            stats: ExtractionStats {
+                blocks: 2,
+                visible_text_chars: 20,
+                hidden_text_nodes_skipped: 3,
+                hidden_text_words_skipped: 7,
+                collapsed_sections: 1,
+                links: 1,
+            },
+        };
+        let summary = doc.summary();
+        assert!(summary.contains("9/10 words of the page text"), "{summary}");
+        assert!(summary.contains("1 links"), "{summary}");
+        assert!(summary.contains("7 hidden words skipped"), "{summary}");
+        assert!(summary.contains("1 collapsed sections"), "{summary}");
+        assert_eq!(doc.page_words_carried(), 9);
+    }
+
+    #[test]
+    fn a_payload_without_a_reference_falls_back_to_its_own_words() {
+        let doc = MarkdownDocument {
+            markdown: "one two three".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(doc.page_words_carried(), 3);
+        assert!(doc.summary().contains("3 words"), "{}", doc.summary());
     }
 
     #[test]

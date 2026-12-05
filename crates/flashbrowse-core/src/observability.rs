@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::markdown::Coverage;
+
 /// Log output format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
@@ -53,6 +55,9 @@ pub struct MetricRecord {
     /// Per-open settle timing breakdown (see [`SettleBreakdown`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle: Option<SettleBreakdown>,
+    /// Word coverage of a Markdown extraction (see [`Coverage`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
 }
 
 /// Wall-clock attribution of one `BrowserSession::open` settle.
@@ -133,12 +138,19 @@ impl MetricRecord {
             ok: true,
             error: None,
             settle: None,
+            coverage: None,
         }
     }
 
     /// Attach the settle breakdown (open operations only).
     pub fn with_settle(mut self, settle: SettleBreakdown) -> Self {
         self.settle = Some(settle);
+        self
+    }
+
+    /// Attach the word coverage of a Markdown extraction.
+    pub fn with_coverage(mut self, coverage: Coverage) -> Self {
+        self.coverage = Some(coverage);
         self
     }
 
@@ -206,13 +218,53 @@ pub fn record_op_with_settle(
     error: Option<String>,
     settle: Option<SettleBreakdown>,
 ) -> MetricRecord {
+    record_op_with_extras(
+        op,
+        target,
+        started,
+        payload,
+        ok,
+        error,
+        RecordExtras {
+            settle,
+            coverage: None,
+        },
+    )
+}
+
+/// The extra facts a record can carry besides the operation itself.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecordExtras {
+    /// The settle breakdown of an open operation.
+    pub settle: Option<SettleBreakdown>,
+    /// The word coverage of a Markdown extraction.
+    pub coverage: Option<Coverage>,
+}
+
+/// Like [`record_op`], with the extra facts a record can carry.
+///
+/// The coverage is what tells a reader, later and offline, how much of the
+/// page text the payload carried. Without it a short record in the metrics
+/// trail cannot be told apart from a complete one.
+pub fn record_op_with_extras(
+    op: &str,
+    target: &str,
+    started: std::time::Instant,
+    payload: Option<(usize, usize)>,
+    ok: bool,
+    error: Option<String>,
+    extras: RecordExtras,
+) -> MetricRecord {
     let ms = started.elapsed().as_millis() as u64;
     let mut r = MetricRecord::new(op, target, ms);
     if let Some((chars, actions)) = payload {
         r = r.with_payload(chars, actions);
     }
-    if let Some(s) = settle {
+    if let Some(s) = extras.settle {
         r = r.with_settle(s);
+    }
+    if let Some(c) = extras.coverage {
+        r = r.with_coverage(c);
     }
     if !ok {
         r = r.failed(error.unwrap_or_else(|| "unknown error".to_string()));

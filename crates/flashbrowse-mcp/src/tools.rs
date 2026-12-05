@@ -80,7 +80,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "browser_extract_markdown",
-            "description": "Extracts the visible text of the current page as clean Markdown, with headings, lists, code blocks and links. Every visible word is kept, including navigation and other boilerplate.",
+            "description": "Extracts the visible text of the current page as clean Markdown, with headings, lists, code blocks and links. Every visible word is kept, including navigation and other boilerplate. The result ends with a line reporting how much of the page text the Markdown carries, and with a note when the page has collapsed sections: text behind a collapsed section is not rendered, so it is not in the tree either, and a click on that control reveals it.",
             "inputSchema": empty_schema()
         }),
         serde_json::json!({

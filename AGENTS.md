@@ -16,7 +16,9 @@
 
 1. **Never drop visible text.** Every pruning rule in the compressor must
    remove a *duplicate*, never the only copy of the content. A table cell, a
-   list item and a paragraph must all survive compression.
+   list item and a paragraph must all survive compression. Text the page
+   hides (a collapsed section, a hidden tab panel) is not visible text and
+   stays out, but the extraction must say how much of it was left out.
 2. **Document order.** Chromium returns the AX tree breadth-first; the
    compressor rebuilds it and walks depth-first (`document_order`). Do not
    replace that with the raw array order.

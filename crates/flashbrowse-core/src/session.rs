@@ -18,7 +18,7 @@ use crate::actions::{box_center, ScrollDirection};
 use crate::driver::{BrowserDriver, CdpDriver, FrameSession};
 use crate::engine::BrowserEngine;
 use crate::interceptor::{blocked_patterns, blocked_patterns_for_screenshot};
-use crate::markdown::{Coverage, MarkdownDocument, EXTRACT_SCRIPT};
+use crate::markdown::{Coverage, ExtractionStats, MarkdownDocument, EXTRACT_SCRIPT};
 use crate::observability_session::{
     recv_until_stop, spawn_supervised, ConsoleEntry, ConsoleTracker, NetworkEntry,
     NetworkLogTracker, RouteInterceptor, RouteRule,

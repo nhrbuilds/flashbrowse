@@ -228,11 +228,23 @@ pub(super) async fn call_markdown(handle: &SessionHandle) -> Result<ToolResult, 
         )),
         Some(s) => match s.extract_markdown_document().await {
             Ok(doc) => {
+                let summary = doc.summary();
+                let collapsed_sections = doc.stats.collapsed_sections;
                 let mut text = doc.markdown;
+                // The summary is always part of the result: the release notes
+                // promise that the extractor reports how much of the page
+                // text it carried, and a caller that only reads the tool
+                // result has to see it too.
+                text.push_str(&format!("\n\n[flashbrowse: {summary}]"));
                 if doc.coverage.should_warn() {
                     text.push_str(&format!(
                         "\n\n[flashbrowse warning: {}]",
                         doc.coverage.summary()
+                    ));
+                }
+                if collapsed_sections > 0 {
+                    text.push_str(&format!(
+                        "\n\n[flashbrowse note: {collapsed_sections} collapsed sections on the page were not opened, and the text behind them is not in the payload. Open the page and click the control that reveals them.]",
                     ));
                 }
                 Ok(ToolResult::text(text))

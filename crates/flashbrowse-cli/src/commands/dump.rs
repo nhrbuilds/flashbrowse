@@ -14,6 +14,8 @@ pub async fn run(
     url: String,
     format: String,
     no_prune: bool,
+    strict: bool,
+    min_words: usize,
     config: EngineSessionConfig,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
@@ -33,6 +35,7 @@ pub async fn run(
         }
     };
     let mut session = EngineSession::launch(config).await?;
+    let mut markdown_doc = None;
     let result = async {
         let (opened_tree, fidelity_raw) = if format == "fidelity" {
             session.open_with_raw_snapshot(&url).await?
@@ -42,12 +45,23 @@ pub async fn run(
         let out = match format.as_str() {
             "markdown" => {
                 let doc = session.extract_markdown_document().await?;
+                // The summary is printed for every Markdown extraction, not
+                // only for a failing one: a reader has to be able to see what
+                // the payload carries without comparing it by hand.
+                crate::write_stderr(format_args!("flashbrowse: {}", doc.summary()));
                 if doc.coverage.should_warn() {
                     crate::write_stderr(format_args!(
                         "flashbrowse: warning: {}",
                         doc.coverage.summary()
                     ));
                 }
+                if doc.stats.collapsed_sections > 0 {
+                    crate::write_stderr(format_args!(
+                        "flashbrowse: note: {} collapsed sections on the page were not opened, and the text behind them is not in the payload. Open the page and click the control that reveals them.",
+                        doc.stats.collapsed_sections
+                    ));
+                }
+                markdown_doc = Some(doc.clone());
                 doc.markdown
             }
             "fidelity" => serde_json::to_string(&serde_json::json!({
@@ -100,13 +114,52 @@ pub async fn run(
     } else {
         0
     };
-    observability::record_op(
+    // The strict checks run after the payload is written, so a caller that
+    // wants to see what was extracted still gets it. The exit code is what
+    // an unattended workflow reads.
+    if let Some(doc) = &markdown_doc {
+        let mut failures: Vec<String> = Vec::new();
+        if strict && doc.coverage.should_warn() {
+            failures.push(format!(
+                "the payload covers {:.1}% of the page text",
+                doc.coverage.ratio() * 100.0
+            ));
+        }
+        let words = doc.page_words_carried();
+        if min_words > 0 && words < min_words {
+            failures.push(format!(
+                "the payload carries {words} words, fewer than the {min_words} requested"
+            ));
+        }
+        if !failures.is_empty() {
+            let msg = format!("strict check failed: {}", failures.join("; "));
+            observability::record_op_with_extras(
+                "dump",
+                &url,
+                started,
+                Some((out.len(), actions)),
+                false,
+                Some(msg.clone()),
+                observability::RecordExtras {
+                    settle: None,
+                    coverage: Some(doc.coverage.clone()),
+                },
+            );
+            return Err(anyhow::anyhow!(msg));
+        }
+    }
+    let coverage = markdown_doc.as_ref().map(|doc| doc.coverage.clone());
+    observability::record_op_with_extras(
         "dump",
         &url,
         started,
         Some((out.len(), actions)),
         true,
         None,
+        observability::RecordExtras {
+            settle: None,
+            coverage,
+        },
     );
     Ok(())
 }

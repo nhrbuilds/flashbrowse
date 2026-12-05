@@ -266,6 +266,14 @@ enum Commands {
         /// Skip compressor pruning (eval arm C/D): every non-ignored AX node.
         #[arg(long)]
         no_prune: bool,
+        /// Fail with a non-zero exit code when the extraction looks
+        /// incomplete: the Markdown covers less than 95% of the page text.
+        #[arg(long)]
+        strict: bool,
+        /// Fail with a non-zero exit code when the Markdown carries fewer
+        /// words than this. 0 (the default) does not check the size.
+        #[arg(long, default_value_t = 0)]
+        min_words: usize,
     },
     /// Run token and latency benchmarks against targets.
     Bench {
@@ -498,7 +506,9 @@ async fn run_cli() -> anyhow::Result<()> {
                 url,
                 format,
                 no_prune,
-            } => commands::dump::run(url, format, no_prune, base_config).await,
+                strict,
+                min_words,
+            } => commands::dump::run(url, format, no_prune, strict, min_words, base_config).await,
             Commands::Bench { urls } => commands::bench::run(urls, base_config).await,
             Commands::Setup { force } => commands::setup::run(force).await,
             Commands::Doctor { json } => {

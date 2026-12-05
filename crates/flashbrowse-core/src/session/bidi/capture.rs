@@ -18,22 +18,32 @@ impl BidiSession {
             Value::String(s) => Ok(MarkdownDocument {
                 markdown: s,
                 coverage: Coverage::default(),
+                ..Default::default()
             }),
             Value::Object(obj) => {
                 let coverage = obj
                     .get("stats")
                     .and_then(|stats| serde_json::from_value::<Coverage>(stats.clone()).ok())
                     .unwrap_or_default();
+                let stats = obj
+                    .get("stats")
+                    .and_then(|stats| serde_json::from_value::<ExtractionStats>(stats.clone()).ok())
+                    .unwrap_or_default();
                 let markdown = match obj.get("markdown") {
                     Some(Value::String(md)) => md.clone(),
                     _ => serde_json::to_string(&Value::Object(obj))?,
                 };
-                Ok(MarkdownDocument { markdown, coverage })
+                Ok(MarkdownDocument {
+                    markdown,
+                    coverage,
+                    stats,
+                })
             }
             Value::Null => Ok(MarkdownDocument::default()),
             other => Ok(MarkdownDocument {
                 markdown: other.to_string(),
                 coverage: Coverage::default(),
+                ..Default::default()
             }),
         }
     }
