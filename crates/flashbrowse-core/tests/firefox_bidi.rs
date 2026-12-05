@@ -557,12 +557,10 @@ async fn firefox_tree_fidelity_actions_and_navigation() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(cfg)
-            .await
-            .expect("launch Firefox session")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
 
     let tree = session
         .open(&format!("{base}/main"))
@@ -738,12 +736,10 @@ async fn firefox_ax_fidelity_masks_password_and_names_image_inputs() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(cfg)
-            .await
-            .expect("launch Firefox session")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
 
     let tree = session
         .open(&format!("{base}/ax-fidelity"))
@@ -806,12 +802,10 @@ async fn firefox_closed_shadow_root_content_survives() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(cfg)
-            .await
-            .expect("launch Firefox session")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
 
     let tree = session
         .open(&format!("{base}/closed-shadow"))
@@ -862,12 +856,10 @@ async fn firefox_download_events_stay_in_their_user_context() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
-    let default_session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(cfg.clone())
-            .await
-            .expect("launch default Firefox context")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let default_session = EngineSession::launch(cfg.clone())
+        .await
+        .expect("launch default Firefox context");
     let mut isolated_session = default_session
         .create_isolated_context(&cfg)
         .await
@@ -928,12 +920,10 @@ async fn firefox_cross_origin_iframe_tree_order_and_actions() {
     let (base, stop) = start_test_server();
     let frame_url = base.replacen("127.0.0.1", "localhost", 1) + "/cross-frame.html";
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(cfg)
-            .await
-            .expect("launch Firefox session")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
 
     let _ = session
         .open(&format!("{base}/main"))
@@ -989,12 +979,10 @@ async fn firefox_multi_frame_tree_order_survives_concurrent_fetches() {
     }
     let (base, stop) = start_test_server();
     let (cfg, _root) = ff_config(ResourcePolicy::AgentDefault);
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(cfg)
-            .await
-            .expect("launch Firefox session")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
 
     let _ = session
         .open(&format!("{base}/multi-frame"))
@@ -1030,20 +1018,18 @@ async fn firefox_screenshot_pdf_observability_routing_and_dialogs() {
         return;
     }
     let (base, stop) = start_test_server();
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(EngineSessionConfig {
-            base: SessionConfig {
-                engine: BrowserEngine::Firefox,
-                resource_policy: ResourcePolicy::AgentDefault,
-                dialog_policy: DialogPolicy::SafeDefault,
-                ..SessionConfig::default()
-            },
-            ..EngineSessionConfig::default()
-        })
-        .await
-        .expect("launch Firefox")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Firefox,
+            resource_policy: ResourcePolicy::AgentDefault,
+            dialog_policy: DialogPolicy::SafeDefault,
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    })
+    .await
+    .expect("launch Firefox");
 
     let tree = session
         .open(&format!("{base}/main"))
@@ -1206,12 +1192,10 @@ async fn firefox_tabs_isolated_context_storage_and_detach_reattach() {
         },
         ..EngineSessionConfig::default()
     };
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(cfg.clone())
-            .await
-            .expect("launch persistent Firefox")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg.clone())
+        .await
+        .expect("launch persistent Firefox");
 
     let tree = session
         .open(&format!("{base}/main"))
@@ -1410,18 +1394,16 @@ async fn firefox_marked_screenshot_labels_visible_actions() {
         return;
     }
     let (base, stop) = start_test_server();
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(EngineSessionConfig {
-            base: SessionConfig {
-                engine: BrowserEngine::Firefox,
-                ..SessionConfig::default()
-            },
-            ..EngineSessionConfig::default()
-        })
-        .await
-        .expect("launch Firefox")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Firefox,
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    })
+    .await
+    .expect("launch Firefox");
 
     let tree = session
         .open(&format!("{base}/marks-page"))
@@ -1501,18 +1483,16 @@ async fn firefox_select_handles_a_framework_combobox() {
         return;
     }
     let (base, stop) = start_test_server();
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(EngineSessionConfig {
-            base: SessionConfig {
-                engine: BrowserEngine::Firefox,
-                ..SessionConfig::default()
-            },
-            ..EngineSessionConfig::default()
-        })
-        .await
-        .expect("launch Firefox")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Firefox,
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    })
+    .await
+    .expect("launch Firefox");
 
     let tree = session
         .open(&format!("{base}/combobox-page"))
@@ -1572,18 +1552,16 @@ async fn firefox_select_does_not_click_a_decoy_outside_the_popup() {
         return;
     }
     let (base, stop) = start_test_server();
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(EngineSessionConfig {
-            base: SessionConfig {
-                engine: BrowserEngine::Firefox,
-                ..SessionConfig::default()
-            },
-            ..EngineSessionConfig::default()
-        })
-        .await
-        .expect("launch Firefox")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Firefox,
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    })
+    .await
+    .expect("launch Firefox");
 
     let tree = session
         .open(&format!("{base}/combobox-decoy-page"))
@@ -1632,18 +1610,16 @@ async fn firefox_marked_captures_and_selects_stay_correct_over_many_rounds() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(25);
     let (base, stop) = start_test_server();
-    let mut session = {
-        let _ff_session_guard = lock_firefox_session().await;
-        EngineSession::launch(EngineSessionConfig {
-            base: SessionConfig {
-                engine: BrowserEngine::Firefox,
-                ..SessionConfig::default()
-            },
-            ..EngineSessionConfig::default()
-        })
-        .await
-        .expect("launch Firefox")
-    };
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Firefox,
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    })
+    .await
+    .expect("launch Firefox");
 
     let mut expected_marks: Option<usize> = None;
     let mut round_times: Vec<std::time::Duration> = Vec::with_capacity(rounds);
@@ -1695,13 +1671,22 @@ async fn firefox_marked_captures_and_selects_stay_correct_over_many_rounds() {
     }
 
     if round_times.len() >= 20 {
-        let tenth = round_times.len() / 10;
-        let mean = |slice: &[std::time::Duration]| {
-            let total: std::time::Duration = slice.iter().sum();
-            total.as_secs_f64() / slice.len().max(1) as f64
+        // One slow round is noise, not a leak: a loaded runner stretches a
+        // single round without the browser growing at all. The median of a
+        // third of the rounds ignores that one round, and a real leak makes
+        // every later round slower, so the median moves with it. The mean of
+        // the last two rounds did not: one stretched round was enough to call
+        // a healthy browser a leak.
+        let third = round_times.len() / 3;
+        let median = |slice: &[std::time::Duration]| {
+            let mut seconds: Vec<f64> = slice.iter().map(|value| value.as_secs_f64()).collect();
+            seconds.sort_by(|left, right| {
+                left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            seconds[seconds.len() / 2]
         };
-        let first = mean(&round_times[..tenth]);
-        let last = mean(&round_times[round_times.len() - tenth..]);
+        let first = median(&round_times[..third]);
+        let last = median(&round_times[round_times.len() - third..]);
         assert!(
             last < first * 3.0,
             "firefox: round time grew from {first:.3}s to {last:.3}s, which looks like a leak"
