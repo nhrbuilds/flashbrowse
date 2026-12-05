@@ -71,18 +71,22 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   the same version. The comparison follows semver now, and the release
   workflow marks a hyphenated tag as a pre-release so it is never published
   as a stable release.
-- The Windows CI leg failed in the Firefox BiDi tests. Every test in the
-  suite launches a full Firefox, and on a loaded runner the launch handshake
-  did not finish inside the 15 second call timeout, so five tests failed with
-  `Bidi(Timeout ...)`. The Firefox launches of the BiDi suite and of the
-  persistent session suite are serialized now.
-- The Windows CI leg failed in the Firefox persistent session tests. The Rust
-  standard library always passes `bInheritHandles = TRUE` to `CreateProcessW`,
-  so the detached Firefox inherited the write end of the CLI's own standard
-  output pipe and kept it open, and a reader that waits for the end of the
-  output never saw it. The Firefox launcher now drops the inherit flag from
-  the three standard handles before the browser is spawned, which is the
-  guard the Chromium launcher already had.
+- The Windows CI leg failed in the Firefox BiDi tests. The browser is
+  still starting when the first commands of a session run, and the first
+  accessibility tree of a fresh session can take longer than the fifteen
+  second budget of a normal command, so a session failed to start although
+  the browser was fine. The startup commands of a session use a named sixty
+  second budget now. The tests held that budget for their whole body, so one
+  slow test delayed every other test, and the browser they waited for was
+  gone by the time they started; the lock now covers the launch only.
+- `doctor` counted every process whose command line mentioned
+  `flashbrowse-` and `chrome` as an orphan browser, so the query itself
+  and any other tool with such an argument was counted as a leaked browser.
+  The image name is checked now, and the query does not count itself. The
+  orphan count of a Firefox profile is still there.
+- `doctor` reported no free space on Windows, because the free space of a
+  drive was only read on Unix. The free space of the drive that holds the
+  temporary directory is reported now.
 
 ## [1.7.0] - 2026-12-03
 
