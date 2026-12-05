@@ -184,6 +184,8 @@ fn modifier_alias(part: &str) -> Option<(&'static str, i64)> {
 /// that only trigger a default action. Enter carries `"\r"` so the browser
 /// runs implicit form submission; Ctrl/Alt/Meta chords never type.
 pub fn typed_text(chord: &KeyChord) -> Option<String> {
+    // Alt, Control and Meta turn the key into a shortcut, so it types
+    // nothing.
     if chord.modifiers & (1 | 2 | 4) != 0 {
         return None;
     }
@@ -195,7 +197,19 @@ pub fn typed_text(chord: &KeyChord) -> Option<String> {
     if chars.next().is_some() {
         return None;
     }
-    Some(chord.key.key.clone())
+    let text = chord.key.key.clone();
+    if chord.modifiers & 8 == 0 {
+        return Some(text);
+    }
+    // With Shift held the key produces the shifted character, and Chrome
+    // does not generate that character on its own, so the text has to carry
+    // it. Only a letter is shifted safely: a shifted digit needs a key map.
+    let mut letters = text.chars();
+    let letter = letters.next()?;
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    Some(letter.to_ascii_uppercase().to_string())
 }
 
 /// Resolve a single key or `+`-delimited key chord (e.g. `"Control+K"`, `"Shift+Tab"`, `"Meta+Enter"`).
@@ -283,6 +297,17 @@ mod tests {
         assert_eq!(typed_text(&chord("Control+a")), None);
         assert_eq!(typed_text(&chord("Alt+a")), None);
         assert_eq!(typed_text(&chord("Meta+a")), None);
+    }
+
+    #[test]
+    fn typed_text_carries_the_shifted_character() {
+        let chord = |s: &str| resolve_chord(s).unwrap();
+        assert_eq!(typed_text(&chord("Shift+a")).as_deref(), Some("A"));
+        assert_eq!(typed_text(&chord("Shift+z")).as_deref(), Some("Z"));
+        assert_eq!(typed_text(&chord("Shift+A")).as_deref(), Some("A"));
+        // A shifted digit needs a key map, so no text is sent for it.
+        assert_eq!(typed_text(&chord("Shift+1")), None);
+        assert_eq!(typed_text(&chord("Shift+Tab")), None);
     }
 
     #[test]
