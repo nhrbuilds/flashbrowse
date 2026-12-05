@@ -540,11 +540,23 @@ impl BidiClient {
         let result = self
             .send_with_timeout(method, params_value, timeout)
             .await?;
-        let deserialized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            serde_json::from_value(result)
-        }));
+        let deserialized =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| R::deserialize(&result)));
         match deserialized {
-            Ok(result) => result.map_err(BidiError::from),
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => {
+                // A shape mismatch names neither the command nor the payload.
+                // Naming both turns the next unexpected `null` from a source
+                // dive into one log line.
+                tracing::error!(
+                    target: "flashbrowse_bidi::transport",
+                    method,
+                    %error,
+                    response = %response_excerpt(&result),
+                    "BiDi response did not match the expected shape"
+                );
+                Err(BidiError::from(error))
+            }
             Err(payload) => {
                 crate::runtime::discard_panic_payload(payload);
                 Err(BidiError::Io(std::io::Error::other(
@@ -553,6 +565,18 @@ impl BidiClient {
             }
         }
     }
+}
+
+/// Bounded excerpt of a response for a diagnostic log line.
+fn response_excerpt(value: &Value) -> String {
+    const MAX_CHARS: usize = 512;
+    let text = value.to_string();
+    if text.chars().count() <= MAX_CHARS {
+        return text;
+    }
+    let mut excerpt: String = text.chars().take(MAX_CHARS).collect();
+    excerpt.push_str("...");
+    excerpt
 }
 
 impl Drop for BidiClient {

@@ -4,6 +4,17 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Changed
+- A WebDriver BiDi response that does not match the expected shape now logs the
+  command and a bounded excerpt of the response before the error is returned.
+
+### Fixed
+- A Firefox session could fail to start with `invalid type: null, expected a
+  string`. Firefox answers `browsingContext.getTree` with `context: null` for
+  a top-level browsing context it cannot address, and that entry is now skipped
+  instead of failing the whole tree. Any other response shape error still
+  fails.
+
 ## [1.7.1] - 2026-12-05
 
 ### Fixed

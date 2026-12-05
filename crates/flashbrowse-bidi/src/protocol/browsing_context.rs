@@ -38,11 +38,6 @@ pub struct ContextInfo {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct GetTreeResponse {
-    contexts: Vec<ContextInfo>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct NavigateResult {
     pub navigation: Option<String>,
     pub url: String,
@@ -105,10 +100,48 @@ pub async fn get_tree_with_timeout(
     if let Some(max_depth) = max_depth {
         params.insert("maxDepth".into(), Value::from(max_depth));
     }
-    let resp: GetTreeResponse = client
-        .send_typed_with_timeout("browsingContext.getTree", &Value::Object(params), timeout)
+    let result = client
+        .send_with_timeout("browsingContext.getTree", Value::Object(params), timeout)
         .await?;
-    Ok(resp.contexts)
+    parse_context_tree(&result)
+}
+
+/// Parse a `browsingContext.getTree` result.
+///
+/// Firefox answers with `context: null` for a top-level content browsing
+/// context it cannot address: `NavigableManager.getIdForBrowsingContext`
+/// returns `null` when the context has no `<browser>` with a `permanentKey`
+/// and no navigable id, which is the case for a print preview browser and for
+/// a context created and discarded before the session started. Such an entry
+/// cannot be navigated, selected or read, so it is skipped and logged instead
+/// of failing the whole tree. A caller that needs a context then falls back to
+/// creating a tab.
+///
+/// Only that one field is tolerated: any other shape error stays an error, so
+/// a real protocol change is never swallowed.
+fn parse_context_tree(result: &Value) -> Result<Vec<ContextInfo>, BidiError> {
+    let contexts = result
+        .get("contexts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| BidiError::ProtocolError {
+            method: "browsingContext.getTree".to_string(),
+            error: "invalid response".to_string(),
+            message: "response did not contain a contexts array".to_string(),
+        })?;
+    let mut tree = Vec::with_capacity(contexts.len());
+    for entry in contexts {
+        if entry.get("context").and_then(Value::as_str).is_none() {
+            let url = entry.get("url").and_then(Value::as_str).unwrap_or_default();
+            tracing::warn!(
+                target: "flashbrowse_bidi::protocol::browsing_context",
+                url,
+                "skipping a browsing context Firefox reported without an id"
+            );
+            continue;
+        }
+        tree.push(ContextInfo::deserialize(entry)?);
+    }
+    Ok(tree)
 }
 
 /// Return the shared node reference for a child context's embedding element.
@@ -336,4 +369,67 @@ pub async fn print(
         )
         .await?;
     Ok(res.data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_context_tree, BidiError};
+    use serde_json::{json, Value};
+
+    fn entry(context: Value) -> Value {
+        json!({
+            "context": context,
+            "url": "about:blank",
+            "children": null,
+            "parent": null,
+            "originalOpener": null,
+            "userContext": "default",
+            "clientWindow": "window-1"
+        })
+    }
+
+    /// Firefox reports `context: null` for a top-level browsing context it
+    /// cannot address. That entry is unusable, so it is skipped and the
+    /// addressable context survives.
+    #[test]
+    fn a_context_without_an_id_is_skipped() {
+        let tree = parse_context_tree(&json!({
+            "contexts": [entry(json!(null)), entry(json!("tab-1"))]
+        }))
+        .expect("the tree must parse");
+        assert_eq!(tree.len(), 1, "only the addressable context survives");
+        assert_eq!(tree[0].context, "tab-1");
+    }
+
+    /// An empty tree is not an error: the caller creates a tab instead.
+    #[test]
+    fn a_tree_of_only_unaddressable_contexts_is_empty() {
+        let tree = parse_context_tree(&json!({"contexts": [entry(json!(null))]}))
+            .expect("the tree must parse");
+        assert!(tree.is_empty(), "the caller must be able to create a tab");
+    }
+
+    /// Only the missing id is tolerated. Any other shape error must still
+    /// fail, so a real protocol change is never swallowed.
+    #[test]
+    fn another_shape_error_is_still_an_error() {
+        let error = parse_context_tree(&json!({
+            "contexts": [{"context": "tab-1", "url": null}]
+        }))
+        .expect_err("a null url must not be tolerated");
+        assert!(
+            error.to_string().contains("invalid type: null"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn a_result_without_a_contexts_array_is_a_protocol_error() {
+        let error = parse_context_tree(&json!({"unexpected": true}))
+            .expect_err("a result without contexts must fail");
+        assert!(
+            matches!(error, BidiError::ProtocolError { .. }),
+            "unexpected error: {error:?}"
+        );
+    }
 }
