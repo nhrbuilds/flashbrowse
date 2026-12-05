@@ -546,3 +546,38 @@ fn a_node_with_many_direct_text_runs_keeps_every_run() {
         para.name
     );
 }
+
+#[test]
+fn text_deeper_than_the_name_limit_is_kept_as_its_own_node() {
+    // The name of a node carries at most a few runs of text that is not a
+    // direct child. The rest must not disappear: a `StaticText` child is
+    // only suppressed when the name of an ancestor already holds its text,
+    // so a run the name does not hold is rendered on its own.
+    const RUNS: usize = 10;
+    let mut nodes = Vec::with_capacity(RUNS + 3);
+    let mut runs: Vec<String> = Vec::with_capacity(RUNS);
+    let mut inner: Vec<String> = Vec::with_capacity(RUNS);
+    for i in 0..RUNS {
+        let id = (i + 3).to_string();
+        inner.push(id.clone());
+        runs.push(format!("deep{i}"));
+        nodes.push(node(&id, "statictext", &format!("deep{i}"), None));
+    }
+    let inner_refs: Vec<&str> = inner.iter().map(String::as_str).collect();
+    // A container holds the runs, the container is the child of the node
+    // whose name is derived, so the runs are text of a descendant.
+    nodes.push(with_children(node("2", "generic", "", None), &inner_refs));
+    nodes.push(with_children(node("1", "paragraph", "", None), &["2"]));
+
+    let (out, _map) = compress(&nodes);
+    let rendered: String = out
+        .iter()
+        .map(|n| format!("{} {}\n", n.role, n.name))
+        .collect();
+    for run in &runs {
+        assert!(
+            rendered.contains(run.as_str()),
+            "text {run} dropped:\n{rendered}"
+        );
+    }
+}
