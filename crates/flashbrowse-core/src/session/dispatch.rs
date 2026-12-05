@@ -420,9 +420,14 @@ impl EngineSession {
     }
 
     pub async fn extract_markdown(&self) -> Result<String, CoreError> {
+        Ok(self.extract_markdown_document().await?.markdown)
+    }
+
+    /// Extract Markdown together with how much of the page text it carries.
+    pub async fn extract_markdown_document(&self) -> Result<MarkdownDocument, CoreError> {
         match &self.backend {
-            SessionBackend::Cdp(s) => s.extract_markdown().await,
-            SessionBackend::Bidi(s) => s.extract_markdown().await,
+            SessionBackend::Cdp(s) => s.extract_markdown_document().await,
+            SessionBackend::Bidi(s) => s.extract_markdown_document().await,
         }
     }
 

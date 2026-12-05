@@ -7,18 +7,34 @@ impl BidiSession {
         Ok(())
     }
 
-    pub(in crate::session) async fn extract_markdown(&self) -> Result<String, CoreError> {
+    /// Extract Markdown together with how much of the page text it carries.
+    ///
+    /// See [`CdpSession::extract_markdown_document`] for why the coverage
+    /// matters.
+    pub(in crate::session) async fn extract_markdown_document(
+        &self,
+    ) -> Result<MarkdownDocument, CoreError> {
         match self.driver.evaluate(EXTRACT_SCRIPT).await? {
-            Value::String(s) => Ok(s),
+            Value::String(s) => Ok(MarkdownDocument {
+                markdown: s,
+                coverage: Coverage::default(),
+            }),
             Value::Object(obj) => {
-                if let Some(Value::String(md)) = obj.get("markdown") {
-                    Ok(md.clone())
-                } else {
-                    Ok(serde_json::to_string(&Value::Object(obj))?)
-                }
+                let coverage = obj
+                    .get("stats")
+                    .and_then(|stats| serde_json::from_value::<Coverage>(stats.clone()).ok())
+                    .unwrap_or_default();
+                let markdown = match obj.get("markdown") {
+                    Some(Value::String(md)) => md.clone(),
+                    _ => serde_json::to_string(&Value::Object(obj))?,
+                };
+                Ok(MarkdownDocument { markdown, coverage })
             }
-            Value::Null => Ok(String::new()),
-            other => Ok(other.to_string()),
+            Value::Null => Ok(MarkdownDocument::default()),
+            other => Ok(MarkdownDocument {
+                markdown: other.to_string(),
+                coverage: Coverage::default(),
+            }),
         }
     }
 

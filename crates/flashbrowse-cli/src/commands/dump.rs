@@ -40,7 +40,16 @@ pub async fn run(
             (session.open(&url).await?, Vec::new())
         };
         let out = match format.as_str() {
-            "markdown" => session.extract_markdown().await?,
+            "markdown" => {
+                let doc = session.extract_markdown_document().await?;
+                if doc.coverage.should_warn() {
+                    crate::write_stderr(format_args!(
+                        "flashbrowse: warning: {}",
+                        doc.coverage.summary()
+                    ));
+                }
+                doc.markdown
+            }
             "fidelity" => serde_json::to_string(&serde_json::json!({
                 "raw_nodes": fidelity_raw,
                 "tree": opened_tree,

@@ -65,6 +65,78 @@ fn spawn_html_server() -> u16 {
     port
 }
 
+/// A table based layout: the old Markdown extractor matched no element on it
+/// and returned the page title only, with exit code 0.
+fn spawn_table_server() -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Shutdown, TcpListener};
+    use std::time::Duration;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                if let Ok(cloned) = stream.try_clone() {
+                    let mut reader = BufReader::new(cloned);
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line == "\r\n" || line == "\n" {
+                            break;
+                        }
+                        line.clear();
+                    }
+                }
+                let body = "<html><head><title>Table layout</title></head><body>\
+<table><tr><td>1.</td><td><span class=\"titleline\"><a href=\"https://example.test/one\">First story headline</a></span>\
+<span class=\"subtext\">42 points by <a href=\"https://example.test/user/alice\">alice</a></span></td></tr>\
+<tr><td>2.</td><td><span class=\"titleline\"><a href=\"https://example.test/two\">Second story headline</a></span>\
+<span class=\"subtext\">7 points by <a href=\"https://example.test/user/bob\">bob</a></span></td></tr></table></body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn markdown_carries_a_table_layout() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_flashbrowse");
+    let port = spawn_table_server();
+    let url = format!("http://127.0.0.1:{port}/");
+
+    let out = dump(bin, &url, "markdown");
+    assert!(out.status.success(), "markdown dump failed");
+    let text = String::from_utf8_lossy(&out.stdout);
+
+    assert!(
+        text.contains("First story headline"),
+        "markdown dropped the story title:\n{text}"
+    );
+    assert!(
+        text.contains("42 points by"),
+        "markdown dropped the row metadata:\n{text}"
+    );
+    assert!(
+        text.contains("https://example.test/user/alice"),
+        "markdown dropped the link:\n{text}"
+    );
+    assert!(
+        text.len() > 150,
+        "markdown looks like the page title only:\n{text}"
+    );
+}
+
 #[test]
 fn axtree_is_flat_and_axtree_nested_is_indented() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {

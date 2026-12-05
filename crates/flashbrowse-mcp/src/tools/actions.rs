@@ -226,8 +226,17 @@ pub(super) async fn call_markdown(handle: &SessionHandle) -> Result<ToolResult, 
         None => Ok(ToolResult::error(
             "no browser session: call browser_open first".to_string(),
         )),
-        Some(s) => match s.extract_markdown().await {
-            Ok(md) => Ok(ToolResult::text(md)),
+        Some(s) => match s.extract_markdown_document().await {
+            Ok(doc) => {
+                let mut text = doc.markdown;
+                if doc.coverage.should_warn() {
+                    text.push_str(&format!(
+                        "\n\n[flashbrowse warning: {}]",
+                        doc.coverage.summary()
+                    ));
+                }
+                Ok(ToolResult::text(text))
+            }
             Err(e) => Ok(ToolResult::error(e.to_string())),
         },
     }

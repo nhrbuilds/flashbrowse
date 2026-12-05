@@ -1,84 +1,627 @@
-//! Readability-driven article/content extractor (lightweight).
+//! Markdown extraction.
 //!
-//! Evaluates a small in-page script that walks `document.body`, emitting
-//! headings as `#`, paragraphs as text, and links as `[text](href)`. This is
-//! intentionally small - a full Readability port is out of scope for MVP.
+//! One in-page script turns the visible text of a page into Markdown. Both
+//! engines evaluate the same script, so the CLI `dump --format markdown` and
+//! the MCP `browser_extract_markdown` tool share one implementation.
+//!
+//! The script walks the document in document order and emits one block per
+//! leaf block, so every visible text node survives:
+//!
+//! - text outside the usual heading and paragraph tags is kept, which is what
+//!   table and div layouts need;
+//! - nothing is truncated, and nothing is dropped by a text keyed dedupe;
+//! - every anchor in a block is emitted in place, not just the first one;
+//! - hidden text (`display:none`, `visibility:hidden`, `aria-hidden`, the
+//!   `hidden` attribute) stays out;
+//! - open shadow roots and same-origin frames are walked in place.
+//!
+//! The script also reports how much of the page's rendered text the Markdown
+//! actually carries. The reference is the browser's own `innerText`, which is
+//! an independent view of the same page: it knows what is rendered and it is
+//! not produced by this script. See [`Coverage`].
 
-/// In-page extraction script; returns `{title, url, markdown}` via `returnByValue`.
-/// Preserves `<pre>` verbatim, renders links as `[text](href)`, de-duplicates
-/// nested `<li><p>` (inner blocks only - outer containers were flat by design).
+/// In-page extraction script; returns `{title, url, markdown, stats}`.
 pub const EXTRACT_SCRIPT: &str = r#"
 (() => {
   const title = document.title || '';
   const url = location.href || '';
-  const esc = (s) => (s || '').replace(/\s+/g, ' ').trim();
-  const lines = [];
-  lines.push('# ' + (title || 'Untitled'));
-  lines.push('');
-  const roots = [];
-  const pending = [document];
-  const visited = new Set();
-  while (pending.length) {
-    const root = pending.pop();
-    if (!root || visited.has(root)) continue;
-    visited.add(root);
-    roots.push(root);
-    const children = [];
-    for (const el of root.querySelectorAll('*')) {
-      if (el.shadowRoot) children.push(el.shadowRoot);
-      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
-        try {
-          if (el.contentDocument) children.push(el.contentDocument);
-        } catch (_) {}
+
+  const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'meta', 'link', 'title', 'base', 'param', 'source', 'track']);
+  const BLOCK_TAGS = new Set([
+    'address', 'article', 'aside', 'blockquote', 'body', 'caption', 'center', 'dd', 'details',
+    'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'hr', 'html', 'legend', 'li',
+    'main', 'nav', 'ol', 'p', 'pre', 'section', 'summary', 'table', 'tbody', 'td', 'tfoot',
+    'th', 'thead', 'tr', 'ul'
+  ]);
+  const LIST_TAGS = new Set(['ul', 'ol']);
+  const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+  const CELL_TAGS = new Set(['td', 'th']);
+  const BLOCK_ROLES = new Set([
+    'heading', 'listitem', 'list', 'row', 'cell', 'columnheader', 'rowheader', 'article',
+    'region', 'group', 'table', 'definition', 'term'
+  ]);
+
+  const blocks = [];
+  let visibleChars = 0;
+  let hiddenSkipped = 0;
+  let linkCount = 0;
+  const ariaCounts = new Map();
+  const noteAriaHidden = (el) => {
+    for (const w of wordsOf(el.textContent || '')) {
+      ariaCounts.set(w, (ariaCounts.get(w) || 0) + 1);
+    }
+  };
+
+  const wordsOf = (s) => {
+    const m = s.toLowerCase().match(/[\p{L}\p{N}]+/gu);
+    return m || [];
+  };
+  const normSpace = (s) => (s || '').replace(/\s+/g, ' ');
+  const escMd = (s) => (s || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/`/g, '\\`')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]');
+  const escUrl = (u) => {
+    const s = String(u || '');
+    if (/[\s()<>]/.test(s)) return '<' + s.replace(/>/g, '%3E') + '>';
+    return s;
+  };
+  const isVisible = (el) => {
+    try {
+      const tag = (el.tagName || '').toLowerCase();
+      // The options of a closed select are not rendered, but the
+      // accessibility tree exposes them, so they are part of the page.
+      if (tag === 'option' || tag === 'optgroup') return true;
+      if (el.hasAttribute('hidden')) return false;
+      if (typeof el.checkVisibility === 'function') {
+        return el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: false });
+      }
+      const cs = getComputedStyle(el);
+      return cs.display !== 'none' && cs.visibility !== 'hidden';
+    } catch (_) {
+      return true;
+    }
+  };
+  const flexContainers = new WeakSet();
+  const isFlexContainer = (el) => {
+    if (flexContainers.has(el)) return true;
+    let display = '';
+    try {
+      display = getComputedStyle(el).display || '';
+    } catch (_) {
+      display = '';
+    }
+    const isFlex = display === 'flex' || display === 'inline-flex'
+      || display === 'grid' || display === 'inline-grid';
+    if (isFlex) flexContainers.add(el);
+    return isFlex;
+  };
+  const pushBlock = (out, kind, text) => {
+    if (!text || !text.trim()) return;
+    out.push({ kind: kind, text: text });
+  };
+  const flush = (buf, ctx) => {
+    const raw = buf.join('');
+    buf.length = 0;
+    const text = raw.trim();
+    if (!text) return;
+    let body = text;
+    if (/^[#>\-*+=]/.test(body)) body = '\\' + body;
+    else if (/^\d+\./.test(body)) body = body.replace(/^(\d+)\./, '$1\\.');
+    let prefix = '';
+    let kind = 'para';
+    if (ctx.markerDepth > 0) {
+      const indent = '  '.repeat(Math.max(0, ctx.markerDepth - 1));
+      if (ctx.state.first) {
+        prefix = indent + '- ';
+        kind = 'list';
+        ctx.state.first = false;
+      } else {
+        prefix = indent + '  ';
       }
     }
-    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
-  }
-  const seen = new Set();
-  for (const root of roots) {
-  for (const el of root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,pre,blockquote')) {
-    // Skip if any ancestor is also selected and closer to a deeper block -
-    // actually querySelectorAll is flat; dedupe by text to kill <li><p> doubles.
-    const tag = el.tagName.toLowerCase();
-    let text = tag === 'pre' ? (el.textContent || '') : esc(el.innerText || el.textContent || '');
-    if (!text.trim()) continue;
-    if (text.length > 4000) text = text.slice(0, 4000);
-    const key = tag + '|' + text.slice(0, 120);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (tag.startsWith('h')) {
-      const lvl = Number(tag.slice(1)) || 1;
-      // Heading links: [text](href)
-      const a = el.querySelector('a[href]');
-      if (a) { lines.push('#'.repeat(lvl) + ' [' + text + '](' + a.href + ')'); }
-      else { lines.push('#'.repeat(lvl) + ' ' + text); }
-    } else if (tag === 'li') {
-      const a = el.querySelector('a[href]');
-      if (a) { lines.push('- [' + text + '](' + a.href + ')'); }
-      else { lines.push('- ' + text); }
-    } else if (tag === 'pre') {
-      lines.push('```\n' + text + '\n```');
-    } else {
-      // Paragraph links inline as [text](href)
-      let out = text;
-      const a = el.querySelector('a[href]');
-      if (a) { out = '[' + text + '](' + a.href + ')'; }
-      lines.push(out);
+    pushBlock(ctx.out, kind, prefix + body);
+  };
+  const hasBlockContent = (el) => {
+    const children = el.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      const tag = (child.tagName || '').toLowerCase();
+      const role = (child.getAttribute('role') || '').toLowerCase();
+      if ((BLOCK_TAGS.has(tag) || BLOCK_ROLES.has(role)) && (child.textContent || '').trim()) {
+        return true;
+      }
+      if (hasBlockContent(child)) return true;
     }
-    lines.push('');
+    return false;
+  };
+  const collectNode = (child) => {
+    let out = '';
+    if (child.nodeType === 3) {
+      const t = normSpace(child.nodeValue);
+      if (!t) return '';
+      if (t.trim()) {
+        out += escMd(t);
+        visibleChars += t.trim().length;
+      } else {
+        out += ' ';
+      }
+      return out;
+    }
+    if (child.nodeType !== 1) return '';
+    const tag = (child.tagName || '').toLowerCase();
+    if (SKIP_TAGS.has(tag) || tag === 'br') return '';
+    if (tag === 'slot') {
+      // A slot has no box of its own, so the visibility check would drop it
+      // before the content it projects is read.
+      const assigned = child.assignedNodes ? child.assignedNodes({ flatten: true }) : [];
+      if (assigned.length) {
+        for (const node of assigned) out += collectNode(node);
+        return out;
+      }
+      return collectInline(child);
+    }
+    if (child.getAttribute('aria-hidden') === 'true') {
+      hiddenSkipped += 1;
+      noteAriaHidden(child);
+      return '';
+    }
+    if (!isVisible(child)) {
+      hiddenSkipped += 1;
+      return '';
+    }
+    const role = (child.getAttribute('role') || '').toLowerCase();
+    if (tag === 'a' && child.hasAttribute('href')) {
+      const inner = collectInline(child).trim();
+      if (inner) {
+        linkCount += 1;
+        return '[' + inner + '](' + escUrl(child.href || child.getAttribute('href') || '') + ')';
+      }
+      return '';
+    }
+    if (tag === 'iframe' || tag === 'frame') {
+      let doc = null;
+      try { doc = child.contentDocument; } catch (_) { doc = null; }
+      if (doc && doc.body) return collectInline(doc.body);
+      return '';
+    }
+    if (child.shadowRoot) return collectInline(child.shadowRoot);
+    return collectInline(child);
+  };
+  const collectInline = (el) => {
+    let out = '';
+    const children = el.childNodes;
+    // The children of a flex or grid container are separate boxes, so the
+    // browser puts a line between them.
+    const separated = isFlexContainer(el);
+    for (let i = 0; i < children.length; i++) {
+      out += collectNode(children[i]);
+      if (separated && i + 1 < children.length) out += ' ';
+    }
+    return out;
+  };
+  const renderNode = (child, ctx, buf, blockParent) => {
+    if (child.nodeType === 3) {
+      const t = normSpace(child.nodeValue);
+      if (!t) return;
+      if (t.trim()) {
+        buf.push(escMd(t));
+        visibleChars += t.trim().length;
+      } else {
+        // A whitespace only text node separates inline elements. Dropping
+        // it would glue two words together.
+        buf.push(' ');
+      }
+      return;
+    }
+    if (child.nodeType !== 1) return;
+    const tag = (child.tagName || '').toLowerCase();
+    if (SKIP_TAGS.has(tag)) return;
+    if (tag === 'br') {
+      buf.push('\n');
+      return;
+    }
+    if (tag === 'slot') {
+      // A slot shows the light DOM content it was given. Walking the slot
+      // element itself would find only its fallback, and the projected
+      // content is what the reader sees.
+      const assigned = child.assignedNodes ? child.assignedNodes({ flatten: true }) : [];
+      if (assigned.length) {
+        for (const node of assigned) renderNode(node, ctx, buf, blockParent);
+      } else {
+        renderInline(child, ctx, buf, false);
+      }
+      return;
+    }
+    if (child.getAttribute('aria-hidden') === 'true') {
+      hiddenSkipped += 1;
+      noteAriaHidden(child);
+      return;
+    }
+    if (!isVisible(child)) {
+      hiddenSkipped += 1;
+      return;
+    }
+    const role = (child.getAttribute('role') || '').toLowerCase();
+    if (tag === 'iframe' || tag === 'frame') {
+      let doc = null;
+      try { doc = child.contentDocument; } catch (_) { doc = null; }
+      if (doc && doc.body) {
+        flush(buf, ctx);
+        const frameBuf = [];
+        const frameCtx = { listDepth: 0, markerDepth: 0, state: { first: true }, out: ctx.out };
+        renderInline(doc.body, frameCtx, frameBuf, true);
+        flush(frameBuf, frameCtx);
+      }
+      return;
+    }
+    if (tag === 'code' && /\n/.test(child.textContent || '')) {
+      flush(buf, ctx);
+      renderBlock(child, ctx);
+      return;
+    }
+    const isBlock = BLOCK_TAGS.has(tag) || BLOCK_ROLES.has(role);
+    if (!isBlock) {
+      if (tag === 'a' && child.hasAttribute('href')) {
+        const inner = collectInline(child).trim();
+        if (inner) {
+          buf.push('[' + inner + '](' + escUrl(child.href || child.getAttribute('href') || '') + ')');
+          linkCount += 1;
+        }
+        return;
+      }
+      if (child.shadowRoot) {
+        renderInline(child.shadowRoot, ctx, buf, blockParent);
+        return;
+      }
+      renderInline(child, ctx, buf, false);
+      return;
+    }
+    if (child.shadowRoot) {
+      flush(buf, ctx);
+      renderInline(child.shadowRoot, ctx, buf, blockParent);
+      flush(buf, ctx);
+      return;
+    }
+    flush(buf, ctx);
+    renderBlock(child, ctx);
+  };
+  const renderInline = (node, ctx, buf, blockParent) => {
+    const children = node.childNodes;
+    // The children of a flex or grid container are separate boxes, so the
+    // browser puts a line between them. Without a separator the words of
+    // two items run into each other.
+    const separated = node.nodeType === 1 && isFlexContainer(node);
+    for (let i = 0; i < children.length; i++) {
+      renderNode(children[i], ctx, buf, blockParent);
+      if (separated && i + 1 < children.length) buf.push(' ');
+    }
+  };
+  const renderBlock = (el, ctx) => {
+    const tag = (el.tagName || '').toLowerCase();
+    const role = (el.getAttribute('role') || '').toLowerCase();
+
+    if (HEADING_TAGS.has(tag) || role === 'heading') {
+      const buf = [];
+      renderInline(el, ctx, buf, true);
+      const text = buf.join('').trim();
+      if (text) {
+        let level = 1;
+        if (HEADING_TAGS.has(tag)) level = parseInt(tag.slice(1), 10) || 1;
+        else level = parseInt(el.getAttribute('aria-level') || '1', 10) || 1;
+        if (level < 1) level = 1;
+        if (level > 6) level = 6;
+        pushBlock(ctx.out, 'heading', '#'.repeat(level) + ' ' + text);
+      }
+      return;
+    }
+
+    if (tag === 'pre' || tag === 'code') {
+      const text = el.textContent || '';
+      if (text.trim()) pushBlock(ctx.out, 'pre', '```\n' + text.replace(/\s+$/, '') + '\n```');
+      return;
+    }
+
+    if (tag === 'tr' || role === 'row') {
+      const cells = [];
+      let blockContent = false;
+      const children = el.children;
+      for (let i = 0; i < children.length; i++) {
+        const cell = children[i];
+        const cellTag = (cell.tagName || '').toLowerCase();
+        if (!CELL_TAGS.has(cellTag)) continue;
+        if (!isVisible(cell)) {
+          hiddenSkipped += 1;
+          continue;
+        }
+        if (hasBlockContent(cell)) blockContent = true;
+        const text = collectInline(cell).trim();
+        if (text) cells.push(text);
+      }
+      if (blockContent) {
+        // A cell holds blocks of its own, so the row is a container, not a
+        // line of cells. Rendering it as one would flatten a nested table
+        // into a single line of text.
+        const inner = { listDepth: ctx.listDepth, markerDepth: ctx.markerDepth, state: ctx.state, out: ctx.out };
+        const buf = [];
+        renderInline(el, inner, buf, true);
+        flush(buf, inner);
+        return;
+      }
+      if (cells.length) pushBlock(ctx.out, 'row', cells.join(' | '));
+      return;
+    }
+
+    if (LIST_TAGS.has(tag) || role === 'list') {
+      const inner = { listDepth: ctx.listDepth + 1, markerDepth: 0, state: { first: true }, out: ctx.out };
+      const buf = [];
+      renderInline(el, inner, buf, true);
+      flush(buf, inner);
+      return;
+    }
+
+    if (tag === 'li' || role === 'listitem') {
+      const depth = Math.max(1, ctx.listDepth);
+      const inner = { listDepth: depth, markerDepth: depth, state: { first: true }, out: ctx.out };
+      const buf = [];
+      renderInline(el, inner, buf, true);
+      flush(buf, inner);
+      return;
+    }
+
+    const inner = { listDepth: ctx.listDepth, markerDepth: ctx.markerDepth, state: ctx.state, out: ctx.out };
+    const buf = [];
+    renderInline(el, inner, buf, true);
+    flush(buf, inner);
+  };
+
+  pushBlock(blocks, 'heading', '# ' + escMd(title || 'Untitled'));
+  const ctx = { listDepth: 0, markerDepth: 0, state: { first: true }, out: blocks };
+  const buf = [];
+  const body = document.body || document.documentElement;
+  if (body) renderInline(body, ctx, buf, true);
+  flush(buf, ctx);
+
+  const parts = [];
+  let prevKind = null;
+  for (const b of blocks) {
+    if (prevKind !== null) {
+      const sameList = b.kind === 'list' && prevKind === 'list';
+      const sameRow = b.kind === 'row' && prevKind === 'row';
+      if (!sameList && !sameRow) parts.push('');
+    }
+    parts.push(b.text);
+    prevKind = b.kind;
   }
+  const markdown = parts.join('\n') + '\n';
+
+  const plain = markdown.replace(/\\(.)/g, '$1');
+  const browserText = (document.body && document.body.innerText) || '';
+  const refCounts = new Map();
+  for (const w of wordsOf(browserText)) refCounts.set(w, (refCounts.get(w) || 0) + 1);
+  for (const pair of ariaCounts) {
+    const have = refCounts.get(pair[0]) || 0;
+    const take = Math.min(have, pair[1]);
+    refCounts.set(pair[0], have - take);
   }
-  return { title, url, markdown: lines.join('\n') };
+  const refWords = [];
+  for (const pair of refCounts) {
+    for (let i = 0; i < pair[1]; i++) refWords.push(pair[0]);
+  }
+  const counts = new Map();
+  for (const w of wordsOf(plain)) counts.set(w, (counts.get(w) || 0) + 1);
+  let matched = 0;
+  const missing = [];
+  for (const w of refWords) {
+    const have = counts.get(w) || 0;
+    if (have > 0) {
+      counts.set(w, have - 1);
+      matched += 1;
+    } else if (missing.length < 8 && missing.indexOf(w) < 0) {
+      missing.push(w);
+    }
+  }
+
+  return {
+    title: title,
+    url: url,
+    markdown: markdown,
+    stats: {
+      blocks: blocks.length,
+      visible_text_chars: visibleChars,
+      hidden_text_nodes_skipped: hiddenSkipped,
+      links: linkCount,
+      browser_words: refWords.length,
+      matched_words: matched,
+      missing: missing
+    }
+  };
 })()
 "#;
 
+/// Word coverage of the page's rendered text inside a Markdown payload.
+///
+/// The in-page script compares the Markdown against `document.body.innerText`
+/// and reports how many words of that rendered text it carries. A low value
+/// means the extractor dropped text the browser itself shows, which is the
+/// failure mode this guards against.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Coverage {
+    /// Words in the browser's rendered text for the page.
+    pub browser_words: usize,
+    /// Those words that the Markdown contains.
+    pub matched_words: usize,
+    /// A sample of words the Markdown is missing.
+    #[serde(default)]
+    pub missing: Vec<String>,
+}
+
+/// Words below this count are too few to judge coverage on.
+pub const COVERAGE_MIN_WORDS: usize = 30;
+
+/// Coverage below this ratio is reported as a warning.
+pub const COVERAGE_WARN_RATIO: f64 = 0.95;
+
+impl Coverage {
+    /// Share of the rendered text the Markdown carries, from 0.0 to 1.0.
+    pub fn ratio(&self) -> f64 {
+        if self.browser_words == 0 {
+            return 1.0;
+        }
+        self.matched_words as f64 / self.browser_words as f64
+    }
+
+    /// `true` when the Markdown is missing enough of the rendered text to be
+    /// worth telling the caller about.
+    pub fn should_warn(&self) -> bool {
+        self.browser_words >= COVERAGE_MIN_WORDS && self.ratio() < COVERAGE_WARN_RATIO
+    }
+
+    /// One line describing the gap, for a log or a tool result.
+    ///
+    /// The missing words are named, so the reader can see what the
+    /// extraction left out instead of only how much.
+    pub fn summary(&self) -> String {
+        let mut line = format!(
+            "markdown covers {}/{} words of the page text ({:.1}%)",
+            self.matched_words,
+            self.browser_words,
+            self.ratio() * 100.0
+        );
+        if !self.missing.is_empty() {
+            line.push_str("; missing: ");
+            line.push_str(&self.missing.join(", "));
+        }
+        line
+    }
+}
+
+/// A Markdown payload plus the coverage of the page text it carries.
+#[derive(Debug, Clone, Default)]
+pub struct MarkdownDocument {
+    /// The Markdown itself.
+    pub markdown: String,
+    /// How much of the rendered page text the Markdown carries.
+    pub coverage: Coverage,
+}
+
+/// Split a string into lowercase word tokens.
+///
+/// Alphanumeric runs are words; everything else separates them. This is the
+/// same tokenization the in-page script uses, so the unit tests can predict
+/// what the script reports.
+pub fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+/// Word coverage of `reference` inside `markdown`.
+///
+/// The Markdown is compared with its escapes removed, so a payload that
+/// escapes Markdown syntax still matches the page text it carries.
+pub fn word_coverage(markdown: &str, reference: &str) -> Coverage {
+    let plain = markdown.replace('\\', "");
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for word in words(&plain) {
+        let slot = counts.entry(word).or_insert(0);
+        *slot = slot.saturating_add(1);
+    }
+    let mut matched = 0usize;
+    let mut missing = Vec::new();
+    for word in words(reference) {
+        match counts.get_mut(&word) {
+            Some(left) if *left > 0 => {
+                *left = left.saturating_sub(1);
+                matched = matched.saturating_add(1);
+            }
+            _ => {
+                if missing.len() < COVERAGE_MIN_WORDS && !missing.contains(&word) {
+                    missing.push(word);
+                }
+            }
+        }
+    }
+    Coverage {
+        browser_words: words(reference).len(),
+        matched_words: matched,
+        missing,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::EXTRACT_SCRIPT;
+    use super::{
+        word_coverage, words, Coverage, COVERAGE_MIN_WORDS, COVERAGE_WARN_RATIO, EXTRACT_SCRIPT,
+    };
 
     #[test]
-    fn script_evaluates_to_object() {
+    fn script_reads_the_page_and_reports_coverage() {
         assert!(EXTRACT_SCRIPT.contains("document.title"));
-        assert!(EXTRACT_SCRIPT.contains("return {"));
+        assert!(EXTRACT_SCRIPT.contains("stats"));
+        assert!(EXTRACT_SCRIPT.contains("checkVisibility"));
+        assert!(EXTRACT_SCRIPT.contains("innerText"));
+    }
+
+    #[test]
+    fn script_walks_more_than_headings_and_paragraphs() {
+        // The old selector set missed every table and div layout.
+        assert!(EXTRACT_SCRIPT.contains("'td'"));
+        assert!(EXTRACT_SCRIPT.contains("'div'"));
+    }
+
+    #[test]
+    fn words_are_lowercased_alphanumeric_runs() {
+        assert_eq!(
+            words("Hello, World 42!"),
+            vec!["hello".to_string(), "world".to_string(), "42".to_string()]
+        );
+    }
+
+    #[test]
+    fn coverage_is_complete_when_every_word_is_present() {
+        let c = word_coverage("the quick brown fox", "the quick brown fox");
+        assert_eq!(c.browser_words, 4);
+        assert_eq!(c.matched_words, 4);
+        assert_eq!(c.ratio(), 1.0);
+        assert!(!c.should_warn());
+    }
+
+    #[test]
+    fn coverage_drops_when_the_markdown_loses_text() {
+        let c = word_coverage("# Hacker News", "the quick brown fox jumps over");
+        assert_eq!(c.browser_words, 6);
+        assert_eq!(c.matched_words, 0);
+        assert!(c.ratio() < COVERAGE_WARN_RATIO);
+        assert!(c.should_warn());
+    }
+
+    #[test]
+    fn coverage_ignores_escapes_in_the_markdown() {
+        let c = word_coverage("a \\[link\\] (https://x.test)", "a link");
+        assert_eq!(c.matched_words, 2);
+    }
+
+    #[test]
+    fn a_short_page_is_never_reported() {
+        let c = word_coverage("Hello", "Hello");
+        assert!(c.browser_words < COVERAGE_MIN_WORDS);
+        assert!(!c.should_warn());
+    }
+
+    #[test]
+    fn an_empty_page_is_never_reported() {
+        let c = Coverage::default();
+        assert_eq!(c.ratio(), 1.0);
+        assert!(!c.should_warn());
+    }
+
+    #[test]
+    fn summary_names_the_gap() {
+        let c = word_coverage("one", "one two three");
+        assert!(c.summary().contains("1/3"), "{}", c.summary());
     }
 }

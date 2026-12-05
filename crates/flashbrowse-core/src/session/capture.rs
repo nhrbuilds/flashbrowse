@@ -3,6 +3,15 @@ use super::*;
 impl CdpSession {
     /// Extract clean Markdown (boss-level `browser_extract_markdown`).
     pub async fn extract_markdown(&self) -> Result<String, CoreError> {
+        Ok(self.extract_markdown_document().await?.markdown)
+    }
+
+    /// Extract Markdown together with how much of the page text it carries.
+    ///
+    /// The coverage is what a caller uses to notice an extraction that lost
+    /// visible text. Comparing the two is a coverage question, not a size
+    /// question: a short page is allowed to be short.
+    pub async fn extract_markdown_document(&self) -> Result<MarkdownDocument, CoreError> {
         let resp = runtime::evaluate(&self.client, &self.session_id, EXTRACT_SCRIPT).await?;
         if let Some(details) = resp.exception_details {
             return Err(CoreError::NavigationFailed(format!(
@@ -11,17 +20,32 @@ impl CdpSession {
         }
         if let Some(v) = resp.result.value {
             match v {
-                Value::String(s) => return Ok(s),
-                Value::Object(obj) => {
-                    if let Some(Value::String(md)) = obj.get("markdown") {
-                        return Ok(md.clone());
-                    }
-                    return Ok(serde_json::to_string(&Value::Object(obj))?);
+                Value::String(s) => {
+                    return Ok(MarkdownDocument {
+                        markdown: s,
+                        coverage: Coverage::default(),
+                    })
                 }
-                other => return Ok(other.to_string()),
+                Value::Object(obj) => {
+                    let coverage = obj
+                        .get("stats")
+                        .and_then(|stats| serde_json::from_value::<Coverage>(stats.clone()).ok())
+                        .unwrap_or_default();
+                    let markdown = match obj.get("markdown") {
+                        Some(Value::String(md)) => md.clone(),
+                        _ => serde_json::to_string(&Value::Object(obj))?,
+                    };
+                    return Ok(MarkdownDocument { markdown, coverage });
+                }
+                other => {
+                    return Ok(MarkdownDocument {
+                        markdown: other.to_string(),
+                        coverage: Coverage::default(),
+                    })
+                }
             }
         }
-        Ok(String::new())
+        Ok(MarkdownDocument::default())
     }
 
     /// Capture PNG screenshot (base64). See [`ScreenshotOptions`].

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>flashbrowse markdown - shadow slots</title>
+  </head>
+  <body>
+    <!--
+      The content lives in the light DOM and is projected into an open shadow
+      root through a slot. A walk that stops at the shadow host sees nothing.
+      The second host puts the slot inside a link, which is how a component
+      renders a link whose text is projected.
+    -->
+    <div id="host">
+      <h1>Slotted heading text</h1>
+      <p>Slotted paragraph text</p>
+    </div>
+    <div id="link-host">
+      <span>Slotted link text</span>
+    </div>
+    <script>
+      const host = document.getElementById('host');
+      const root = host.attachShadow({ mode: 'open' });
+      root.innerHTML = '<div class="frame"><slot></slot></div>';
+
+      const linkHost = document.getElementById('link-host');
+      const linkRoot = linkHost.attachShadow({ mode: 'open' });
+      linkRoot.innerHTML = '<a href="https://example.test/slotted"><slot></slot></a>';
+    </script>
+  </body>
+</html>

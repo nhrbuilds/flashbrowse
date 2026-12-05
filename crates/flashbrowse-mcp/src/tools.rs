@@ -80,7 +80,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "browser_extract_markdown",
-            "description": "Extracts readable article and document text formatted as clean Markdown, stripping all boilerplate.",
+            "description": "Extracts the visible text of the current page as clean Markdown, with headings, lists, code blocks and links. Every visible word is kept, including navigation and other boilerplate.",
             "inputSchema": empty_schema()
         }),
         serde_json::json!({

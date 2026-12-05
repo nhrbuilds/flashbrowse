@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>flashbrowse markdown - table layout</title>
+  </head>
+  <body>
+    <!--
+      A table based layout with no p, li or heading elements in the body.
+      The old extractor matched nothing here and returned only the title.
+    -->
+    <table>
+      <tr>
+        <td class="rank">1.</td>
+        <td class="title">
+          <span class="titleline"><a href="https://example.test/story-one">First story headline</a></span>
+          <span class="subtext">42 points by <a href="https://example.test/user/alice">alice</a> 3 hours ago <a href="https://example.test/item?id=1">17 comments</a></span>
+        </td>
+      </tr>
+      <tr>
+        <td class="rank">2.</td>
+        <td class="title">
+          <span class="titleline"><a href="https://example.test/story-two">Second story headline</a></span>
+          <span class="subtext">7 points by <a href="https://example.test/user/bob">bob</a> 1 hour ago <a href="https://example.test/item?id=2">2 comments</a></span>
+        </td>
+      </tr>
+    </table>
+    <div class="footer-note">Footer note text</div>
+  </body>
+</html>
