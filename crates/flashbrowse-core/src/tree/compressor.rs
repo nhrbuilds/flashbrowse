@@ -331,6 +331,16 @@ fn is_clickable_non_aria_role(role: &str) -> bool {
     )
 }
 
+/// How many text runs of a descendant (a node that is not a direct child)
+/// may join the name of a node. Deeper text is bounded because the name
+/// never uses more than this many of them.
+const DEEP_PART_LIMIT: usize = 6;
+
+/// How many descendant nodes the name walk may visit. The walk stops after
+/// this many, so a huge subtree cannot make the walk expensive. Direct
+/// children are never affected by this limit.
+const DEEP_VISIT_LIMIT: usize = 64;
+
 /// Collect `derive_name` parts and the `StaticText` node IDs they came from.
 fn derive_name_with_sources<'a>(
     node_id: &str,
@@ -340,15 +350,24 @@ fn derive_name_with_sources<'a>(
     let mut parts: Vec<String> = Vec::with_capacity(4);
     let mut sources: Vec<&'a str> = Vec::with_capacity(4);
     let direct: &[&'a str] = children_of.get(node_id).map(Vec::as_slice).unwrap_or(&[]);
+    // Membership is looked up for every node the walk touches, so it has to
+    // be constant time: a page with many children under one node would
+    // otherwise turn the walk into a quadratic scan.
+    let direct_set: HashSet<&'a str> = direct.iter().copied().collect();
     let mut stack: Vec<&'a str> = direct.to_vec();
     stack.reverse();
-    let mut visited: usize = 0;
     let mut deep_parts: usize = 0;
+    let mut deep_visited: usize = 0;
+    let mut deep_done = false;
     while let Some(id) = stack.pop() {
-        let is_direct = direct.contains(&id);
+        let is_direct = direct_set.contains(&id);
         if !is_direct {
-            visited = visited.saturating_add(1);
-            if visited > 64 {
+            if deep_done {
+                continue;
+            }
+            deep_visited = deep_visited.saturating_add(1);
+            if deep_visited > DEEP_VISIT_LIMIT {
+                deep_done = true;
                 continue;
             }
         }
@@ -366,10 +385,15 @@ fn derive_name_with_sources<'a>(
                 if is_direct {
                     parts.push(text);
                     sources.push(id);
-                } else if deep_parts < 6 {
+                } else if deep_parts < DEEP_PART_LIMIT {
                     deep_parts = deep_parts.saturating_add(1);
                     parts.push(text);
                     sources.push(id);
+                    if deep_parts >= DEEP_PART_LIMIT {
+                        // Deeper text is never used, so the walk stops there
+                        // instead of walking the whole subtree.
+                        deep_done = true;
+                    }
                 }
             }
         } else if role != "inlinetextbox" {
@@ -401,15 +425,22 @@ fn derive_name(
 ) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(4);
     let direct: &[&str] = children_of.get(node_id).map(Vec::as_slice).unwrap_or(&[]);
+    // Constant time membership: see `derive_name_with_sources`.
+    let direct_set: HashSet<&str> = direct.iter().copied().collect();
     let mut stack: Vec<&str> = direct.to_vec();
     stack.reverse();
-    let mut visited: usize = 0;
     let mut deep_parts: usize = 0;
+    let mut deep_visited: usize = 0;
+    let mut deep_done = false;
     while let Some(id) = stack.pop() {
-        let is_direct = direct.contains(&id);
+        let is_direct = direct_set.contains(&id);
         if !is_direct {
-            visited = visited.saturating_add(1);
-            if visited > 64 {
+            if deep_done {
+                continue;
+            }
+            deep_visited = deep_visited.saturating_add(1);
+            if deep_visited > DEEP_VISIT_LIMIT {
+                deep_done = true;
                 continue;
             }
         }
@@ -424,9 +455,12 @@ fn derive_name(
             if !text.is_empty() {
                 if is_direct {
                     parts.push(text);
-                } else if deep_parts < 6 {
+                } else if deep_parts < DEEP_PART_LIMIT {
                     deep_parts = deep_parts.saturating_add(1);
                     parts.push(text);
+                    if deep_parts >= DEEP_PART_LIMIT {
+                        deep_done = true;
+                    }
                 }
             }
         } else if role != "inlinetextbox" {

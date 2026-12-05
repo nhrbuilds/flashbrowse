@@ -516,3 +516,33 @@ fn paragraph_text_after_many_links_survives() {
     );
     assert!(para.name.starts_with("Visit"), "{:?}", para.name);
 }
+
+#[test]
+fn a_node_with_many_direct_text_runs_keeps_every_run() {
+    // A node with thousands of direct `StaticText` children must keep all of
+    // them: the compressor suppresses those children as duplicates of the
+    // name it derives for the node, so the name is their only copy. The
+    // membership lookup during the walk has to stay constant time, or such a
+    // node turns the walk into a quadratic scan.
+    const RUNS: usize = 5000;
+    let mut nodes = Vec::with_capacity(RUNS + 1);
+    let mut kids: Vec<String> = Vec::with_capacity(RUNS);
+    for i in 0..RUNS {
+        let id = (i + 2).to_string();
+        kids.push(id.clone());
+        nodes.push(node(&id, "statictext", &format!("run{i}"), None));
+    }
+    let kid_refs: Vec<&str> = kids.iter().map(String::as_str).collect();
+    nodes.push(with_children(node("1", "paragraph", "", None), &kid_refs));
+
+    let (out, _map) = compress(&nodes);
+    let para = out
+        .iter()
+        .find(|n| n.node_id == "1")
+        .unwrap_or_else(|| panic!("paragraph missing: {out:?}"));
+    assert!(
+        para.name.contains("run0 ") && para.name.contains(&format!("run{}", RUNS - 1)),
+        "direct text runs dropped: {:?}",
+        para.name
+    );
+}
