@@ -88,10 +88,69 @@ pub struct ReleaseInfo {
 }
 
 fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent("flashbrowse-update/1.0")
-        .build()
-        .map_err(|e| e.to_string())
+    let mut builder = reqwest::Client::builder().user_agent("flashbrowse-update/1.0");
+    // A token is optional. Without one the GitHub API allows 60 requests an
+    // hour per IP, which is enough to hit the limit on a shared or CI
+    // network; with one the limit is far higher.
+    if let Some(token) = github_token() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let value = format!("Bearer {token}")
+            .parse::<reqwest::header::HeaderValue>()
+            .map_err(|_| "GITHUB_TOKEN is not a valid header value".to_string())?;
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+        builder = builder.default_headers(headers);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// The GitHub token to authenticate with, if the environment has one.
+fn github_token() -> Option<String> {
+    for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Ok(value) = std::env::var(name) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The message for a GitHub API rate limit refusal.
+///
+/// The API answer says what happened; this adds what the reader can do about
+/// it, because a bare "403 Forbidden" sends people looking for a bug.
+fn rate_limit_message(reset_epoch: Option<u64>, body: &str) -> String {
+    let mut message = String::from(
+        "the GitHub API refused the request: the rate limit for unauthenticated requests (60 per hour per IP) is used up",
+    );
+    if body.contains("rate limit") {
+        message = String::from("the GitHub API refused the request: the rate limit is used up");
+    }
+    if let Some(reset) = reset_epoch {
+        message.push_str(&format!(
+            "; the limit resets at {} UTC",
+            format_utc_hms(reset)
+        ));
+    }
+    message.push_str(
+        ". Set GITHUB_TOKEN to a GitHub token to raise the limit, or install the release by hand from https://github.com/nhrbuilds/flashbrowse/releases/latest",
+    );
+    message
+}
+
+/// Format a Unix timestamp as HH:MM:SS UTC.
+///
+/// The date is not needed: the reset time is only useful within the hour it
+/// happens in, and the tool carries no date library.
+fn format_utc_hms(epoch_secs: u64) -> String {
+    let secs_of_day = epoch_secs % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60,
+        secs_of_day % 60
+    )
 }
 
 /// Fetch the latest release matching `channel` from the GitHub API.
@@ -99,18 +158,45 @@ pub async fn latest_release(channel: Channel) -> Result<ReleaseInfo, String> {
     if channel == Channel::Off {
         return Err("update channel is 'off'".to_string());
     }
+    match latest_release_via_api(channel).await {
+        Ok(info) => Ok(info),
+        Err(api_error) => {
+            if channel != Channel::Stable {
+                return Err(api_error);
+            }
+            // The API is the only way to list the pre-releases of a
+            // channel, but the latest stable release is reachable without
+            // it: the releases page redirects to the tag it shows. So a
+            // machine that ran into the anonymous rate limit can still
+            // update itself.
+            match latest_release_via_redirect().await {
+                Ok(info) => Ok(info),
+                Err(_) => Err(api_error),
+            }
+        }
+    }
+}
+
+/// Fetch the latest release matching `channel` from the GitHub API.
+async fn latest_release_via_api(channel: Channel) -> Result<ReleaseInfo, String> {
     let client = build_http_client()?;
     let url = "https://api.github.com/repos/nhrbuilds/flashbrowse/releases";
-    let list: Vec<Value> = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+    {
+        let reset = resp
+            .headers()
+            .get("x-ratelimit-reset")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        let body = resp.text().await.unwrap_or_default();
+        return Err(rate_limit_message(reset, &body));
+    }
+    if !status.is_success() {
+        return Err(format!("the GitHub API answered {status} for {url}"));
+    }
+    let list: Vec<Value> = resp.json().await.map_err(|e| e.to_string())?;
     for rel in list {
         let Some(tag) = rel.get("tag_name").and_then(|t| t.as_str()) else {
             continue;
@@ -151,6 +237,40 @@ pub async fn latest_release(channel: Channel) -> Result<ReleaseInfo, String> {
         });
     }
     Err(format!("no {} release found", channel.name()))
+}
+
+/// Resolve the latest stable release without the GitHub API.
+///
+/// The releases page answers with a redirect to the tag of the newest
+/// stable release, so one HTTP request is enough. The asset URL follows the
+/// same shape for every release, so the archive for this platform is known
+/// without listing the assets.
+async fn latest_release_via_redirect() -> Result<ReleaseInfo, String> {
+    let client = build_http_client()?;
+    let resp = client
+        .get("https://github.com/nhrbuilds/flashbrowse/releases/latest")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("the releases page answered {}", resp.status()));
+    }
+    let final_url = resp.url().to_string();
+    let tag = final_url.rsplit('/').next().unwrap_or_default().to_string();
+    if !tag.starts_with('v') {
+        return Err(format!("could not read a release tag from {final_url}"));
+    }
+    let (asset, _binary) = platform_asset(std::env::consts::OS, std::env::consts::ARCH)?;
+    let download_url =
+        format!("https://github.com/nhrbuilds/flashbrowse/releases/download/{tag}/{asset}");
+    Ok(ReleaseInfo {
+        tag: tag.clone(),
+        url: format!("https://github.com/nhrbuilds/flashbrowse/releases/tag/{tag}"),
+        assets: vec![ReleaseAsset {
+            name: asset.to_string(),
+            download_url,
+        }],
+    })
 }
 
 /// Does a published release belong to the channel?
@@ -460,6 +580,20 @@ mod tests {
     use super::{
         extract_from_tar_gz, extract_from_zip, is_newer, platform_asset, replace_binary_at, Channel,
     };
+
+    #[test]
+    fn the_rate_limit_message_names_the_reset_and_the_way_out() {
+        let message = super::rate_limit_message(Some(1_796_474_066), "API rate limit exceeded");
+        assert!(message.contains("rate limit"), "{message}");
+        assert!(message.contains("GITHUB_TOKEN"), "{message}");
+        assert!(message.contains("12:34:26 UTC"), "{message}");
+    }
+
+    #[test]
+    fn the_utc_clock_formats_the_reset_time() {
+        assert_eq!(super::format_utc_hms(1_796_474_066), "12:34:26");
+        assert_eq!(super::format_utc_hms(0), "00:00:00");
+    }
 
     #[test]
     fn channel_matching() {
