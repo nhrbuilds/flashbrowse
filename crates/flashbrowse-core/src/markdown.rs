@@ -592,11 +592,25 @@ mod tests {
 
     #[test]
     fn coverage_drops_when_the_markdown_loses_text() {
+        // A page long enough to judge: the extraction kept only the title,
+        // so none of the words of the body survived.
+        let body = "the quick brown fox jumps over the lazy dog again and again                     while the markdown extraction lost every single one of them                     because the layout collapsed the whole page into a table";
+        let c = word_coverage("# Hacker News", body);
+        assert!(c.browser_words >= COVERAGE_MIN_WORDS);
+        assert_eq!(c.matched_words, 0);
+        assert!(c.ratio() < COVERAGE_WARN_RATIO);
+        assert!(c.should_warn());
+    }
+
+    #[test]
+    fn a_lost_short_page_is_not_reported() {
+        // A short page has too few words to judge the extraction, so the
+        // loss is not reported even when the ratio is zero.
         let c = word_coverage("# Hacker News", "the quick brown fox jumps over");
         assert_eq!(c.browser_words, 6);
         assert_eq!(c.matched_words, 0);
         assert!(c.ratio() < COVERAGE_WARN_RATIO);
-        assert!(c.should_warn());
+        assert!(!c.should_warn());
     }
 
     #[test]
