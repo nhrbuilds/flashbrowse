@@ -118,7 +118,11 @@ pub async fn latest_release(channel: Channel) -> Result<ReleaseInfo, String> {
         if rel.get("draft").and_then(|d| d.as_bool()).unwrap_or(false) {
             continue;
         }
-        if !channel.matches(tag) {
+        let prerelease = rel
+            .get("prerelease")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(false);
+        if !release_matches_channel(tag, prerelease, channel) {
             continue;
         }
         let html = rel
@@ -147,6 +151,19 @@ pub async fn latest_release(channel: Channel) -> Result<ReleaseInfo, String> {
         });
     }
     Err(format!("no {} release found", channel.name()))
+}
+
+/// Does a published release belong to the channel?
+///
+/// A release that GitHub marks as a pre-release never belongs to the stable
+/// channel, whatever its tag says: a tag like `v1.8.0-alpha` carries no
+/// channel word, and the release workflow marks every hyphenated tag as a
+/// pre-release. The stable channel must not install one.
+fn release_matches_channel(tag: &str, prerelease: bool, channel: Channel) -> bool {
+    if channel == Channel::Stable && prerelease {
+        return false;
+    }
+    channel.matches(tag)
 }
 
 /// Compare semver-ish tags. Returns `true` when `candidate` is newer.
@@ -530,6 +547,51 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn the_stable_channel_never_takes_a_prerelease() {
+        use super::release_matches_channel;
+        // A hyphenated tag is published as a pre-release, so the stable
+        // channel must skip it even though the tag has no channel word.
+        assert!(!release_matches_channel(
+            "v1.8.0-alpha.1",
+            true,
+            Channel::Stable
+        ));
+        assert!(!release_matches_channel(
+            "v1.8.0-alpha.1",
+            true,
+            Channel::Beta
+        ));
+        assert!(!release_matches_channel(
+            "v1.8.0-alpha.1",
+            true,
+            Channel::Nightly
+        ));
+        // A pre-release that names a channel belongs to that channel.
+        assert!(release_matches_channel(
+            "v1.8.0-beta.1",
+            true,
+            Channel::Beta
+        ));
+        // A release that is not marked as a pre-release follows the tag.
+        assert!(release_matches_channel("v1.7.1", false, Channel::Stable));
+        assert!(release_matches_channel(
+            "v1.8.0-beta.1",
+            false,
+            Channel::Beta
+        ));
+        assert!(!release_matches_channel(
+            "v1.8.0-beta.1",
+            false,
+            Channel::Stable
+        ));
+        assert!(release_matches_channel(
+            "v1.8.0-nightly.1",
+            false,
+            Channel::Nightly
+        ));
+    }
+
     #[test]
     fn prerelease_ordering() {
         assert!(is_newer("1.0.3", "1.0.2"));
