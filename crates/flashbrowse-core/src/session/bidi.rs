@@ -10,6 +10,7 @@ use std::time::Duration;
 use flashbrowse_bidi::protocol::{
     browser, browsing_context, emulation, input, network, permissions, script, session, storage,
 };
+use flashbrowse_bidi::transport::STARTUP_TIMEOUT;
 use flashbrowse_bidi::{BidiClient, FirefoxLaunchOptions, FirefoxProcess};
 use flashbrowse_cdp::protocol::accessibility::AXNode;
 use flashbrowse_cdp::protocol::target::TargetInfo;

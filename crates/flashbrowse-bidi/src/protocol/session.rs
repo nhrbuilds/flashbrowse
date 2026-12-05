@@ -28,8 +28,19 @@ pub async fn status(client: &BidiClient) -> Result<SessionStatus, BidiError> {
 /// (`unhandledPromptBehavior: { default: "ignore" }`) so prompt/alert/confirm
 /// stays open for `browsingContext.handleUserPrompt`.
 pub async fn new(client: &BidiClient) -> Result<NewSessionResult, BidiError> {
+    new_with_timeout(client, crate::transport::CALL_TIMEOUT).await
+}
+
+/// Start a session with a custom timeout.
+///
+/// The browser is still starting when this runs, so the startup budget is
+/// larger than the budget of a normal command.
+pub async fn new_with_timeout(
+    client: &BidiClient,
+    timeout: std::time::Duration,
+) -> Result<NewSessionResult, BidiError> {
     client
-        .send_typed(
+        .send_typed_with_timeout(
             "session.new",
             &json!({
                 "capabilities": {
@@ -40,6 +51,7 @@ pub async fn new(client: &BidiClient) -> Result<NewSessionResult, BidiError> {
                     }
                 }
             }),
+            timeout,
         )
         .await
 }
@@ -54,12 +66,26 @@ pub async fn subscribe(
     events: &[&str],
     contexts: Option<&[&str]>,
 ) -> Result<(), BidiError> {
+    subscribe_with_timeout(client, events, contexts, crate::transport::CALL_TIMEOUT).await
+}
+
+/// Subscribe with a custom timeout.
+pub async fn subscribe_with_timeout(
+    client: &BidiClient,
+    events: &[&str],
+    contexts: Option<&[&str]>,
+    timeout: std::time::Duration,
+) -> Result<(), BidiError> {
     let mut params = serde_json::Map::from_iter([("events".into(), json!(events))]);
     if let Some(contexts) = contexts {
         params.insert("contexts".into(), json!(contexts));
     }
     let _: serde_json::Value = client
-        .send("session.subscribe", serde_json::Value::Object(params))
+        .send_with_timeout(
+            "session.subscribe",
+            serde_json::Value::Object(params),
+            timeout,
+        )
         .await?;
     Ok(())
 }

@@ -17,6 +17,13 @@ use crate::events::BidiEventEmitter;
 
 /// Per-RPC timeout matching CDP transport.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
+/// Budget for the commands that start a session.
+///
+/// The browser is still starting when these run, and the first accessibility
+/// tree of a fresh session can take much longer than a normal command. On a
+/// loaded machine the fifteen second budget of a normal call is not enough,
+/// and the session failed to start although the browser was fine.
+pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Max accepted WebSocket text frame (32 MiB - screenshots / dumps).
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// WebSocket connect budget.
@@ -500,6 +507,21 @@ impl BidiClient {
         P: Serialize,
         R: DeserializeOwned,
     {
+        self.send_typed_with_timeout(method, params, CALL_TIMEOUT)
+            .await
+    }
+
+    /// Send a typed command with a custom timeout.
+    pub async fn send_typed_with_timeout<P, R>(
+        &self,
+        method: &str,
+        params: &P,
+        timeout: Duration,
+    ) -> Result<R, BidiError>
+    where
+        P: Serialize,
+        R: DeserializeOwned,
+    {
         let mut writer = BoundedJsonWriter::default();
         let serialized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             serde_json::to_writer(&mut writer, params)
@@ -515,7 +537,9 @@ impl BidiClient {
         };
         serialized?;
         let params_value = serde_json::from_slice(&writer.bytes)?;
-        let result = self.send(method, params_value).await?;
+        let result = self
+            .send_with_timeout(method, params_value, timeout)
+            .await?;
         let deserialized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             serde_json::from_value(result)
         }));

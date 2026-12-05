@@ -61,6 +61,22 @@ pub async fn add_preload_script(
     function_declaration: &str,
     contexts: Option<&[&str]>,
 ) -> Result<String, BidiError> {
+    add_preload_script_with_timeout(
+        client,
+        function_declaration,
+        contexts,
+        crate::transport::CALL_TIMEOUT,
+    )
+    .await
+}
+
+/// Register a preload script with a custom timeout.
+pub async fn add_preload_script_with_timeout(
+    client: &BidiClient,
+    function_declaration: &str,
+    contexts: Option<&[&str]>,
+    timeout: std::time::Duration,
+) -> Result<String, BidiError> {
     let mut params = Map::from_iter([(
         "functionDeclaration".into(),
         Value::String(function_declaration.to_string()),
@@ -69,7 +85,7 @@ pub async fn add_preload_script(
         params.insert("contexts".into(), json!(contexts));
     }
     let raw = client
-        .send("script.addPreloadScript", Value::Object(params))
+        .send_with_timeout("script.addPreloadScript", Value::Object(params), timeout)
         .await?;
     // An empty id would later be sent straight back to
     // `script.removePreloadScript`, so treat a missing field as an error

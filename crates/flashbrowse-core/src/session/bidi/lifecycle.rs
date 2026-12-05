@@ -107,11 +107,23 @@ impl BidiSession {
                 .to_string();
 
             let (context_id, target_user_context) = if let Some(ctx) = target_context {
-                let tree = browsing_context::get_tree(&client, None, Some(0)).await?;
+                let tree = browsing_context::get_tree_with_timeout(
+                    &client,
+                    None,
+                    Some(0),
+                    STARTUP_TIMEOUT,
+                )
+                .await?;
                 let found = resolve_attach_context(&tree, &ctx, expected_target_url.as_deref())?;
                 (found.context.clone(), found.user_context.clone())
             } else {
-                let tree = browsing_context::get_tree(&client, None, Some(0)).await?;
+                let tree = browsing_context::get_tree_with_timeout(
+                    &client,
+                    None,
+                    Some(0),
+                    STARTUP_TIMEOUT,
+                )
+                .await?;
                 if let Some(first) = tree.into_iter().next() {
                     (first.context, first.user_context)
                 } else {
@@ -230,7 +242,7 @@ impl BidiSession {
             "BiDi local receivers must exist before the event stream is enabled"
         );
 
-        session::subscribe(
+        session::subscribe_with_timeout(
             &client,
             &[
                 "log.entryAdded",
@@ -245,6 +257,7 @@ impl BidiSession {
                 "browsingContext.load",
             ],
             None,
+            STARTUP_TIMEOUT,
         )
         .await?;
 
@@ -256,7 +269,13 @@ impl BidiSession {
 
         let stealth_body = stealth_script(config.stealth_profile);
         let preload_stealth = format!("() => {{ {stealth_body} }}");
-        script::add_preload_script(&client, &preload_stealth, Some(&[context_id.as_str()])).await?;
+        script::add_preload_script_with_timeout(
+            &client,
+            &preload_stealth,
+            Some(&[context_id.as_str()]),
+            STARTUP_TIMEOUT,
+        )
+        .await?;
 
         // Must be installed before any page script runs, otherwise a closed
         // shadow root is already unreachable by the time the AX walk runs.
@@ -266,13 +285,23 @@ impl BidiSession {
         // attach to an older persistent session, an adopted popup) keeps its
         // closed roots invisible until its next navigation.
         let preload_closed_shadow = format!("() => {{ {BIDI_CLOSED_SHADOW_PRELOAD} }}");
-        script::add_preload_script(&client, &preload_closed_shadow, None).await?;
+        script::add_preload_script_with_timeout(
+            &client,
+            &preload_closed_shadow,
+            None,
+            STARTUP_TIMEOUT,
+        )
+        .await?;
 
         if settle_shadow_enabled() {
             let preload_diag = format!("() => {{ {SETTLE_DIAGNOSTICS_SCRIPT} }}");
-            let _ =
-                script::add_preload_script(&client, &preload_diag, Some(&[context_id.as_str()]))
-                    .await;
+            let _ = script::add_preload_script_with_timeout(
+                &client,
+                &preload_diag,
+                Some(&[context_id.as_str()]),
+                STARTUP_TIMEOUT,
+            )
+            .await;
         }
 
         if config.stealth_profile == StealthProfile::Windows {
@@ -401,12 +430,14 @@ async fn new_session_with_cleanup(
     let (tx, rx) = tokio::sync::oneshot::channel();
     let operation_client = client.clone();
     flashbrowse_bidi::runtime::spawn(async move {
-        let result = session::new(&operation_client).await.map(|new_session| {
-            (
-                new_session,
-                BidiSessionEndGuard::new(operation_client.clone()),
-            )
-        });
+        let result = session::new_with_timeout(&operation_client, STARTUP_TIMEOUT)
+            .await
+            .map(|new_session| {
+                (
+                    new_session,
+                    BidiSessionEndGuard::new(operation_client.clone()),
+                )
+            });
         // If setup was cancelled while session.new was in flight, sending
         // fails and dropping the returned guard schedules session.end.
         let _ = tx.send(result);

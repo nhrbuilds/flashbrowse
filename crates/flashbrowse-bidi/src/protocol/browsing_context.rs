@@ -85,6 +85,19 @@ pub async fn get_tree(
     root: Option<&str>,
     max_depth: Option<u32>,
 ) -> Result<Vec<ContextInfo>, BidiError> {
+    get_tree_with_timeout(client, root, max_depth, CALL_TIMEOUT).await
+}
+
+/// Fetch the context tree with a custom timeout.
+///
+/// The first tree of a fresh session is fetched while the browser is still
+/// starting, so it needs the larger startup budget.
+pub async fn get_tree_with_timeout(
+    client: &BidiClient,
+    root: Option<&str>,
+    max_depth: Option<u32>,
+    timeout: std::time::Duration,
+) -> Result<Vec<ContextInfo>, BidiError> {
     let mut params = serde_json::Map::new();
     if let Some(root) = root {
         params.insert("root".into(), Value::String(root.to_string()));
@@ -93,7 +106,7 @@ pub async fn get_tree(
         params.insert("maxDepth".into(), Value::from(max_depth));
     }
     let resp: GetTreeResponse = client
-        .send_typed("browsingContext.getTree", &Value::Object(params))
+        .send_typed_with_timeout("browsingContext.getTree", &Value::Object(params), timeout)
         .await?;
     Ok(resp.contexts)
 }
