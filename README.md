@@ -300,6 +300,12 @@ release that carries the change.
 - **Media, offline and touch emulation.** Color scheme, reduced motion and
   forced colors, an offline network state, and touch emulation with a tap
   action for mobile sites.
+- **Encrypted WebSocket endpoints.** `--cdp-url` and `--bidi-url` speak plain
+  `ws://` only, so a browser on another machine whose host supplies `wss://`
+  cannot be attached at all. Enable a certificate validating TLS backend for
+  `wss://` on both flags, cover the handshake with a test server that
+  terminates TLS in the suite, and keep the release build starting on every
+  platform we ship.
 
 Not planned for 1.8.0: video recording, tracing and action recording,
 arbitrary server-side code execution, and a device descriptor registry.

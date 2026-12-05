@@ -5,6 +5,13 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 ## [Unreleased]
 
 ### Changed
+- The usage guide now states which endpoint schemes the released builds
+  support. `--cdp-url` takes `http://`, `https://` or `ws://`, `--bidi-url`
+  takes `ws://`, and an encrypted `wss://` endpoint passes the URL checks and
+  then fails the handshake with `TLS support not compiled in`, because the
+  WebSocket dependency is compiled without a TLS backend. A certificate
+  validating TLS backend for `wss://` on `--cdp-url` and `--bidi-url` is
+  planned for 1.8.0.
 - A WebDriver BiDi response that does not match the expected shape now logs the
   command and a bounded excerpt of the response before the error is returned.
 

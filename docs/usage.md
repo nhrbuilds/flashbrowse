@@ -47,9 +47,9 @@ Set `FLASHBROWSE_ENGINE=firefox` to select Firefox for MCP or other CLI
 commands. `flashbrowse setup` installs managed Chrome only; install Firefox
 separately or set `--firefox-path`/`FIREFOX_PATH` to its executable. A remote
 Firefox WebDriver BiDi endpoint can be selected with `--bidi-url` when using
-`--engine firefox`. Chrome CDP remains the default. CI pins Firefox 161.0 for
-integration coverage; this does not represent a cross-engine performance
-comparison.
+`--engine firefox`, and it takes a plain `ws://` endpoint. Chrome CDP remains
+the default. CI pins Firefox 161.0 for integration coverage; this does not
+represent a cross-engine performance comparison.
 
 On Firefox, restricted-policy screenshot preparation cannot re-request media
 blocked inside child frames. If a screenshot needs those resources, use
@@ -79,11 +79,15 @@ is available.
 selected profile. Use `--cdp-url <http://host:port>` or a browser `ws://`
 endpoint to attach to an existing Chrome process. Attached browsers remain
 running when flashbrowse disconnects. The two options cannot be combined.
-An encrypted WebSocket endpoint (`wss://`) is not supported by the released
-builds: the WebSocket dependency is compiled without a TLS backend, so such
-an endpoint fails the handshake with `TLS support not compiled in`. Attach
-to a plain `ws://` endpoint, or publish the browser through a plain HTTP or
-WebSocket endpoint.
+The released builds speak plain WebSocket only, because the WebSocket
+dependency is compiled without a TLS backend. `--cdp-url` takes an `http://`,
+`https://` or `ws://` endpoint and `--bidi-url` takes a `ws://` endpoint. An
+encrypted `wss://` endpoint passes the URL checks and then fails the handshake
+with `TLS support not compiled in`; the same happens when an `http://` or
+`https://` debugging address answers with a `wss://` `webSocketDebuggerUrl`.
+Attach to a plain `ws://` endpoint, or publish the browser through a plain
+HTTP or WebSocket endpoint. A certificate validating TLS backend for `wss://`
+on both flags is planned for 1.8.0.
 The MCP server accepts the same flags:
 
 ```text
