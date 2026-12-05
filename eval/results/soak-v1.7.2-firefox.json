@@ -1,0 +1,2766 @@
+{
+  "engine": "firefox",
+  "suite": "v15",
+  "binary_path": "/home/nhrdev/Rust/flashbrowse/target/release/flashbrowse",
+  "binary_version": "flashbrowse 1.7.2",
+  "binary_sha256": "72db2f1b3251572b26b721c2c6eeb6cd6b555b9967e815348c969be1fbc0d325",
+  "browser_version": "Mozilla Firefox 161.0",
+  "browser_detail": "/usr/bin/firefox (Mozilla Firefox 161.0; BiDi session launch passed)",
+  "startedAt": "2026-12-05T15:52:47.236Z",
+  "host": {
+    "platform": "linux",
+    "release": "7.3.4-3-MANJARO",
+    "arch": "x64",
+    "cpu_model": "Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz",
+    "cpus": 8,
+    "total_mem_gib": 31.3
+  },
+  "load_avg_start": [
+    2.75,
+    5.43,
+    5.56
+  ],
+  "load_avg_end": [
+    8.11,
+    6.39,
+    5.85
+  ],
+  "durationSec": 1803,
+  "minutes": 30,
+  "urls": [
+    "https://example.com"
+  ],
+  "iterations": 315,
+  "toolCalls": 8259,
+  "throughput_per_sec": 4.58,
+  "overall": {
+    "n": 8259,
+    "errors": 0,
+    "p50_ms": 45,
+    "p95_ms": 1379,
+    "max_ms": 3395,
+    "p50_tokens": 74,
+    "total_tokens": 550798
+  },
+  "drift": {
+    "first_tenth_p50_ms": 47,
+    "last_tenth_p50_ms": 42,
+    "drift_ratio": 0.894,
+    "first_tenth_p95_ms": 1380,
+    "last_tenth_p95_ms": 1384
+  },
+  "perTool": {
+    "browser_open": {
+      "n": 694,
+      "errors": 0,
+      "p50_ms": 1379,
+      "p95_ms": 1479,
+      "max_ms": 3395,
+      "p50_tokens": 74,
+      "total_tokens": 34976
+    },
+    "browser_wait_for": {
+      "n": 315,
+      "errors": 0,
+      "p50_ms": 11,
+      "p95_ms": 36,
+      "max_ms": 76,
+      "p50_tokens": 74,
+      "total_tokens": 23310
+    },
+    "browser_fill_form": {
+      "n": 315,
+      "errors": 0,
+      "p50_ms": 55,
+      "p95_ms": 118,
+      "max_ms": 362,
+      "p50_tokens": 77,
+      "total_tokens": 24255
+    },
+    "browser_upload": {
+      "n": 315,
+      "errors": 0,
+      "p50_ms": 11,
+      "p95_ms": 31,
+      "max_ms": 261,
+      "p50_tokens": 77,
+      "total_tokens": 24255
+    },
+    "browser_act": {
+      "n": 1890,
+      "errors": 0,
+      "p50_ms": 74,
+      "p95_ms": 289,
+      "max_ms": 392,
+      "p50_tokens": 80,
+      "total_tokens": 149310
+    },
+    "browser_tabs": {
+      "n": 315,
+      "errors": 0,
+      "p50_ms": 1,
+      "p95_ms": 4,
+      "max_ms": 10,
+      "p50_tokens": 28,
+      "total_tokens": 8820
+    },
+    "browser_downloads": {
+      "n": 315,
+      "errors": 0,
+      "p50_ms": 0,
+      "p95_ms": 1,
+      "max_ms": 9,
+      "p50_tokens": 18,
+      "total_tokens": 5670
+    },
+    "browser_navigate": {
+      "n": 1260,
+      "errors": 0,
+      "p50_ms": 517,
+      "p95_ms": 585,
+      "max_ms": 738,
+      "p50_tokens": 80,
+      "total_tokens": 81585
+    },
+    "browser_route": {
+      "n": 630,
+      "errors": 0,
+      "p50_ms": 0,
+      "p95_ms": 1,
+      "max_ms": 7,
+      "p50_tokens": 4,
+      "total_tokens": 2520
+    },
+    "browser_evaluate": {
+      "n": 315,
+      "errors": 0,
+      "p50_ms": 5,
+      "p95_ms": 16,
+      "max_ms": 32,
+      "p50_tokens": 5,
+      "total_tokens": 1575
+    },
+    "browser_console": {
+      "n": 630,
+      "errors": 0,
+      "p50_ms": 0,
+      "p95_ms": 1,
+      "max_ms": 3,
+      "p50_tokens": 79,
+      "total_tokens": 27342
+    },
+    "browser_network": {
+      "n": 630,
+      "errors": 0,
+      "p50_ms": 0,
+      "p95_ms": 1,
+      "max_ms": 6,
+      "p50_tokens": 428,
+      "total_tokens": 143887
+    },
+    "browser_storage_state": {
+      "n": 128,
+      "errors": 0,
+      "p50_ms": 1373,
+      "p95_ms": 1466,
+      "max_ms": 1532,
+      "p50_tokens": 74,
+      "total_tokens": 5312
+    },
+    "browser_contexts": {
+      "n": 128,
+      "errors": 0,
+      "p50_ms": 70,
+      "p95_ms": 148,
+      "max_ms": 472,
+      "p50_tokens": 13,
+      "total_tokens": 1452
+    },
+    "browser_emulate": {
+      "n": 32,
+      "errors": 0,
+      "p50_ms": 23,
+      "p95_ms": 35,
+      "max_ms": 53,
+      "p50_tokens": 5,
+      "total_tokens": 160
+    },
+    "browser_screenshot": {
+      "n": 16,
+      "errors": 0,
+      "p50_ms": 13,
+      "p95_ms": 24,
+      "max_ms": 24,
+      "p50_tokens": 0,
+      "total_tokens": 0
+    },
+    "browser_pdf": {
+      "n": 16,
+      "errors": 0,
+      "p50_ms": 196,
+      "p95_ms": 327,
+      "max_ms": 327,
+      "p50_tokens": 19,
+      "total_tokens": 304
+    },
+    "browser_extract_markdown": {
+      "n": 315,
+      "errors": 0,
+      "p50_ms": 5,
+      "p95_ms": 16,
+      "max_ms": 56,
+      "p50_tokens": 51,
+      "total_tokens": 16065
+    }
+  },
+  "memory": {
+    "rss_flashbrowse_start_kb": 10764,
+    "rss_flashbrowse_end_kb": 11452,
+    "rss_managed_browser_start_kb": 3506000,
+    "rss_managed_browser_end_kb": 4267580,
+    "rss_chrome_start_kb": 3506000,
+    "rss_chrome_end_kb": 4267580,
+    "managed_browser_processes_end": 39,
+    "chrome_processes_end": 39,
+    "leak_gate": {
+      "ok": true,
+      "evaluated": true,
+      "warmup_sec": 60,
+      "window_sec": 436,
+      "cold_start_kb": 10764,
+      "baseline_kb": 11256,
+      "end_kb": 11444,
+      "growth_kb": 188,
+      "ratio": 1.017,
+      "slope_kb_per_hour": 595,
+      "trend_r2": 0.785,
+      "projected_kb_1h": 12039,
+      "ratio_fail": false,
+      "trend_fail": false
+    }
+  },
+  "errors": [],
+  "errorCount": 0,
+  "timeline": [
+    {
+      "t": 10,
+      "iteration": 1,
+      "samples": 34,
+      "chrome": 30,
+      "rssFb": 10764,
+      "rssChrome": 3506000
+    },
+    {
+      "t": 15,
+      "iteration": 2,
+      "samples": 59,
+      "chrome": 30,
+      "rssFb": 10812,
+      "rssChrome": 3501744
+    },
+    {
+      "t": 20,
+      "iteration": 3,
+      "samples": 84,
+      "chrome": 30,
+      "rssFb": 10848,
+      "rssChrome": 3505756
+    },
+    {
+      "t": 25,
+      "iteration": 4,
+      "samples": 109,
+      "chrome": 30,
+      "rssFb": 10872,
+      "rssChrome": 3505852
+    },
+    {
+      "t": 34,
+      "iteration": 5,
+      "samples": 139,
+      "chrome": 30,
+      "rssFb": 11100,
+      "rssChrome": 3741632
+    },
+    {
+      "t": 39,
+      "iteration": 6,
+      "samples": 164,
+      "chrome": 30,
+      "rssFb": 11108,
+      "rssChrome": 3595092
+    },
+    {
+      "t": 44,
+      "iteration": 7,
+      "samples": 189,
+      "chrome": 30,
+      "rssFb": 11116,
+      "rssChrome": 3559496
+    },
+    {
+      "t": 49,
+      "iteration": 8,
+      "samples": 214,
+      "chrome": 30,
+      "rssFb": 11128,
+      "rssChrome": 3556656
+    },
+    {
+      "t": 54,
+      "iteration": 9,
+      "samples": 239,
+      "chrome": 30,
+      "rssFb": 11124,
+      "rssChrome": 3558372
+    },
+    {
+      "t": 63,
+      "iteration": 10,
+      "samples": 269,
+      "chrome": 30,
+      "rssFb": 11120,
+      "rssChrome": 3563936
+    },
+    {
+      "t": 68,
+      "iteration": 11,
+      "samples": 294,
+      "chrome": 30,
+      "rssFb": 11120,
+      "rssChrome": 3566900
+    },
+    {
+      "t": 73,
+      "iteration": 12,
+      "samples": 319,
+      "chrome": 30,
+      "rssFb": 11156,
+      "rssChrome": 3558384
+    },
+    {
+      "t": 78,
+      "iteration": 13,
+      "samples": 344,
+      "chrome": 30,
+      "rssFb": 11124,
+      "rssChrome": 3563724
+    },
+    {
+      "t": 83,
+      "iteration": 14,
+      "samples": 369,
+      "chrome": 30,
+      "rssFb": 11124,
+      "rssChrome": 3571660
+    },
+    {
+      "t": 91,
+      "iteration": 15,
+      "samples": 399,
+      "chrome": 30,
+      "rssFb": 11124,
+      "rssChrome": 3568740
+    },
+    {
+      "t": 96,
+      "iteration": 16,
+      "samples": 424,
+      "chrome": 30,
+      "rssFb": 11124,
+      "rssChrome": 3561652
+    },
+    {
+      "t": 101,
+      "iteration": 17,
+      "samples": 449,
+      "chrome": 30,
+      "rssFb": 11156,
+      "rssChrome": 3568564
+    },
+    {
+      "t": 106,
+      "iteration": 18,
+      "samples": 474,
+      "chrome": 30,
+      "rssFb": 11092,
+      "rssChrome": 3575608
+    },
+    {
+      "t": 111,
+      "iteration": 19,
+      "samples": 499,
+      "chrome": 30,
+      "rssFb": 11164,
+      "rssChrome": 3581100
+    },
+    {
+      "t": 119,
+      "iteration": 20,
+      "samples": 533,
+      "chrome": 30,
+      "rssFb": 11140,
+      "rssChrome": 3595316
+    },
+    {
+      "t": 124,
+      "iteration": 21,
+      "samples": 558,
+      "chrome": 30,
+      "rssFb": 11144,
+      "rssChrome": 3589016
+    },
+    {
+      "t": 129,
+      "iteration": 22,
+      "samples": 583,
+      "chrome": 30,
+      "rssFb": 11144,
+      "rssChrome": 3574828
+    },
+    {
+      "t": 134,
+      "iteration": 23,
+      "samples": 608,
+      "chrome": 30,
+      "rssFb": 11176,
+      "rssChrome": 3576924
+    },
+    {
+      "t": 139,
+      "iteration": 24,
+      "samples": 633,
+      "chrome": 30,
+      "rssFb": 11144,
+      "rssChrome": 3579116
+    },
+    {
+      "t": 147,
+      "iteration": 25,
+      "samples": 663,
+      "chrome": 30,
+      "rssFb": 11236,
+      "rssChrome": 3584448
+    },
+    {
+      "t": 152,
+      "iteration": 26,
+      "samples": 688,
+      "chrome": 30,
+      "rssFb": 11236,
+      "rssChrome": 3544220
+    },
+    {
+      "t": 157,
+      "iteration": 27,
+      "samples": 713,
+      "chrome": 30,
+      "rssFb": 11212,
+      "rssChrome": 3545908
+    },
+    {
+      "t": 162,
+      "iteration": 28,
+      "samples": 738,
+      "chrome": 30,
+      "rssFb": 11164,
+      "rssChrome": 3550208
+    },
+    {
+      "t": 167,
+      "iteration": 29,
+      "samples": 763,
+      "chrome": 30,
+      "rssFb": 11244,
+      "rssChrome": 3557048
+    },
+    {
+      "t": 175,
+      "iteration": 30,
+      "samples": 793,
+      "chrome": 30,
+      "rssFb": 11252,
+      "rssChrome": 3565076
+    },
+    {
+      "t": 181,
+      "iteration": 31,
+      "samples": 818,
+      "chrome": 30,
+      "rssFb": 11252,
+      "rssChrome": 3564012
+    },
+    {
+      "t": 185,
+      "iteration": 32,
+      "samples": 843,
+      "chrome": 30,
+      "rssFb": 11252,
+      "rssChrome": 3561056
+    },
+    {
+      "t": 190,
+      "iteration": 33,
+      "samples": 868,
+      "chrome": 30,
+      "rssFb": 11256,
+      "rssChrome": 3566452
+    },
+    {
+      "t": 196,
+      "iteration": 34,
+      "samples": 893,
+      "chrome": 30,
+      "rssFb": 11256,
+      "rssChrome": 3560348
+    },
+    {
+      "t": 204,
+      "iteration": 35,
+      "samples": 923,
+      "chrome": 30,
+      "rssFb": 11272,
+      "rssChrome": 3557112
+    },
+    {
+      "t": 209,
+      "iteration": 36,
+      "samples": 948,
+      "chrome": 30,
+      "rssFb": 11272,
+      "rssChrome": 3196936
+    },
+    {
+      "t": 214,
+      "iteration": 37,
+      "samples": 973,
+      "chrome": 30,
+      "rssFb": 11204,
+      "rssChrome": 3501624
+    },
+    {
+      "t": 219,
+      "iteration": 38,
+      "samples": 998,
+      "chrome": 30,
+      "rssFb": 11204,
+      "rssChrome": 3489568
+    },
+    {
+      "t": 224,
+      "iteration": 39,
+      "samples": 1023,
+      "chrome": 30,
+      "rssFb": 11276,
+      "rssChrome": 3483240
+    },
+    {
+      "t": 232,
+      "iteration": 40,
+      "samples": 1057,
+      "chrome": 30,
+      "rssFb": 11284,
+      "rssChrome": 3489760
+    },
+    {
+      "t": 237,
+      "iteration": 41,
+      "samples": 1082,
+      "chrome": 30,
+      "rssFb": 11288,
+      "rssChrome": 3491388
+    },
+    {
+      "t": 242,
+      "iteration": 42,
+      "samples": 1107,
+      "chrome": 30,
+      "rssFb": 11224,
+      "rssChrome": 3497264
+    },
+    {
+      "t": 247,
+      "iteration": 43,
+      "samples": 1132,
+      "chrome": 30,
+      "rssFb": 11280,
+      "rssChrome": 3501232
+    },
+    {
+      "t": 253,
+      "iteration": 44,
+      "samples": 1157,
+      "chrome": 30,
+      "rssFb": 11204,
+      "rssChrome": 3505632
+    },
+    {
+      "t": 261,
+      "iteration": 45,
+      "samples": 1187,
+      "chrome": 30,
+      "rssFb": 11208,
+      "rssChrome": 3509860
+    },
+    {
+      "t": 266,
+      "iteration": 46,
+      "samples": 1212,
+      "chrome": 30,
+      "rssFb": 11208,
+      "rssChrome": 3513328
+    },
+    {
+      "t": 271,
+      "iteration": 47,
+      "samples": 1237,
+      "chrome": 30,
+      "rssFb": 11272,
+      "rssChrome": 3525040
+    },
+    {
+      "t": 276,
+      "iteration": 48,
+      "samples": 1262,
+      "chrome": 30,
+      "rssFb": 11208,
+      "rssChrome": 3536616
+    },
+    {
+      "t": 281,
+      "iteration": 49,
+      "samples": 1287,
+      "chrome": 30,
+      "rssFb": 11260,
+      "rssChrome": 3542916
+    },
+    {
+      "t": 289,
+      "iteration": 50,
+      "samples": 1317,
+      "chrome": 30,
+      "rssFb": 11344,
+      "rssChrome": 3506504
+    },
+    {
+      "t": 294,
+      "iteration": 51,
+      "samples": 1342,
+      "chrome": 30,
+      "rssFb": 11356,
+      "rssChrome": 3507620
+    },
+    {
+      "t": 299,
+      "iteration": 52,
+      "samples": 1367,
+      "chrome": 30,
+      "rssFb": 11356,
+      "rssChrome": 3512944
+    },
+    {
+      "t": 304,
+      "iteration": 53,
+      "samples": 1392,
+      "chrome": 30,
+      "rssFb": 11356,
+      "rssChrome": 3520832
+    },
+    {
+      "t": 309,
+      "iteration": 54,
+      "samples": 1417,
+      "chrome": 30,
+      "rssFb": 11356,
+      "rssChrome": 3517808
+    },
+    {
+      "t": 317,
+      "iteration": 55,
+      "samples": 1447,
+      "chrome": 30,
+      "rssFb": 11328,
+      "rssChrome": 3520168
+    },
+    {
+      "t": 323,
+      "iteration": 56,
+      "samples": 1472,
+      "chrome": 30,
+      "rssFb": 11328,
+      "rssChrome": 3523472
+    },
+    {
+      "t": 328,
+      "iteration": 57,
+      "samples": 1497,
+      "chrome": 30,
+      "rssFb": 11340,
+      "rssChrome": 3527180
+    },
+    {
+      "t": 333,
+      "iteration": 58,
+      "samples": 1522,
+      "chrome": 30,
+      "rssFb": 11300,
+      "rssChrome": 3543148
+    },
+    {
+      "t": 339,
+      "iteration": 59,
+      "samples": 1547,
+      "chrome": 30,
+      "rssFb": 11332,
+      "rssChrome": 3551564
+    },
+    {
+      "t": 347,
+      "iteration": 60,
+      "samples": 1581,
+      "chrome": 30,
+      "rssFb": 11236,
+      "rssChrome": 3548916
+    },
+    {
+      "t": 352,
+      "iteration": 61,
+      "samples": 1606,
+      "chrome": 30,
+      "rssFb": 11308,
+      "rssChrome": 3522856
+    },
+    {
+      "t": 357,
+      "iteration": 62,
+      "samples": 1631,
+      "chrome": 30,
+      "rssFb": 11252,
+      "rssChrome": 3526856
+    },
+    {
+      "t": 363,
+      "iteration": 63,
+      "samples": 1656,
+      "chrome": 30,
+      "rssFb": 11308,
+      "rssChrome": 3537880
+    },
+    {
+      "t": 368,
+      "iteration": 64,
+      "samples": 1681,
+      "chrome": 30,
+      "rssFb": 11312,
+      "rssChrome": 3543884
+    },
+    {
+      "t": 376,
+      "iteration": 65,
+      "samples": 1711,
+      "chrome": 30,
+      "rssFb": 11324,
+      "rssChrome": 3546188
+    },
+    {
+      "t": 382,
+      "iteration": 66,
+      "samples": 1736,
+      "chrome": 30,
+      "rssFb": 11324,
+      "rssChrome": 3548860
+    },
+    {
+      "t": 387,
+      "iteration": 67,
+      "samples": 1761,
+      "chrome": 30,
+      "rssFb": 11324,
+      "rssChrome": 3551988
+    },
+    {
+      "t": 392,
+      "iteration": 68,
+      "samples": 1786,
+      "chrome": 30,
+      "rssFb": 11264,
+      "rssChrome": 3565776
+    },
+    {
+      "t": 397,
+      "iteration": 69,
+      "samples": 1811,
+      "chrome": 30,
+      "rssFb": 11256,
+      "rssChrome": 3565904
+    },
+    {
+      "t": 406,
+      "iteration": 70,
+      "samples": 1841,
+      "chrome": 30,
+      "rssFb": 11256,
+      "rssChrome": 3572840
+    },
+    {
+      "t": 411,
+      "iteration": 71,
+      "samples": 1866,
+      "chrome": 30,
+      "rssFb": 11304,
+      "rssChrome": 3555980
+    },
+    {
+      "t": 416,
+      "iteration": 72,
+      "samples": 1891,
+      "chrome": 30,
+      "rssFb": 11256,
+      "rssChrome": 3541444
+    },
+    {
+      "t": 421,
+      "iteration": 73,
+      "samples": 1916,
+      "chrome": 30,
+      "rssFb": 11256,
+      "rssChrome": 3552724
+    },
+    {
+      "t": 426,
+      "iteration": 74,
+      "samples": 1941,
+      "chrome": 30,
+      "rssFb": 11324,
+      "rssChrome": 3555388
+    },
+    {
+      "t": 434,
+      "iteration": 75,
+      "samples": 1971,
+      "chrome": 30,
+      "rssFb": 11344,
+      "rssChrome": 3553572
+    },
+    {
+      "t": 439,
+      "iteration": 76,
+      "samples": 1996,
+      "chrome": 30,
+      "rssFb": 11244,
+      "rssChrome": 3556192
+    },
+    {
+      "t": 445,
+      "iteration": 77,
+      "samples": 2021,
+      "chrome": 30,
+      "rssFb": 11244,
+      "rssChrome": 3560140
+    },
+    {
+      "t": 450,
+      "iteration": 78,
+      "samples": 2046,
+      "chrome": 30,
+      "rssFb": 11324,
+      "rssChrome": 3572824
+    },
+    {
+      "t": 454,
+      "iteration": 79,
+      "samples": 2071,
+      "chrome": 30,
+      "rssFb": 11324,
+      "rssChrome": 3579772
+    },
+    {
+      "t": 463,
+      "iteration": 80,
+      "samples": 2105,
+      "chrome": 30,
+      "rssFb": 11332,
+      "rssChrome": 3590504
+    },
+    {
+      "t": 468,
+      "iteration": 81,
+      "samples": 2130,
+      "chrome": 30,
+      "rssFb": 11332,
+      "rssChrome": 3874440
+    },
+    {
+      "t": 473,
+      "iteration": 82,
+      "samples": 2155,
+      "chrome": 30,
+      "rssFb": 11332,
+      "rssChrome": 3627968
+    },
+    {
+      "t": 478,
+      "iteration": 83,
+      "samples": 2180,
+      "chrome": 30,
+      "rssFb": 11332,
+      "rssChrome": 3606672
+    },
+    {
+      "t": 483,
+      "iteration": 84,
+      "samples": 2205,
+      "chrome": 30,
+      "rssFb": 11332,
+      "rssChrome": 3606736
+    },
+    {
+      "t": 491,
+      "iteration": 85,
+      "samples": 2235,
+      "chrome": 30,
+      "rssFb": 11348,
+      "rssChrome": 3609236
+    },
+    {
+      "t": 496,
+      "iteration": 86,
+      "samples": 2260,
+      "chrome": 30,
+      "rssFb": 11316,
+      "rssChrome": 3610596
+    },
+    {
+      "t": 501,
+      "iteration": 87,
+      "samples": 2285,
+      "chrome": 30,
+      "rssFb": 11316,
+      "rssChrome": 3611112
+    },
+    {
+      "t": 506,
+      "iteration": 88,
+      "samples": 2310,
+      "chrome": 30,
+      "rssFb": 11316,
+      "rssChrome": 3608788
+    },
+    {
+      "t": 511,
+      "iteration": 89,
+      "samples": 2335,
+      "chrome": 30,
+      "rssFb": 11316,
+      "rssChrome": 3610696
+    },
+    {
+      "t": 519,
+      "iteration": 90,
+      "samples": 2365,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3440716
+    },
+    {
+      "t": 524,
+      "iteration": 91,
+      "samples": 2390,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3459956
+    },
+    {
+      "t": 529,
+      "iteration": 92,
+      "samples": 2415,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3490840
+    },
+    {
+      "t": 534,
+      "iteration": 93,
+      "samples": 2440,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3483152
+    },
+    {
+      "t": 539,
+      "iteration": 94,
+      "samples": 2465,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3478496
+    },
+    {
+      "t": 547,
+      "iteration": 95,
+      "samples": 2495,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3474992
+    },
+    {
+      "t": 553,
+      "iteration": 96,
+      "samples": 2520,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3477624
+    },
+    {
+      "t": 558,
+      "iteration": 97,
+      "samples": 2545,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3686040
+    },
+    {
+      "t": 563,
+      "iteration": 98,
+      "samples": 2570,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3543024
+    },
+    {
+      "t": 568,
+      "iteration": 99,
+      "samples": 2595,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3518396
+    },
+    {
+      "t": 576,
+      "iteration": 100,
+      "samples": 2629,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3516128
+    },
+    {
+      "t": 581,
+      "iteration": 101,
+      "samples": 2654,
+      "chrome": 31,
+      "rssFb": 11368,
+      "rssChrome": 3541632
+    },
+    {
+      "t": 586,
+      "iteration": 102,
+      "samples": 2679,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3523436
+    },
+    {
+      "t": 591,
+      "iteration": 103,
+      "samples": 2704,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3505692
+    },
+    {
+      "t": 596,
+      "iteration": 104,
+      "samples": 2729,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3489984
+    },
+    {
+      "t": 604,
+      "iteration": 105,
+      "samples": 2759,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3489712
+    },
+    {
+      "t": 609,
+      "iteration": 106,
+      "samples": 2784,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3483724
+    },
+    {
+      "t": 614,
+      "iteration": 107,
+      "samples": 2809,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3478676
+    },
+    {
+      "t": 620,
+      "iteration": 108,
+      "samples": 2834,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3483264
+    },
+    {
+      "t": 625,
+      "iteration": 109,
+      "samples": 2859,
+      "chrome": 30,
+      "rssFb": 11368,
+      "rssChrome": 3484856
+    },
+    {
+      "t": 633,
+      "iteration": 110,
+      "samples": 2889,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3488156
+    },
+    {
+      "t": 638,
+      "iteration": 111,
+      "samples": 2914,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3490072
+    },
+    {
+      "t": 642,
+      "iteration": 112,
+      "samples": 2939,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3491940
+    },
+    {
+      "t": 647,
+      "iteration": 113,
+      "samples": 2964,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3495152
+    },
+    {
+      "t": 652,
+      "iteration": 114,
+      "samples": 2989,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3498920
+    },
+    {
+      "t": 661,
+      "iteration": 115,
+      "samples": 3019,
+      "chrome": 30,
+      "rssFb": 11348,
+      "rssChrome": 3493884
+    },
+    {
+      "t": 666,
+      "iteration": 116,
+      "samples": 3044,
+      "chrome": 30,
+      "rssFb": 11348,
+      "rssChrome": 3494320
+    },
+    {
+      "t": 670,
+      "iteration": 117,
+      "samples": 3069,
+      "chrome": 30,
+      "rssFb": 11348,
+      "rssChrome": 3499524
+    },
+    {
+      "t": 676,
+      "iteration": 118,
+      "samples": 3094,
+      "chrome": 30,
+      "rssFb": 11348,
+      "rssChrome": 3504356
+    },
+    {
+      "t": 680,
+      "iteration": 119,
+      "samples": 3119,
+      "chrome": 30,
+      "rssFb": 11348,
+      "rssChrome": 3505836
+    },
+    {
+      "t": 689,
+      "iteration": 120,
+      "samples": 3153,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3511556
+    },
+    {
+      "t": 694,
+      "iteration": 121,
+      "samples": 3178,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3515216
+    },
+    {
+      "t": 700,
+      "iteration": 122,
+      "samples": 3203,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3517940
+    },
+    {
+      "t": 705,
+      "iteration": 123,
+      "samples": 3228,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3517348
+    },
+    {
+      "t": 711,
+      "iteration": 124,
+      "samples": 3253,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3517812
+    },
+    {
+      "t": 720,
+      "iteration": 125,
+      "samples": 3283,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3522240
+    },
+    {
+      "t": 724,
+      "iteration": 126,
+      "samples": 3308,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3522640
+    },
+    {
+      "t": 730,
+      "iteration": 127,
+      "samples": 3333,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3527912
+    },
+    {
+      "t": 734,
+      "iteration": 128,
+      "samples": 3358,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3529636
+    },
+    {
+      "t": 740,
+      "iteration": 129,
+      "samples": 3383,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3532984
+    },
+    {
+      "t": 747,
+      "iteration": 130,
+      "samples": 3413,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3538224
+    },
+    {
+      "t": 752,
+      "iteration": 131,
+      "samples": 3438,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3540848
+    },
+    {
+      "t": 758,
+      "iteration": 132,
+      "samples": 3463,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3537940
+    },
+    {
+      "t": 763,
+      "iteration": 133,
+      "samples": 3488,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3520588
+    },
+    {
+      "t": 768,
+      "iteration": 134,
+      "samples": 3513,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3521612
+    },
+    {
+      "t": 776,
+      "iteration": 135,
+      "samples": 3543,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3518684
+    },
+    {
+      "t": 781,
+      "iteration": 136,
+      "samples": 3568,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3519404
+    },
+    {
+      "t": 786,
+      "iteration": 137,
+      "samples": 3593,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3520652
+    },
+    {
+      "t": 790,
+      "iteration": 138,
+      "samples": 3618,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3520076
+    },
+    {
+      "t": 795,
+      "iteration": 139,
+      "samples": 3643,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3518548
+    },
+    {
+      "t": 803,
+      "iteration": 140,
+      "samples": 3677,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3529336
+    },
+    {
+      "t": 809,
+      "iteration": 141,
+      "samples": 3702,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3531344
+    },
+    {
+      "t": 814,
+      "iteration": 142,
+      "samples": 3727,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3532460
+    },
+    {
+      "t": 819,
+      "iteration": 143,
+      "samples": 3752,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3523976
+    },
+    {
+      "t": 824,
+      "iteration": 144,
+      "samples": 3777,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3522236
+    },
+    {
+      "t": 832,
+      "iteration": 145,
+      "samples": 3807,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3524740
+    },
+    {
+      "t": 837,
+      "iteration": 146,
+      "samples": 3832,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3524484
+    },
+    {
+      "t": 842,
+      "iteration": 147,
+      "samples": 3857,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3525436
+    },
+    {
+      "t": 847,
+      "iteration": 148,
+      "samples": 3882,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3526480
+    },
+    {
+      "t": 853,
+      "iteration": 149,
+      "samples": 3907,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3526416
+    },
+    {
+      "t": 861,
+      "iteration": 150,
+      "samples": 3937,
+      "chrome": 30,
+      "rssFb": 11364,
+      "rssChrome": 3527056
+    },
+    {
+      "t": 866,
+      "iteration": 151,
+      "samples": 3962,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3527948
+    },
+    {
+      "t": 871,
+      "iteration": 152,
+      "samples": 3987,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3528896
+    },
+    {
+      "t": 876,
+      "iteration": 153,
+      "samples": 4012,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3530588
+    },
+    {
+      "t": 881,
+      "iteration": 154,
+      "samples": 4037,
+      "chrome": 30,
+      "rssFb": 11360,
+      "rssChrome": 3531460
+    },
+    {
+      "t": 889,
+      "iteration": 155,
+      "samples": 4067,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3519916
+    },
+    {
+      "t": 895,
+      "iteration": 156,
+      "samples": 4092,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3520192
+    },
+    {
+      "t": 900,
+      "iteration": 157,
+      "samples": 4117,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3522540
+    },
+    {
+      "t": 905,
+      "iteration": 158,
+      "samples": 4142,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3522976
+    },
+    {
+      "t": 910,
+      "iteration": 159,
+      "samples": 4167,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3524128
+    },
+    {
+      "t": 919,
+      "iteration": 160,
+      "samples": 4201,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3527084
+    },
+    {
+      "t": 924,
+      "iteration": 161,
+      "samples": 4226,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3527688
+    },
+    {
+      "t": 929,
+      "iteration": 162,
+      "samples": 4251,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3531308
+    },
+    {
+      "t": 934,
+      "iteration": 163,
+      "samples": 4276,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3532588
+    },
+    {
+      "t": 939,
+      "iteration": 164,
+      "samples": 4301,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3535192
+    },
+    {
+      "t": 948,
+      "iteration": 165,
+      "samples": 4331,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3533628
+    },
+    {
+      "t": 953,
+      "iteration": 166,
+      "samples": 4356,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3534632
+    },
+    {
+      "t": 958,
+      "iteration": 167,
+      "samples": 4381,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3532908
+    },
+    {
+      "t": 963,
+      "iteration": 168,
+      "samples": 4406,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3533788
+    },
+    {
+      "t": 968,
+      "iteration": 169,
+      "samples": 4431,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3539432
+    },
+    {
+      "t": 976,
+      "iteration": 170,
+      "samples": 4461,
+      "chrome": 30,
+      "rssFb": 11420,
+      "rssChrome": 3554396
+    },
+    {
+      "t": 981,
+      "iteration": 171,
+      "samples": 4486,
+      "chrome": 30,
+      "rssFb": 11420,
+      "rssChrome": 3552640
+    },
+    {
+      "t": 986,
+      "iteration": 172,
+      "samples": 4511,
+      "chrome": 30,
+      "rssFb": 11420,
+      "rssChrome": 3550392
+    },
+    {
+      "t": 992,
+      "iteration": 173,
+      "samples": 4536,
+      "chrome": 30,
+      "rssFb": 11420,
+      "rssChrome": 3551664
+    },
+    {
+      "t": 997,
+      "iteration": 174,
+      "samples": 4561,
+      "chrome": 30,
+      "rssFb": 11420,
+      "rssChrome": 3552904
+    },
+    {
+      "t": 1006,
+      "iteration": 175,
+      "samples": 4591,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3556508
+    },
+    {
+      "t": 1011,
+      "iteration": 176,
+      "samples": 4616,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3556004
+    },
+    {
+      "t": 1016,
+      "iteration": 177,
+      "samples": 4641,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3558048
+    },
+    {
+      "t": 1021,
+      "iteration": 178,
+      "samples": 4666,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3560548
+    },
+    {
+      "t": 1027,
+      "iteration": 179,
+      "samples": 4691,
+      "chrome": 30,
+      "rssFb": 11372,
+      "rssChrome": 3563796
+    },
+    {
+      "t": 1035,
+      "iteration": 180,
+      "samples": 4725,
+      "chrome": 30,
+      "rssFb": 11388,
+      "rssChrome": 3576460
+    },
+    {
+      "t": 1040,
+      "iteration": 181,
+      "samples": 4750,
+      "chrome": 30,
+      "rssFb": 11388,
+      "rssChrome": 3584144
+    },
+    {
+      "t": 1045,
+      "iteration": 182,
+      "samples": 4775,
+      "chrome": 30,
+      "rssFb": 11388,
+      "rssChrome": 3621200
+    },
+    {
+      "t": 1050,
+      "iteration": 183,
+      "samples": 4800,
+      "chrome": 30,
+      "rssFb": 11388,
+      "rssChrome": 3654840
+    },
+    {
+      "t": 1054,
+      "iteration": 184,
+      "samples": 4825,
+      "chrome": 30,
+      "rssFb": 11388,
+      "rssChrome": 3659796
+    },
+    {
+      "t": 1062,
+      "iteration": 185,
+      "samples": 4855,
+      "chrome": 30,
+      "rssFb": 11392,
+      "rssChrome": 3663864
+    },
+    {
+      "t": 1067,
+      "iteration": 186,
+      "samples": 4880,
+      "chrome": 30,
+      "rssFb": 11400,
+      "rssChrome": 3669368
+    },
+    {
+      "t": 1072,
+      "iteration": 187,
+      "samples": 4905,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3670616
+    },
+    {
+      "t": 1078,
+      "iteration": 188,
+      "samples": 4930,
+      "chrome": 30,
+      "rssFb": 11400,
+      "rssChrome": 3661380
+    },
+    {
+      "t": 1083,
+      "iteration": 189,
+      "samples": 4955,
+      "chrome": 30,
+      "rssFb": 11400,
+      "rssChrome": 3656716
+    },
+    {
+      "t": 1091,
+      "iteration": 190,
+      "samples": 4985,
+      "chrome": 30,
+      "rssFb": 11424,
+      "rssChrome": 3572028
+    },
+    {
+      "t": 1096,
+      "iteration": 191,
+      "samples": 5010,
+      "chrome": 30,
+      "rssFb": 11424,
+      "rssChrome": 3568468
+    },
+    {
+      "t": 1101,
+      "iteration": 192,
+      "samples": 5035,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3572384
+    },
+    {
+      "t": 1106,
+      "iteration": 193,
+      "samples": 5060,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3571852
+    },
+    {
+      "t": 1111,
+      "iteration": 194,
+      "samples": 5085,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3573080
+    },
+    {
+      "t": 1119,
+      "iteration": 195,
+      "samples": 5115,
+      "chrome": 30,
+      "rssFb": 11408,
+      "rssChrome": 3583528
+    },
+    {
+      "t": 1124,
+      "iteration": 196,
+      "samples": 5140,
+      "chrome": 30,
+      "rssFb": 11424,
+      "rssChrome": 3586524
+    },
+    {
+      "t": 1129,
+      "iteration": 197,
+      "samples": 5165,
+      "chrome": 30,
+      "rssFb": 11392,
+      "rssChrome": 3592152
+    },
+    {
+      "t": 1134,
+      "iteration": 198,
+      "samples": 5190,
+      "chrome": 30,
+      "rssFb": 11392,
+      "rssChrome": 3593912
+    },
+    {
+      "t": 1139,
+      "iteration": 199,
+      "samples": 5215,
+      "chrome": 30,
+      "rssFb": 11392,
+      "rssChrome": 3596656
+    },
+    {
+      "t": 1147,
+      "iteration": 200,
+      "samples": 5249,
+      "chrome": 30,
+      "rssFb": 11376,
+      "rssChrome": 3596220
+    },
+    {
+      "t": 1152,
+      "iteration": 201,
+      "samples": 5274,
+      "chrome": 30,
+      "rssFb": 11376,
+      "rssChrome": 3595732
+    },
+    {
+      "t": 1157,
+      "iteration": 202,
+      "samples": 5299,
+      "chrome": 30,
+      "rssFb": 11376,
+      "rssChrome": 3585688
+    },
+    {
+      "t": 1162,
+      "iteration": 203,
+      "samples": 5324,
+      "chrome": 30,
+      "rssFb": 11376,
+      "rssChrome": 3589956
+    },
+    {
+      "t": 1167,
+      "iteration": 204,
+      "samples": 5349,
+      "chrome": 30,
+      "rssFb": 11408,
+      "rssChrome": 3591496
+    },
+    {
+      "t": 1175,
+      "iteration": 205,
+      "samples": 5379,
+      "chrome": 30,
+      "rssFb": 11384,
+      "rssChrome": 3595188
+    },
+    {
+      "t": 1180,
+      "iteration": 206,
+      "samples": 5404,
+      "chrome": 30,
+      "rssFb": 11380,
+      "rssChrome": 3595656
+    },
+    {
+      "t": 1185,
+      "iteration": 207,
+      "samples": 5429,
+      "chrome": 30,
+      "rssFb": 11380,
+      "rssChrome": 3596280
+    },
+    {
+      "t": 1190,
+      "iteration": 208,
+      "samples": 5454,
+      "chrome": 30,
+      "rssFb": 11380,
+      "rssChrome": 3597444
+    },
+    {
+      "t": 1195,
+      "iteration": 209,
+      "samples": 5479,
+      "chrome": 30,
+      "rssFb": 11416,
+      "rssChrome": 3599256
+    },
+    {
+      "t": 1203,
+      "iteration": 210,
+      "samples": 5509,
+      "chrome": 30,
+      "rssFb": 11396,
+      "rssChrome": 3598800
+    },
+    {
+      "t": 1208,
+      "iteration": 211,
+      "samples": 5534,
+      "chrome": 30,
+      "rssFb": 11396,
+      "rssChrome": 3588428
+    },
+    {
+      "t": 1213,
+      "iteration": 212,
+      "samples": 5559,
+      "chrome": 30,
+      "rssFb": 11396,
+      "rssChrome": 3590300
+    },
+    {
+      "t": 1219,
+      "iteration": 213,
+      "samples": 5584,
+      "chrome": 30,
+      "rssFb": 11396,
+      "rssChrome": 3539140
+    },
+    {
+      "t": 1225,
+      "iteration": 214,
+      "samples": 5609,
+      "chrome": 30,
+      "rssFb": 11396,
+      "rssChrome": 3506876
+    },
+    {
+      "t": 1234,
+      "iteration": 215,
+      "samples": 5639,
+      "chrome": 30,
+      "rssFb": 11424,
+      "rssChrome": 3514020
+    },
+    {
+      "t": 1239,
+      "iteration": 216,
+      "samples": 5664,
+      "chrome": 30,
+      "rssFb": 11424,
+      "rssChrome": 3515368
+    },
+    {
+      "t": 1244,
+      "iteration": 217,
+      "samples": 5689,
+      "chrome": 30,
+      "rssFb": 11424,
+      "rssChrome": 3522376
+    },
+    {
+      "t": 1249,
+      "iteration": 218,
+      "samples": 5714,
+      "chrome": 30,
+      "rssFb": 11424,
+      "rssChrome": 3524880
+    },
+    {
+      "t": 1254,
+      "iteration": 219,
+      "samples": 5739,
+      "chrome": 30,
+      "rssFb": 11452,
+      "rssChrome": 3526828
+    },
+    {
+      "t": 1262,
+      "iteration": 220,
+      "samples": 5773,
+      "chrome": 30,
+      "rssFb": 11464,
+      "rssChrome": 3534892
+    },
+    {
+      "t": 1268,
+      "iteration": 221,
+      "samples": 5798,
+      "chrome": 30,
+      "rssFb": 11456,
+      "rssChrome": 3536948
+    },
+    {
+      "t": 1272,
+      "iteration": 222,
+      "samples": 5823,
+      "chrome": 30,
+      "rssFb": 11444,
+      "rssChrome": 3528132
+    },
+    {
+      "t": 1277,
+      "iteration": 223,
+      "samples": 5848,
+      "chrome": 30,
+      "rssFb": 11440,
+      "rssChrome": 3530060
+    },
+    {
+      "t": 1283,
+      "iteration": 224,
+      "samples": 5873,
+      "chrome": 30,
+      "rssFb": 11440,
+      "rssChrome": 3524180
+    },
+    {
+      "t": 1291,
+      "iteration": 225,
+      "samples": 5903,
+      "chrome": 30,
+      "rssFb": 11432,
+      "rssChrome": 3522656
+    },
+    {
+      "t": 1297,
+      "iteration": 226,
+      "samples": 5928,
+      "chrome": 30,
+      "rssFb": 11432,
+      "rssChrome": 3524984
+    },
+    {
+      "t": 1302,
+      "iteration": 227,
+      "samples": 5953,
+      "chrome": 30,
+      "rssFb": 11432,
+      "rssChrome": 3525952
+    },
+    {
+      "t": 1307,
+      "iteration": 228,
+      "samples": 5978,
+      "chrome": 30,
+      "rssFb": 11432,
+      "rssChrome": 3526476
+    },
+    {
+      "t": 1312,
+      "iteration": 229,
+      "samples": 6003,
+      "chrome": 30,
+      "rssFb": 11444,
+      "rssChrome": 3528080
+    },
+    {
+      "t": 1320,
+      "iteration": 230,
+      "samples": 6033,
+      "chrome": 30,
+      "rssFb": 11448,
+      "rssChrome": 3532296
+    },
+    {
+      "t": 1325,
+      "iteration": 231,
+      "samples": 6058,
+      "chrome": 30,
+      "rssFb": 11448,
+      "rssChrome": 3534500
+    },
+    {
+      "t": 1330,
+      "iteration": 232,
+      "samples": 6083,
+      "chrome": 30,
+      "rssFb": 11448,
+      "rssChrome": 3535784
+    },
+    {
+      "t": 1335,
+      "iteration": 233,
+      "samples": 6108,
+      "chrome": 30,
+      "rssFb": 11448,
+      "rssChrome": 3531768
+    },
+    {
+      "t": 1340,
+      "iteration": 234,
+      "samples": 6133,
+      "chrome": 30,
+      "rssFb": 11440,
+      "rssChrome": 3531456
+    },
+    {
+      "t": 1348,
+      "iteration": 235,
+      "samples": 6163,
+      "chrome": 30,
+      "rssFb": 11432,
+      "rssChrome": 3531720
+    },
+    {
+      "t": 1353,
+      "iteration": 236,
+      "samples": 6188,
+      "chrome": 30,
+      "rssFb": 11432,
+      "rssChrome": 3531268
+    },
+    {
+      "t": 1358,
+      "iteration": 237,
+      "samples": 6213,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3534032
+    },
+    {
+      "t": 1363,
+      "iteration": 238,
+      "samples": 6238,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3537460
+    },
+    {
+      "t": 1368,
+      "iteration": 239,
+      "samples": 6263,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3538408
+    },
+    {
+      "t": 1376,
+      "iteration": 240,
+      "samples": 6297,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3543772
+    },
+    {
+      "t": 1382,
+      "iteration": 241,
+      "samples": 6322,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3545596
+    },
+    {
+      "t": 1387,
+      "iteration": 242,
+      "samples": 6347,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3547300
+    },
+    {
+      "t": 1392,
+      "iteration": 243,
+      "samples": 6372,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3548928
+    },
+    {
+      "t": 1397,
+      "iteration": 244,
+      "samples": 6397,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3545616
+    },
+    {
+      "t": 1405,
+      "iteration": 245,
+      "samples": 6427,
+      "chrome": 30,
+      "rssFb": 11480,
+      "rssChrome": 3548216
+    },
+    {
+      "t": 1410,
+      "iteration": 246,
+      "samples": 6452,
+      "chrome": 30,
+      "rssFb": 11452,
+      "rssChrome": 3550080
+    },
+    {
+      "t": 1415,
+      "iteration": 247,
+      "samples": 6477,
+      "chrome": 30,
+      "rssFb": 11444,
+      "rssChrome": 3543556
+    },
+    {
+      "t": 1420,
+      "iteration": 248,
+      "samples": 6502,
+      "chrome": 30,
+      "rssFb": 11444,
+      "rssChrome": 3543760
+    },
+    {
+      "t": 1425,
+      "iteration": 249,
+      "samples": 6527,
+      "chrome": 30,
+      "rssFb": 11444,
+      "rssChrome": 3544896
+    },
+    {
+      "t": 1433,
+      "iteration": 250,
+      "samples": 6557,
+      "chrome": 30,
+      "rssFb": 11436,
+      "rssChrome": 3541500
+    },
+    {
+      "t": 1438,
+      "iteration": 251,
+      "samples": 6582,
+      "chrome": 30,
+      "rssFb": 11436,
+      "rssChrome": 3543960
+    },
+    {
+      "t": 1444,
+      "iteration": 252,
+      "samples": 6607,
+      "chrome": 30,
+      "rssFb": 11436,
+      "rssChrome": 3541276
+    },
+    {
+      "t": 1449,
+      "iteration": 253,
+      "samples": 6632,
+      "chrome": 30,
+      "rssFb": 11436,
+      "rssChrome": 3541976
+    },
+    {
+      "t": 1453,
+      "iteration": 254,
+      "samples": 6657,
+      "chrome": 30,
+      "rssFb": 11436,
+      "rssChrome": 3543624
+    },
+    {
+      "t": 1462,
+      "iteration": 255,
+      "samples": 6687,
+      "chrome": 30,
+      "rssFb": 11428,
+      "rssChrome": 3536608
+    },
+    {
+      "t": 1467,
+      "iteration": 256,
+      "samples": 6712,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3535120
+    },
+    {
+      "t": 1472,
+      "iteration": 257,
+      "samples": 6737,
+      "chrome": 30,
+      "rssFb": 11424,
+      "rssChrome": 3537568
+    },
+    {
+      "t": 1477,
+      "iteration": 258,
+      "samples": 6762,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3537376
+    },
+    {
+      "t": 1482,
+      "iteration": 259,
+      "samples": 6787,
+      "chrome": 30,
+      "rssFb": 11412,
+      "rssChrome": 3535684
+    },
+    {
+      "t": 1491,
+      "iteration": 260,
+      "samples": 6821,
+      "chrome": 30,
+      "rssFb": 11416,
+      "rssChrome": 3537888
+    },
+    {
+      "t": 1496,
+      "iteration": 261,
+      "samples": 6846,
+      "chrome": 30,
+      "rssFb": 11416,
+      "rssChrome": 3536180
+    },
+    {
+      "t": 1501,
+      "iteration": 262,
+      "samples": 6871,
+      "chrome": 30,
+      "rssFb": 11416,
+      "rssChrome": 3541300
+    },
+    {
+      "t": 1506,
+      "iteration": 263,
+      "samples": 6896,
+      "chrome": 30,
+      "rssFb": 11416,
+      "rssChrome": 3536380
+    },
+    {
+      "t": 1511,
+      "iteration": 264,
+      "samples": 6921,
+      "chrome": 30,
+      "rssFb": 11416,
+      "rssChrome": 3541960
+    },
+    {
+      "t": 1519,
+      "iteration": 265,
+      "samples": 6951,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3572048
+    },
+    {
+      "t": 1524,
+      "iteration": 266,
+      "samples": 6976,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3566460
+    },
+    {
+      "t": 1529,
+      "iteration": 267,
+      "samples": 7001,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3581280
+    },
+    {
+      "t": 1534,
+      "iteration": 268,
+      "samples": 7026,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3557084
+    },
+    {
+      "t": 1539,
+      "iteration": 269,
+      "samples": 7051,
+      "chrome": 30,
+      "rssFb": 11404,
+      "rssChrome": 3559608
+    },
+    {
+      "t": 1547,
+      "iteration": 270,
+      "samples": 7081,
+      "chrome": 30,
+      "rssFb": 11428,
+      "rssChrome": 3560992
+    },
+    {
+      "t": 1552,
+      "iteration": 271,
+      "samples": 7106,
+      "chrome": 30,
+      "rssFb": 11444,
+      "rssChrome": 3574044
+    },
+    {
+      "t": 1557,
+      "iteration": 272,
+      "samples": 7131,
+      "chrome": 30,
+      "rssFb": 11428,
+      "rssChrome": 3585392
+    },
+    {
+      "t": 1562,
+      "iteration": 273,
+      "samples": 7156,
+      "chrome": 30,
+      "rssFb": 11428,
+      "rssChrome": 3388956
+    },
+    {
+      "t": 1567,
+      "iteration": 274,
+      "samples": 7181,
+      "chrome": 30,
+      "rssFb": 11428,
+      "rssChrome": 3429052
+    },
+    {
+      "t": 1575,
+      "iteration": 275,
+      "samples": 7211,
+      "chrome": 42,
+      "rssFb": 11436,
+      "rssChrome": 4370400
+    },
+    {
+      "t": 1580,
+      "iteration": 276,
+      "samples": 7236,
+      "chrome": 41,
+      "rssFb": 11432,
+      "rssChrome": 4309864
+    },
+    {
+      "t": 1584,
+      "iteration": 277,
+      "samples": 7261,
+      "chrome": 41,
+      "rssFb": 11460,
+      "rssChrome": 4294280
+    },
+    {
+      "t": 1589,
+      "iteration": 278,
+      "samples": 7286,
+      "chrome": 41,
+      "rssFb": 11468,
+      "rssChrome": 4293668
+    },
+    {
+      "t": 1594,
+      "iteration": 279,
+      "samples": 7311,
+      "chrome": 41,
+      "rssFb": 11440,
+      "rssChrome": 4292792
+    },
+    {
+      "t": 1603,
+      "iteration": 280,
+      "samples": 7345,
+      "chrome": 40,
+      "rssFb": 11528,
+      "rssChrome": 4194308
+    },
+    {
+      "t": 1608,
+      "iteration": 281,
+      "samples": 7370,
+      "chrome": 40,
+      "rssFb": 11536,
+      "rssChrome": 4197428
+    },
+    {
+      "t": 1613,
+      "iteration": 282,
+      "samples": 7395,
+      "chrome": 41,
+      "rssFb": 11508,
+      "rssChrome": 4317892
+    },
+    {
+      "t": 1618,
+      "iteration": 283,
+      "samples": 7420,
+      "chrome": 40,
+      "rssFb": 11540,
+      "rssChrome": 4204324
+    },
+    {
+      "t": 1623,
+      "iteration": 284,
+      "samples": 7445,
+      "chrome": 40,
+      "rssFb": 11540,
+      "rssChrome": 4215420
+    },
+    {
+      "t": 1631,
+      "iteration": 285,
+      "samples": 7475,
+      "chrome": 40,
+      "rssFb": 11544,
+      "rssChrome": 4225408
+    },
+    {
+      "t": 1636,
+      "iteration": 286,
+      "samples": 7500,
+      "chrome": 40,
+      "rssFb": 11544,
+      "rssChrome": 4211548
+    },
+    {
+      "t": 1641,
+      "iteration": 287,
+      "samples": 7525,
+      "chrome": 40,
+      "rssFb": 11544,
+      "rssChrome": 4212972
+    },
+    {
+      "t": 1646,
+      "iteration": 288,
+      "samples": 7550,
+      "chrome": 40,
+      "rssFb": 11512,
+      "rssChrome": 4216288
+    },
+    {
+      "t": 1651,
+      "iteration": 289,
+      "samples": 7575,
+      "chrome": 40,
+      "rssFb": 11512,
+      "rssChrome": 4223728
+    },
+    {
+      "t": 1659,
+      "iteration": 290,
+      "samples": 7605,
+      "chrome": 40,
+      "rssFb": 11424,
+      "rssChrome": 4257736
+    },
+    {
+      "t": 1664,
+      "iteration": 291,
+      "samples": 7630,
+      "chrome": 40,
+      "rssFb": 11400,
+      "rssChrome": 4253440
+    },
+    {
+      "t": 1669,
+      "iteration": 292,
+      "samples": 7655,
+      "chrome": 40,
+      "rssFb": 11400,
+      "rssChrome": 4255100
+    },
+    {
+      "t": 1674,
+      "iteration": 293,
+      "samples": 7680,
+      "chrome": 40,
+      "rssFb": 11400,
+      "rssChrome": 4259060
+    },
+    {
+      "t": 1680,
+      "iteration": 294,
+      "samples": 7705,
+      "chrome": 40,
+      "rssFb": 11432,
+      "rssChrome": 4258616
+    },
+    {
+      "t": 1688,
+      "iteration": 295,
+      "samples": 7735,
+      "chrome": 40,
+      "rssFb": 11520,
+      "rssChrome": 4262184
+    },
+    {
+      "t": 1693,
+      "iteration": 296,
+      "samples": 7760,
+      "chrome": 40,
+      "rssFb": 11520,
+      "rssChrome": 4260048
+    },
+    {
+      "t": 1698,
+      "iteration": 297,
+      "samples": 7785,
+      "chrome": 40,
+      "rssFb": 11556,
+      "rssChrome": 4256728
+    },
+    {
+      "t": 1704,
+      "iteration": 298,
+      "samples": 7810,
+      "chrome": 40,
+      "rssFb": 11560,
+      "rssChrome": 4254640
+    },
+    {
+      "t": 1708,
+      "iteration": 299,
+      "samples": 7835,
+      "chrome": 40,
+      "rssFb": 11560,
+      "rssChrome": 4258844
+    },
+    {
+      "t": 1717,
+      "iteration": 300,
+      "samples": 7869,
+      "chrome": 40,
+      "rssFb": 11572,
+      "rssChrome": 4267572
+    },
+    {
+      "t": 1722,
+      "iteration": 301,
+      "samples": 7894,
+      "chrome": 40,
+      "rssFb": 11568,
+      "rssChrome": 4262272
+    },
+    {
+      "t": 1727,
+      "iteration": 302,
+      "samples": 7919,
+      "chrome": 40,
+      "rssFb": 11536,
+      "rssChrome": 4254000
+    },
+    {
+      "t": 1732,
+      "iteration": 303,
+      "samples": 7944,
+      "chrome": 40,
+      "rssFb": 11536,
+      "rssChrome": 4257204
+    },
+    {
+      "t": 1738,
+      "iteration": 304,
+      "samples": 7969,
+      "chrome": 40,
+      "rssFb": 11536,
+      "rssChrome": 4256840
+    },
+    {
+      "t": 1747,
+      "iteration": 305,
+      "samples": 7999,
+      "chrome": 40,
+      "rssFb": 11548,
+      "rssChrome": 4266216
+    },
+    {
+      "t": 1752,
+      "iteration": 306,
+      "samples": 8024,
+      "chrome": 40,
+      "rssFb": 11548,
+      "rssChrome": 4264984
+    },
+    {
+      "t": 1757,
+      "iteration": 307,
+      "samples": 8049,
+      "chrome": 40,
+      "rssFb": 11548,
+      "rssChrome": 4266960
+    },
+    {
+      "t": 1762,
+      "iteration": 308,
+      "samples": 8074,
+      "chrome": 40,
+      "rssFb": 11584,
+      "rssChrome": 4261472
+    },
+    {
+      "t": 1767,
+      "iteration": 309,
+      "samples": 8099,
+      "chrome": 40,
+      "rssFb": 11548,
+      "rssChrome": 4262420
+    },
+    {
+      "t": 1775,
+      "iteration": 310,
+      "samples": 8129,
+      "chrome": 40,
+      "rssFb": 11564,
+      "rssChrome": 4265452
+    },
+    {
+      "t": 1780,
+      "iteration": 311,
+      "samples": 8154,
+      "chrome": 40,
+      "rssFb": 11564,
+      "rssChrome": 4270760
+    },
+    {
+      "t": 1785,
+      "iteration": 312,
+      "samples": 8179,
+      "chrome": 40,
+      "rssFb": 11564,
+      "rssChrome": 4269504
+    },
+    {
+      "t": 1790,
+      "iteration": 313,
+      "samples": 8204,
+      "chrome": 40,
+      "rssFb": 11564,
+      "rssChrome": 4268828
+    },
+    {
+      "t": 1795,
+      "iteration": 314,
+      "samples": 8229,
+      "chrome": 40,
+      "rssFb": 11564,
+      "rssChrome": 4261140
+    },
+    {
+      "t": 1803,
+      "iteration": 315,
+      "samples": 8259,
+      "chrome": 40,
+      "rssFb": 11452,
+      "rssChrome": 4267580
+    }
+  ]
+}

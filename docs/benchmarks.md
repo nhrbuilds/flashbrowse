@@ -436,6 +436,24 @@ differences (`browser_act`, `browser_screenshot`) sit inside run-to-run
 noise, while the open latency and the markdown token difference are far
 outside it. These two runs are not retained as repo artifacts.
 
+**Release-gate soaks (30 minutes each, `--suite v15`, sequential, one engine
+at a time).** Chrome: 5,429 tool calls (207 iterations, 3.011 calls/s), **0
+errors**, `p50 = 33 ms`, `p95 = 1,350 ms`, `max = 1,660 ms`, `drift_ratio =
+1.000` (first-tenth `p50 33 ms` -> last-tenth `p50 33 ms`), leak gate passed
+(steady-state `10,180 kB` -> `10,036 kB`, ratio `0.986`, trend `-379 kB/h`,
+the process ended smaller than its steady state), Google Chrome 147.0.7727.116
+serving the calls ([report](../eval/results/soak-v1.7.2-chrome.json)).
+Firefox: 8,259 tool calls (315 iterations, 4.580 calls/s), **0 errors**,
+`p50 = 45 ms`, `p95 = 1,379 ms`, `max = 3,395 ms`, `drift_ratio = 0.894`
+(first-tenth `p50 47 ms` -> last-tenth `p50 42 ms`, so the run got faster),
+leak gate passed (steady-state `11,256 kB` -> `11,444 kB`, ratio `1.017`,
+growth `+188 kB`, trend `+595 kB/h` with `r2 = 0.785` and a one-hour
+projection of `12,039 kB`, well under the `1.5x` gate), Mozilla Firefox
+161.0 serving the calls ([report](../eval/results/soak-v1.7.2-firefox.json)).
+The Firefox managed-browser RSS grew from `3,506,000 kB` to `4,267,580 kB`
+over the run; that is the browser process tree, not flashbrowse, and the soak
+report records it as informational.
+
 **Firefox.** v1.5.0 has no Firefox engine at all: its CLI has no `--engine`
 flag and its source has no `FLASHBROWSE_ENGINE`, so there is no older build
 to compare a Firefox run against. Firefox arrived in v1.7.0.

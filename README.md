@@ -380,9 +380,11 @@ not interpret them as proof that every workload improved.
 | v1.6.0 fidelity, fixture and `example.com` | 0 missing text, 93.2% / 90.4% tree reduction |
 | v1.7.0 Chrome 30-minute `v15` soak ([report](https://github.com/nhrbuilds/flashbrowse/blob/main/eval/results/soak-v1.7.0-chrome.json)) | 5,469 calls, 0 errors, drift 1.063x, leak gate passed |
 | v1.7.0 Firefox 30-minute `v15` soak ([report](https://github.com/nhrbuilds/flashbrowse/blob/main/eval/results/soak-v1.7.0-firefox.json)) | 8,049 calls, 0 errors, drift 1.061x, leak gate passed |
+| v1.7.2 Chrome 30-minute `v15` soak ([report](https://github.com/nhrbuilds/flashbrowse/blob/main/eval/results/soak-v1.7.2-chrome.json)) | 5,429 calls, 0 errors, drift 1.000x, leak gate passed, RSS 10,316 to 10,036 kB |
+| v1.7.2 Firefox 30-minute `v15` soak ([report](https://github.com/nhrbuilds/flashbrowse/blob/main/eval/results/soak-v1.7.2-firefox.json)) | 8,259 calls, 0 errors, drift 0.894x, leak gate passed, RSS 10,764 to 11,452 kB |
 
-Except for the two v1.7.0 rows above and the corrected-source run described
-below, these are historical observations associated with v1.6.0 builds. The
+Except for the v1.7.0 and v1.7.2 rows above and the corrected-source run
+described below, these are historical observations associated with v1.6.0 builds. The
 soak reports named `final` are
 associated with the published build that was later withdrawn; the `pre-fontfix`
 reports describe earlier measurements. The soak JSON does not record source
