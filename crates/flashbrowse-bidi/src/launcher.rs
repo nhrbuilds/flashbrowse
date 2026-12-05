@@ -799,10 +799,18 @@ mod tests {
         let dir = test_dir("startup-cancel");
         let marker = dir.join("orphan-ran");
         let started = dir.join("started");
+        let descendant_ready = dir.join("descendant-ready");
+        let release = dir.join("release");
         let script = dir.join("fake-firefox");
+        // The descendant writes the marker only after the test creates the
+        // release file, so a slow runner cannot fail the assertion by
+        // cancelling late, and a descendant that outlives the kill still
+        // writes the marker.
         let body = format!(
-            "#!/bin/sh\ntouch '{}'\n(sleep 1; touch '{}') >/dev/null 2>&1 &\nexec sleep 30\n",
+            "#!/bin/sh\ntouch '{}'\n(touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; touch '{}') >/dev/null 2>&1 &\nexec sleep 30\n",
             started.display(),
+            descendant_ready.display(),
+            release.display(),
             marker.display(),
         );
         std::fs::write(&script, body).expect("write fake Firefox");
@@ -813,8 +821,8 @@ mod tests {
             firefox_path: Some(script),
             ..FirefoxLaunchOptions::default()
         }));
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while !started.exists() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !started.exists() || !descendant_ready.exists() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
@@ -823,6 +831,8 @@ mod tests {
         launch.abort();
         let _ = launch.await;
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        std::fs::write(&release, b"").expect("release the descendant");
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         assert!(
             !marker.exists(),
             "a Firefox descendant survived cancellation"
