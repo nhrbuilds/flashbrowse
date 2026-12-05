@@ -398,3 +398,44 @@ change between navigations.
 - Pixel-perfect rendering, WebGL, extensions - flashbrowse is an agent layer
   on top of Chrome, not a replacement for it.
 - A one-off snapshot where a partially rendered page is acceptable.
+
+## v1.7.2 release evidence
+
+**Matched comparison against v1.5.0 on Chrome.** Two 5-minute soaks, one
+after the other, on an idle host, same suite and same pages (a local fixture
+page and `example.com`, 200 ms interval, default mode). Both binaries are
+identified by their SHA-256:
+
+| binary | sha256 |
+|---|---|
+| flashbrowse 1.7.2 (release build of the tagged source) | `72db2f1b3251572b26b721c2c6eeb6cd6b555b9967e815348c969be1fbc0d325` |
+| flashbrowse 1.5.0 (published release asset) | `5a17a7f91a20644529707e8e1997a2f53c916fdb72b072efd588f6be66c101a3` |
+
+| measure | 1.7.2 | 1.5.0 |
+|---|---|---|
+| `browser_open` p50 | 769 ms | 1351 ms |
+| `browser_act` p50 | 52 ms | 47 ms |
+| `browser_extract_markdown` p50 | 10 ms | 2 ms |
+| markdown tokens per call | 1102 | 231 |
+| `browser_screenshot` p50 | 241 ms | 212 ms |
+| overall p50 / p95 | 53 ms / 1392 ms | 47 ms / 1382 ms |
+| tool calls | 792 | 816 |
+| errors | 0 | 0 |
+| drift ratio | 0.922x | 0.865x |
+| steady flashbrowse RSS | 16,800 kB | 15,380 kB |
+| RSS growth over the run | +128 kB | +88 kB |
+
+The markdown numbers are the accuracy fix, not a regression. On the soak
+fixture page v1.5.0 carried 110 words of the page and v1.7.2 carries 685,
+reporting `645/645` words of the page text at 100 percent coverage: the old
+extractor dropped most of the visible text, and the current one pays 8 ms
+and some tokens for carrying it.
+
+Caveat: one 5-minute run per configuration, so the few-millisecond
+differences (`browser_act`, `browser_screenshot`) sit inside run-to-run
+noise, while the open latency and the markdown token difference are far
+outside it. These two runs are not retained as repo artifacts.
+
+**Firefox.** v1.5.0 has no Firefox engine at all: its CLI has no `--engine`
+flag and its source has no `FLASHBROWSE_ENGINE`, so there is no older build
+to compare a Firefox run against. Firefox arrived in v1.7.0.

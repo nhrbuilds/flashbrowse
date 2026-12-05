@@ -190,6 +190,30 @@ measurement, so it does not claim a measured release-to-release size reduction.
 See [release notes](https://github.com/nhrbuilds/flashbrowse/blob/main/CHANGELOG.md)
 and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.md).
 
+## What changed in v1.7.2
+
+- **The extraction reports itself.** `dump --format markdown` prints what the
+  payload carried on stderr for every run, and `browser_extract_markdown`
+  appends the same line to its result:
+  `markdown carries 661/662 words of the page text (99.8%), 336 links, 0 hidden words skipped, 0 collapsed sections`.
+  The word coverage also goes into the metrics trail, so a short extraction
+  can be told apart from a complete one later, without the page.
+- **Two checks for unattended reads.** `--strict` exits non-zero when the
+  Markdown covers less than 95% of the page text, and `--min-words N` exits
+  non-zero when the payload carries fewer than N words of the page text.
+  Both write the payload to stdout first, so the exit code is what an
+  unattended workflow reads.
+- **Collapsed content is disclosed.** Text a page hides is not rendered, so
+  the accessibility tree never carried it and neither does the Markdown. The
+  dump now counts the collapsed sections and the hidden words and says so,
+  and a `listbox` is actionable, so a custom dropdown can be opened and the
+  options behind it read.
+- **The update check survives the GitHub rate limit.** The stable channel
+  resolves the latest release from the releases page redirect, which needs
+  no API, so `flashbrowse update` works when the anonymous limit is used
+  up. When the API refuses, the error names the reset time instead of a bare
+  `403`.
+
 ## What changed in v1.7.0
 
 - **Firefox became a first-class engine.** `--engine firefox` (or

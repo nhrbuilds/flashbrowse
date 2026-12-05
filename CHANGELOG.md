@@ -4,6 +4,24 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-05
+
+### Added
+- `flashbrowse dump --format markdown` now reports what the extraction
+  carried on stderr for every run: how many words of the page text the
+  Markdown carries, how many links it rendered, how many words of text the
+  page hides, and how many collapsed sections the page has. The MCP tool
+  `browser_extract_markdown` appends the same line to its result, and the
+  metrics trail records the word coverage in the `coverage` field. The
+  release notes claimed the extractor reported this, but the CLI only
+  reported it when something was wrong.
+- `flashbrowse dump --strict` exits with a non-zero code when the Markdown
+  covers less than 95% of the page text, and `flashbrowse dump --min-words N`
+  exits with a non-zero code when the payload carries fewer than N words of
+  the page text. Both write the payload to stdout first, so a caller can
+  still see what was extracted, and the exit code is what an unattended
+  workflow reads.
+
 ### Changed
 - The usage guide now states which endpoint schemes the released builds
   support. `--cdp-url` takes `http://`, `https://` or `ws://`, `--bidi-url`
@@ -16,6 +34,23 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   command and a bounded excerpt of the response before the error is returned.
 
 ### Fixed
+- `flashbrowse update` failed with a bare `403 Forbidden` when the
+  anonymous GitHub API limit (60 requests an hour per IP) was used up. The
+  error now names the reset time and the way out, `GITHUB_TOKEN` (or
+  `GH_TOKEN`) is used when it is set, and the stable channel resolves the
+  latest release from the releases page redirect, so an update works on a
+  machine whose anonymous limit is used up.
+- A page that hides text (a collapsed section, a hidden tab panel, a
+  language picker) produced a Markdown payload that silently lacked that
+  text. The dump now counts the collapsed sections and the hidden words and
+  points at the way to read them: open the page and click the control that
+  reveals the section.
+- A page that builds its own dropdown instead of using a `select` exposed a
+  `listbox` in the accessibility tree, but the compressor did not treat that
+  role as actionable, so the control got no action ID and could not be
+  opened. The options behind it only enter the tree once it is opened, so
+  that content was unreachable. A `listbox` now gets an action ID, like a
+  button or a link, and clicking it reveals the options.
 - A Firefox session could fail to start with `invalid type: null, expected a
   string`. Firefox answers `browsingContext.getTree` with `context: null` for
   a top-level browsing context it cannot address, and that entry is now skipped
