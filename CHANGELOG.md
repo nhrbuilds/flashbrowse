@@ -4,7 +4,14 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-05
+
 ### Fixed
+- `dump --format markdown` returned only the page title on table based layouts. Hacker News produced 15 characters while `--format axtree` produced 7,634, and the command still exited 0, so a reader could conclude the page was empty. The extractor matched a fixed tag list (`h1` to `h6`, `p`, `li`, `pre`, `blockquote`); a table layout matches none of it and every visible word was dropped. The extractor now walks the page in document order and keeps every visible word, whatever the layout.
+- The Markdown extractor cut every block over 4,000 characters and dropped blocks that shared their first 120 characters. Nothing is truncated now, and a block is only dropped when it repeats its container.
+- Only the first link of a block was kept, and the whole block text was wrapped in it. Every link is rendered in place now.
+- The extractor fell back to `textContent`, so text hidden with `display:none`, `visibility:hidden` or `aria-hidden` could reach the output. Hidden text stays out now, and the extractor reports how much of the page text it carried.
+- The `browser_extract_markdown` description promised that boilerplate is stripped. It is not: every visible word is kept, and the description now says so.
 - `flashbrowse setup` could not honour `FLASHBROWSE_CHROME_VERSION`. The pinned
   version was looked up in the `versions[]` array of the Chrome-for-Testing
   channel document, which publishes `channels` only. The pin is now resolved
