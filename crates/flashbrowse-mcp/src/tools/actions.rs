@@ -18,6 +18,7 @@ pub(super) async fn call_fill_form(
         let value = arg_string(item, "value")?;
         fields.push((action_id, value));
     }
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     if guard.is_none() {
         return Ok(ToolResult::error(
@@ -29,9 +30,12 @@ pub(super) async fn call_fill_form(
             "no browser session: call browser_open first".to_string(),
         ));
     };
-    match session.fill_form(&fields).await {
+    session.set_snapshot_options(options);
+    let filled = session.fill_form(&fields).await;
+    let meta = session.snapshot_meta();
+    match filled {
         Ok(outcome) => match outcome.failed {
-            None => Ok(ToolResult::text(outcome.tree)),
+            None => Ok(tree_result(outcome.tree, meta, options)),
             Some((failed_id, reason)) => Ok(ToolResult::error(format!(
                 "completed fields {:?}; stopped at field {failed_id}: {reason}\n\n{}",
                 outcome.completed, outcome.tree
@@ -47,6 +51,7 @@ pub(super) async fn call_act(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
+    let options = arg_snapshot_options(arguments);
     let action_id_opt = if arguments.get("action_id").is_some() {
         Some(arg_u32(arguments, "action_id")?)
     } else {
@@ -83,6 +88,7 @@ pub(super) async fn call_act(
             "no browser session: call browser_open first".to_string(),
         ));
     };
+    session.set_snapshot_options(options);
     let opener = session.target_id().to_string();
     let existing: std::collections::HashSet<String> = session
         .list_tabs()
@@ -192,9 +198,10 @@ pub(super) async fn call_act(
             };
             let mut config = default_config.clone();
             config.resource_policy = session.resource_policy();
+            let meta = session.snapshot_meta();
             match focus_new_popup(session, &opener, &existing, &config).await {
-                Ok(Some(popup_tree)) => Ok(ToolResult::text(popup_tree)),
-                Ok(None) => Ok(ToolResult::text(tree)),
+                Ok(Some(popup_tree)) => Ok(tree_result(popup_tree, meta, options)),
+                Ok(None) => Ok(tree_result(tree, meta, options)),
                 Err(e) => Ok(ToolResult::error(e.to_string())),
             }
         }
@@ -352,6 +359,7 @@ pub(super) async fn call_mouse(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action_name = arg_string(arguments, "action")?;
+    let options = arg_snapshot_options(arguments);
     let Some(action) = MouseAction::parse(&action_name) else {
         return Ok(ToolResult::error(format!(
             "unknown mouse action '{action_name}' (expected click|double_click|right_click|move|down|up|drag|wheel)"
@@ -419,6 +427,7 @@ pub(super) async fn call_mouse(
             "no browser session: call browser_open first".to_string(),
         ));
     };
+    session.set_snapshot_options(options);
 
     // A coordinate click can open a popup or raise a dialog, exactly like a
     // click on an action id. The opener and the tabs that existed before the
@@ -475,9 +484,10 @@ pub(super) async fn call_mouse(
             };
             let mut config = default_config.clone();
             config.resource_policy = session.resource_policy();
+            let meta = session.snapshot_meta();
             match focus_new_popup(session, &opener, &existing, &config).await {
-                Ok(Some(popup_tree)) => Ok(ToolResult::text(popup_tree)),
-                Ok(None) => Ok(ToolResult::text(tree)),
+                Ok(Some(popup_tree)) => Ok(tree_result(popup_tree, meta, options)),
+                Ok(None) => Ok(tree_result(tree, meta, options)),
                 Err(e) => Ok(ToolResult::error(e.to_string())),
             }
         }

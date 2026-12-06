@@ -24,8 +24,9 @@ use crate::protocol::{McpError, ToolResult};
 use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDirection};
 use flashbrowse_core::{
     normalize_url, EmulationOptions, EngineSession, EngineSessionConfig, GeolocationOptions,
-    PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions, SessionConfig, ViewportOptions,
-    WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
+    PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions, SessionConfig, SnapshotMeta,
+    SnapshotOptions, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
+    SCREENSHOT_PREPARE_MS_MAX,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -56,7 +57,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "url": {"type": "string", "description": "Target URL. The scheme may be omitted: https is assumed, and local hosts (localhost, 127.0.0.1, LAN addresses) use http. Allowed schemes: http, https, data, about:blank"},
                     "text_only": {"type": "boolean", "description": "Legacy: selects text-only resource policy", "default": false},
-                    "resource_policy": {"type": "string", "enum": ["agent-default", "text-only", "full-render"], "description": "Network load policy (tree size unchanged); full-render loads images/fonts for faithful screenshots"}
+                    "resource_policy": {"type": "string", "enum": ["agent-default", "text-only", "full-render"], "description": "Network load policy (tree size unchanged); full-render loads images/fonts for faithful screenshots"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["url"]
             }
@@ -73,7 +76,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "value": {"type": "string", "description": "Text payload for 'fill', key or chord (e.g. Control+K) for 'press_key', direction for 'scroll', or option label for 'select'"},
                     "amount": {"type": "number", "description": "Pixel distance for 'scroll' (default 300)"},
                     "dialog_action": {"type": "string", "enum": ["accept", "dismiss"], "description": "Optional disposition for a native JavaScript dialog opened by this action"},
-                    "prompt_text": {"type": "string", "description": "Text supplied only when dialog_action is accept and a prompt opens"}
+                    "prompt_text": {"type": "string", "description": "Text supplied only when dialog_action is accept and a prompt opens"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action"]
             }
@@ -93,7 +98,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "delta_y": {"type": "number", "description": "Vertical wheel delta in pixels. Negative scrolls up. Optional, defaults to 0."},
                     "button": {"type": "string", "enum": ["left", "middle", "right"], "description": "Which button to press for click, down and up. Defaults to left."},
                     "dialog_action": {"type": "string", "enum": ["accept", "dismiss"], "description": "How to handle the next JavaScript dialog the click raises. Defaults to the session policy."},
-                    "prompt_text": {"type": "string", "description": "Text to type into a prompt. Only valid with dialog_action=accept."}
+                    "prompt_text": {"type": "string", "description": "Text to type into a prompt. Only valid with dialog_action=accept."},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action", "x", "y"]
             }
@@ -135,7 +142,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "select", "close"]},
-                    "target_id": {"type": "string", "description": "Page target ID returned by list"}
+                    "target_id": {"type": "string", "description": "Page target ID returned by list"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action"]
             }
@@ -159,7 +168,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Action ID of an input[type=file]"},
-                    "files": {"type": "array", "items": {"type": "string"}, "description": "File names or relative paths under the configured MCP file root"}
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "File names or relative paths under the configured MCP file root"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action_id", "files"]
             }
@@ -193,7 +204,9 @@ pub fn tool_definitions() -> Vec<Value> {
                             },
                             "required": ["action_id", "value"]
                         }
-                    }
+                    },
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["fields"]
             }
@@ -205,7 +218,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["back", "forward", "reload"]},
-                    "ignore_cache": {"type": "boolean", "default": false, "description": "Hard reload bypassing cache (only for action=reload)"}
+                    "ignore_cache": {"type": "boolean", "default": false, "description": "Hard reload bypassing cache (only for action=reload)"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action"]
             }
@@ -220,7 +235,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "selector": {"type": "string", "description": "Wait until this CSS selector matches"},
                     "url": {"type": "string", "description": "Wait until location.href contains this substring"},
                     "network_idle_ms": {"type": "integer", "minimum": 0, "description": "Wait until network has been idle for this many ms"},
-                    "timeout_ms": {"type": "integer", "minimum": 0, "default": 10000, "description": "Max wait duration in ms (100-30000)"}
+                    "timeout_ms": {"type": "integer", "minimum": 0, "default": 10000, "description": "Max wait duration in ms (100-30000)"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 }
             }
         }),
@@ -458,6 +475,54 @@ fn arg_u32(args: &Value, key: &str) -> Result<u32, McpError> {
         .as_u64()
         .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be an integer")))?;
     u32::try_from(n).map_err(|_| McpError::InvalidParams(format!("'{key}' out of range (u32 max)")))
+}
+
+/// Parse the snapshot options from the call arguments.
+///
+/// Both are off by default, so a call that asks for neither gets the tree
+/// exactly as it was, byte for byte.
+pub(super) fn arg_snapshot_options(arguments: &Value) -> SnapshotOptions {
+    let max_depth = arguments
+        .get("max_depth")
+        .and_then(Value::as_u64)
+        .and_then(|depth| u32::try_from(depth).ok());
+    SnapshotOptions {
+        geometry: arg_bool(arguments, "geometry"),
+        max_depth,
+    }
+}
+
+/// The structured snapshot report, one JSON object.
+fn snapshot_report(meta: SnapshotMeta) -> String {
+    let report = serde_json::json!({
+        "truncated": meta.truncated,
+        "omitted_nodes": meta.omitted_nodes,
+        "omitted_text_nodes": meta.omitted_text_nodes,
+        "geometry_nodes": meta.geometry_nodes,
+        "geometry_missing": meta.geometry_missing,
+    });
+    serde_json::to_string(&report).unwrap_or_default()
+}
+
+/// Wrap a tree with the structured snapshot report.
+///
+/// The report is only added when an option was requested, so a default call
+/// returns the tree unchanged.
+pub(super) fn tree_result(
+    tree: String,
+    meta: SnapshotMeta,
+    options: SnapshotOptions,
+) -> ToolResult {
+    if options.is_default() {
+        return ToolResult::text(tree);
+    }
+    let mut text = tree;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&snapshot_report(meta));
+    text.push('\n');
+    ToolResult::text(text)
 }
 
 /// Resolve the resource policy for a `browser_open` call.

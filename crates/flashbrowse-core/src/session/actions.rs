@@ -32,6 +32,7 @@ impl CdpSession {
         let rendered = render_nested(&self.title, &self.url, &nodes);
         self.action_sessions = build_action_sessions(&nodes, &node_sessions);
         self.action_labels = build_action_labels(&nodes);
+        self.last_nodes = nodes;
         self.action_map = map;
         self.last_tree = rendered.clone();
         Ok(rendered)

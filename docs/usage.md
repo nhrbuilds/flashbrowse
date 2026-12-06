@@ -142,6 +142,10 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   pointer at viewport CSS pixels (`click`, `double_click`, `right_click`,
   `move`, `down`, `up`, `drag`, `wheel`), for canvas, maps and custom
   drag handles that carry no action id.
+- **Opt-in geometry and depth:** every tree-returning tool takes `geometry`
+  (a bounding box per actionable node, in viewport CSS pixels) and
+  `max_depth` (stop the tree at a depth and report what was left out).
+  Both are off by default.
 - **Console, network, headers & route mocking:** `browser_console`,
   `browser_network` (request/response logs, failed-only filter, response body
   inspection up to 64 KiB, persistent `set_headers`), and lazy `browser_route`
@@ -190,6 +194,56 @@ returns action ids instead of pixels.
 Both engines are covered by a live test that clicks a known button, checks
 that the coordinates follow a scrolled viewport, and checks that a pressed
 button is still held in the next call.
+
+## Opt-in geometry and depth
+
+The snapshot can carry a bounding box for every actionable node, and it can
+stop at a depth. Both are off by default: a call that asks for neither gets
+the tree exactly as it was, byte for byte, and pays nothing for the
+measurement.
+
+**Geometry.** Ask for it per call with `geometry: true` on any
+tree-returning MCP tool (`browser_open`, `browser_act`, `browser_mouse`,
+`browser_fill_form`, `browser_navigate`, `browser_wait_for`, `browser_tabs`,
+`browser_upload`), or with `--geometry` on `flashbrowse open` and
+`flashbrowse dump --format axtree`. Every actionable line then carries its
+box:
+
+```text
+[3] Button: "Sign in" @x=40,y=60,w=200,h=60
+```
+
+The numbers are rounded integers in viewport CSS pixels: the same space
+`browser_mouse` takes its coordinates in, and the same space
+`getBoundingClientRect` reports. A screenshot PNG is a different space,
+because it is rendered at the device pixel ratio.
+
+Geometry costs one `DOM.getBoxModel` round trip per actionable node on
+Chrome, issued eight at a time, and one in-page measurement per node on
+Firefox. The measurement never scrolls the page. A tree is capped at 512
+boxes; a node past the cap, a hidden node and a zero-size node are counted
+as missing and reported, never guessed.
+
+Measured with `flashbrowse bench <url> --geometry`, five sequential rebuilds
+of the same page: 2 ms to 3 ms on a page with no actionable node, 67 ms to
+79 ms on a page with about 30 links, and 9 ms to 14 ms on a page with 60
+buttons.
+
+**Depth.** Ask for it with `max_depth`, or with `--max-depth N` on the CLI.
+Nodes below the limit are left out, and because a depth limit removes visible
+text, the result says so:
+
+```text
+... 12 nodes below depth 2 omitted (9 with visible text)
+```
+
+The MCP result carries the same numbers as a JSON object on its last line:
+`truncated`, `omitted_nodes`, `omitted_text_nodes`, `geometry_nodes` and
+`geometry_missing`.
+
+`flashbrowse dump --strict` treats a depth-limited extraction as incomplete
+and exits non-zero, so an unattended run cannot mistake a truncated tree for
+a complete one.
 
 ## Tabs, forms, and accessibility trees
 

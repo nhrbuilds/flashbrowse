@@ -6,8 +6,10 @@ pub(super) async fn call_navigate(
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
     let ignore_cache = arg_bool(arguments, "ignore_cache");
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
+    session.set_snapshot_options(options);
     let res = match action.as_str() {
         "back" => session.back().await,
         "forward" => session.forward().await,
@@ -19,7 +21,10 @@ pub(super) async fn call_navigate(
         }
     };
     match res {
-        Ok(tree) => Ok(ToolResult::text(tree)),
+        Ok(tree) => {
+            let meta = session.snapshot_meta();
+            Ok(tree_result(tree, meta, options))
+        }
         Err(e) => Ok(ToolResult::error(e.to_string())),
     }
 }
@@ -64,10 +69,14 @@ pub(super) async fn call_wait_for(
         }
     };
 
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
-    match session.wait_for(condition, timeout_ms).await {
-        Ok(tree) => Ok(ToolResult::text(tree)),
+    session.set_snapshot_options(options);
+    let waited = session.wait_for(condition, timeout_ms).await;
+    let meta = session.snapshot_meta();
+    match waited {
+        Ok(tree) => Ok(tree_result(tree, meta, options)),
         Err(e) => Ok(ToolResult::error(e.to_string())),
     }
 }
@@ -506,8 +515,10 @@ pub(super) async fn call_open(
     let raw = arg_string(arguments, "url")?;
     let url = resolve_mcp_url(&raw)?;
     let policy = arg_resource_policy(arguments, default_config)?;
+    let options = arg_snapshot_options(arguments);
     let mut guard = ensure_session(handle, default_config, policy).await?;
     let session = require_session(&mut guard)?;
+    session.set_snapshot_options(options);
     let mut cfg = default_config.clone();
     cfg.resource_policy = session.resource_policy();
     let existing_tabs = match session.recover_closed_active_tab(&cfg).await {
@@ -517,10 +528,12 @@ pub(super) async fn call_open(
     let opener = session.target_id().to_string();
     let existing: std::collections::HashSet<String> =
         existing_tabs.into_iter().map(|t| t.target_id).collect();
-    match session.open(&url).await {
+    let opened = session.open(&url).await;
+    let meta = session.snapshot_meta();
+    match opened {
         Ok(tree) => match focus_new_popup(session, &opener, &existing, &cfg).await {
-            Ok(Some(popup_tree)) => Ok(ToolResult::text(popup_tree)),
-            Ok(None) => Ok(ToolResult::text(tree)),
+            Ok(Some(popup_tree)) => Ok(tree_result(popup_tree, meta, options)),
+            Ok(None) => Ok(tree_result(tree, meta, options)),
             Err(e) => Ok(ToolResult::error(e.to_string())),
         },
         Err(e) => Ok(ToolResult::error(e.to_string())),
@@ -556,8 +569,10 @@ pub(super) async fn call_tabs(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
+    session.set_snapshot_options(options);
     let mut config = default_config.clone();
     config.resource_policy = session.resource_policy();
     session
@@ -588,22 +603,26 @@ pub(super) async fn call_tabs(
         }
         "select" => {
             let id = arg_string(arguments, "target_id")?;
-            session
-                .select_tab(&id, &config)
-                .await
-                .map(ToolResult::text)
-                .map_err(|e| McpError::InvalidParams(e.to_string()))
+            let selected = session.select_tab(&id, &config).await;
+            match selected {
+                Ok(tree) => {
+                    let meta = session.snapshot_meta();
+                    Ok(tree_result(tree, meta, options))
+                }
+                Err(e) => Err(McpError::InvalidParams(e.to_string())),
+            }
         }
         "close" => {
             let id = arg_string(arguments, "target_id")?;
-            session
-                .close_tab(&id, &config)
-                .await
-                .map(|tree| {
-                    tree.map(ToolResult::text)
-                        .unwrap_or_else(|| ToolResult::text("Tab closed".to_string()))
-                })
-                .map_err(|e| McpError::InvalidParams(e.to_string()))
+            let closed = session.close_tab(&id, &config).await;
+            match closed {
+                Ok(Some(tree)) => {
+                    let meta = session.snapshot_meta();
+                    Ok(tree_result(tree, meta, options))
+                }
+                Ok(None) => Ok(ToolResult::text("Tab closed".to_string())),
+                Err(e) => Err(McpError::InvalidParams(e.to_string())),
+            }
         }
         _ => Err(McpError::InvalidParams(
             "action must be list, select, or close".into(),

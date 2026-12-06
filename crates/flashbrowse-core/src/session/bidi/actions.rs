@@ -27,6 +27,7 @@ impl BidiSession {
         let (nodes, map) = compress(&raw);
         let rendered = render_nested(&self.title, &self.url, &nodes);
         self.action_labels = build_action_labels(&nodes);
+        self.last_nodes = nodes;
         self.action_map = map;
         self.last_tree = rendered.clone();
         Ok(rendered)

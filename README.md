@@ -323,6 +323,11 @@ release that carries the change.
   whole tree. Ambiguous matches must be an error, never a silent first pick.
 - **Opt-in geometry and depth in the snapshot.** Per-node bounding boxes and a
   depth limit, both off by default so tree size and latency stay as they are.
+  Ask for them per call: `geometry` and `max_depth` on every tree-returning
+  MCP tool, `--geometry` and `--max-depth N` on `open` and `dump`. A box
+  is in viewport CSS pixels, the same space `browser_mouse` uses. A
+  depth-limited tree states how many nodes it left out, and `dump --strict`
+  fails on it.
 - **Cookie and web storage operations.** List, read, set, delete and clear
   cookies, `localStorage` and `sessionStorage`, next to the existing
   whole-state import and export.

@@ -367,6 +367,7 @@ impl BidiSession {
             title: String::new(),
             url: String::new(),
             last_tree: String::new(),
+            last_nodes: Vec::new(),
             last_settle: None,
             dialog_state,
             downloads,

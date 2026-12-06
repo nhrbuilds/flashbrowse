@@ -328,6 +328,7 @@ impl BidiSession {
         self.action_labels = build_action_labels(&nodes);
         self.action_map = map;
         self.last_tree = rendered.clone();
+        self.last_nodes = nodes;
         Ok((rendered, last_raw_nodes))
     }
 

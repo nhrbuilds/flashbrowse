@@ -28,7 +28,7 @@ use crate::markdown::{Coverage, ExtractionStats, MarkdownDocument, EXTRACT_SCRIP
 use crate::observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 use crate::resource_policy::ResourcePolicy;
 use crate::stealth::{stealth_script, StealthProfile, SETTLE_DIAGNOSTICS_SCRIPT};
-use crate::tree::{compress, render_nested, ActionMap};
+use crate::tree::{compress, render_nested, ActionMap, SemanticNode};
 
 use super::{
     build_action_labels, download_directory, now_ms, settle_shadow_enabled, sha256_hex,
@@ -298,6 +298,9 @@ pub(super) struct BidiSession {
     pub(super) title: String,
     pub(super) url: String,
     pub(super) last_tree: String,
+    /// Compressed nodes of the last tree, kept so a snapshot can be rendered
+    /// again with the geometry and depth options.
+    pub(super) last_nodes: Vec<SemanticNode>,
     pub(super) last_settle: Option<crate::observability::SettleBreakdown>,
     pub(super) dialog_state: Arc<Mutex<DialogState>>,
     pub(super) downloads: DownloadTracker,

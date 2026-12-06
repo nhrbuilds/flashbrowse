@@ -11,6 +11,7 @@
 //! ```
 
 use super::node::SemanticNode;
+use super::snapshot::{GeometryMap, SnapshotMeta, SnapshotOptions};
 
 /// Max characters per name before elision (token guard).
 ///
@@ -170,14 +171,35 @@ fn role_title(role: &str) -> String {
     }
 }
 
+/// Bounding box suffix for an actionable node, in viewport CSS pixels.
+///
+/// Empty when geometry was not requested or the node has no box, so the
+/// default rendering stays byte-identical.
+fn geometry_suffix(id: u32, geometry: Option<&GeometryMap>) -> String {
+    let Some(map) = geometry else {
+        return String::new();
+    };
+    let Some(b) = map.get(&id) else {
+        return String::new();
+    };
+    format!(
+        " @x={},y={},w={},h={}",
+        b.x.round() as i64,
+        b.y.round() as i64,
+        b.width.round() as i64,
+        b.height.round() as i64
+    )
+}
+
 /// One semantic node as a single output line (no trailing newline).
-fn format_node(n: &SemanticNode) -> Option<String> {
+fn format_node(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<String> {
     let name = truncate_for_node(n);
     let role_title = role_title(&n.role);
     match n.action_id {
         Some(id) => Some(format!(
-            "[{id}] {role_title}: \"{name}\"{}",
-            render_extras(&n.extras)
+            "[{id}] {role_title}: \"{name}\"{}{}",
+            render_extras(&n.extras),
+            geometry_suffix(id, geometry)
         )),
         None if n.role == "heading" => {
             if name.is_empty() {
@@ -195,39 +217,103 @@ fn format_node(n: &SemanticNode) -> Option<String> {
     }
 }
 
+/// A rendered tree and what the render left out.
+pub struct RenderedTree {
+    /// The rendered text.
+    pub text: String,
+    /// What a depth limit removed and what geometry measured.
+    pub meta: SnapshotMeta,
+}
+
 /// Render compressor output to the spec's LLM text format (flat list).
 pub fn render(title: &str, url: &str, nodes: &[SemanticNode]) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("Title: {}\n", title.trim()));
-    out.push_str(&format!("URL: {}\n", url.trim()));
-    out.push_str("---\n");
-
-    for n in nodes {
-        if let Some(line) = format_node(n) {
-            out.push_str(&line);
-            out.push('\n');
-        }
-    }
-    out
+    render_with_options(title, url, nodes, &SnapshotOptions::default(), None).text
 }
 
 /// Same content as [`render`], indented by [`SemanticNode::depth`] up to 128 levels.
 pub fn render_nested(title: &str, url: &str, nodes: &[SemanticNode]) -> String {
+    render_nested_with_options(title, url, nodes, &SnapshotOptions::default(), None).text
+}
+
+/// Render with the default options: no geometry, no depth limit.
+///
+/// The result is byte-identical to [`render`], which is what keeps the
+/// tree hash and the fidelity tests stable.
+pub fn render_with_options(
+    title: &str,
+    url: &str,
+    nodes: &[SemanticNode],
+    options: &SnapshotOptions,
+    geometry: Option<&GeometryMap>,
+) -> RenderedTree {
+    render_inner(title, url, nodes, options, geometry, false)
+}
+
+/// Render indented by depth, with the given options.
+pub fn render_nested_with_options(
+    title: &str,
+    url: &str,
+    nodes: &[SemanticNode],
+    options: &SnapshotOptions,
+    geometry: Option<&GeometryMap>,
+) -> RenderedTree {
+    render_inner(title, url, nodes, options, geometry, true)
+}
+
+/// Render one tree, optionally indented, honoring the snapshot options.
+///
+/// A depth limit drops the nodes below the limit. That removes visible
+/// text, so the output says how much was removed instead of pretending the
+/// tree is complete.
+fn render_inner(
+    title: &str,
+    url: &str,
+    nodes: &[SemanticNode],
+    options: &SnapshotOptions,
+    geometry: Option<&GeometryMap>,
+    nested: bool,
+) -> RenderedTree {
     let mut out = String::new();
     out.push_str(&format!("Title: {}\n", title.trim()));
     out.push_str(&format!("URL: {}\n", url.trim()));
     out.push_str("---\n");
 
+    let mut meta = SnapshotMeta::default();
     for n in nodes {
-        if let Some(line) = format_node(n) {
-            for _ in 0..n.depth.min(128) {
-                out.push_str("  ");
+        if let Some(limit) = options.max_depth {
+            if n.depth > limit as usize {
+                if format_node(n, geometry).is_some() {
+                    meta.omitted_nodes = meta.omitted_nodes.saturating_add(1);
+                    if !n.name.trim().is_empty() {
+                        meta.omitted_text_nodes = meta.omitted_text_nodes.saturating_add(1);
+                    }
+                }
+                continue;
+            }
+        }
+        if let Some(line) = format_node(n, geometry) {
+            if nested {
+                for _ in 0..n.depth.min(128) {
+                    out.push_str("  ");
+                }
             }
             out.push_str(&line);
             out.push('\n');
         }
     }
-    out
+    if let Some(limit) = options.max_depth {
+        if meta.omitted_nodes > 0 {
+            out.push_str(&format!(
+                "... {} nodes below depth {} omitted ({} with visible text)\n",
+                meta.omitted_nodes, limit, meta.omitted_text_nodes
+            ));
+            meta.truncated = true;
+        }
+    }
+    if let Some(map) = geometry {
+        meta.geometry_nodes = map.len();
+    }
+    RenderedTree { text: out, meta }
 }
 
 /// (role, name, extras joined, action_id) tuples for equality checks.

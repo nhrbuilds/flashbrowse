@@ -57,6 +57,8 @@ pub use session::{
 };
 pub use stealth::StealthProfile;
 pub use tree::{
-    compress_with_options, render, render_nested, ActionMap, CompressOptions, SemanticNode,
+    compress_with_options, render, render_nested, render_nested_with_options, render_with_options,
+    ActionMap, CompressOptions, GeometryMap, NodeBox, RenderedTree, SemanticNode, SnapshotMeta,
+    SnapshotOptions, MAX_GEOMETRY_BOXES,
 };
 pub use url_norm::{normalize_url, UrlError};

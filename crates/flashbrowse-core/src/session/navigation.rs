@@ -591,6 +591,7 @@ impl CdpSession {
             settle = ?self.last_settle,
             "open complete"
         );
+        self.last_nodes = nodes;
         Ok((rendered, accepted_raw_nodes))
     }
 

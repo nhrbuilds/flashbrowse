@@ -37,6 +37,7 @@ mod commands;
 mod resource_policy;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use flashbrowse_core::SnapshotOptions;
 use std::path::PathBuf;
 
 fn main() -> std::process::ExitCode {
@@ -264,6 +265,14 @@ enum Commands {
         /// Launch browser with this profile directory.
         #[arg(long)]
         user_data_dir: Option<PathBuf>,
+        /// Append a bounding box to every actionable line, in viewport CSS
+        /// pixels.
+        #[arg(long)]
+        geometry: bool,
+        /// Drop nodes deeper than this level from the tree. The output
+        /// states how many nodes were omitted.
+        #[arg(long)]
+        max_depth: Option<u32>,
     },
     /// Execute a direct action against a persistent tab session.
     Act {
@@ -301,12 +310,25 @@ enum Commands {
         /// words than this. 0 (the default) does not check the size.
         #[arg(long, default_value_t = 0)]
         min_words: usize,
+        /// Append a bounding box to every actionable line, in viewport CSS
+        /// pixels. Only the tree formats carry a tree.
+        #[arg(long)]
+        geometry: bool,
+        /// Drop nodes deeper than this level from the tree. The output
+        /// states how many nodes were omitted, and --strict fails on a
+        /// depth-limited extraction.
+        #[arg(long)]
+        max_depth: Option<u32>,
     },
     /// Run token and latency benchmarks against targets.
     Bench {
         /// URLs to benchmark (defaults to `https://example.com`). The scheme
         /// may be omitted: https is assumed, and local hosts use http.
         urls: Vec<String>,
+        /// Also measure the cost of the opt-in geometry, with sequential
+        /// rebuilds of the same page.
+        #[arg(long)]
+        geometry: bool,
     },
     /// Download managed Chrome-for-Testing (no manual install needed).
     Setup {
@@ -507,12 +529,18 @@ async fn run_cli() -> anyhow::Result<()> {
                 cdp_url,
                 bidi_url,
                 user_data_dir,
+                geometry,
+                max_depth,
             } => {
                 let mut config = base_config;
                 config.base.cdp_url = cdp_url;
                 config.bidi_url = bidi_url;
                 config.base.user_data_dir = user_data_dir;
-                commands::open::run(url, session_id, config).await
+                let options = SnapshotOptions {
+                    geometry,
+                    max_depth,
+                };
+                commands::open::run(url, session_id, options, config).await
             }
             Commands::Act {
                 action_id,
@@ -537,8 +565,27 @@ async fn run_cli() -> anyhow::Result<()> {
                 no_prune,
                 strict,
                 min_words,
-            } => commands::dump::run(url, format, no_prune, strict, min_words, base_config).await,
-            Commands::Bench { urls } => commands::bench::run(urls, base_config).await,
+                geometry,
+                max_depth,
+            } => {
+                let options = SnapshotOptions {
+                    geometry,
+                    max_depth,
+                };
+                commands::dump::run(
+                    url,
+                    format,
+                    no_prune,
+                    strict,
+                    min_words,
+                    options,
+                    base_config,
+                )
+                .await
+            }
+            Commands::Bench { urls, geometry } => {
+                commands::bench::run(urls, geometry, base_config).await
+            }
             Commands::Setup { force } => commands::setup::run(force).await,
             Commands::Doctor { json } => {
                 let ok = commands::doctor::run(

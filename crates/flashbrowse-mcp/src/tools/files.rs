@@ -304,13 +304,18 @@ pub(super) async fn call_upload(
         .and_then(Value::as_array)
         .ok_or_else(|| McpError::InvalidParams("files must be an array of paths".into()))?;
     let files = resolve_upload_files(config, values)?;
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
-    session
-        .upload_files(action_id, &files)
-        .await
-        .map(ToolResult::text)
-        .map_err(|error| McpError::InvalidParams(error.to_string()))
+    session.set_snapshot_options(options);
+    let uploaded = session.upload_files(action_id, &files).await;
+    match uploaded {
+        Ok(tree) => {
+            let meta = session.snapshot_meta();
+            Ok(tree_result(tree, meta, options))
+        }
+        Err(error) => Err(McpError::InvalidParams(error.to_string())),
+    }
 }
 
 pub(super) async fn call_downloads(

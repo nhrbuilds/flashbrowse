@@ -26,9 +26,13 @@ impl EngineSession {
         match config.engine {
             BrowserEngine::Chrome => Ok(Self {
                 backend: SessionBackend::Cdp(Box::new(CdpSession::launch(config.base).await?)),
+                snapshot_options: SnapshotOptions::default(),
+                snapshot_meta: SnapshotMeta::default(),
             }),
             BrowserEngine::Firefox => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(BidiSession::launch(config).await?)),
+                snapshot_options: SnapshotOptions::default(),
+                snapshot_meta: SnapshotMeta::default(),
             }),
         }
     }
@@ -55,12 +59,16 @@ impl EngineSession {
                 backend: SessionBackend::Cdp(Box::new(
                     CdpSession::attach(ws_url, target_id, &config.base).await?,
                 )),
+                snapshot_options: SnapshotOptions::default(),
+                snapshot_meta: SnapshotMeta::default(),
             }),
             BrowserEngine::Firefox => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(
                     BidiSession::attach_with_target_url(ws_url, target_id, expected_url, config)
                         .await?,
                 )),
+                snapshot_options: SnapshotOptions::default(),
+                snapshot_meta: SnapshotMeta::default(),
             }),
         }
     }
@@ -76,6 +84,8 @@ impl EngineSession {
                 CdpSession::new_in_context(client, browser_ws_url, browser_context_id, config)
                     .await?,
             )),
+            snapshot_options: SnapshotOptions::default(),
+            snapshot_meta: SnapshotMeta::default(),
         })
     }
 
@@ -88,9 +98,13 @@ impl EngineSession {
                 backend: SessionBackend::Cdp(Box::new(
                     s.create_isolated_context(&config.base).await?,
                 )),
+                snapshot_options: self.snapshot_options,
+                snapshot_meta: SnapshotMeta::default(),
             }),
             SessionBackend::Bidi(s) => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(s.create_isolated_context(config).await?)),
+                snapshot_options: self.snapshot_options,
+                snapshot_meta: SnapshotMeta::default(),
             }),
         }
     }
@@ -145,6 +159,69 @@ impl EngineSession {
             SessionBackend::Cdp(s) => s.last_tree(),
             SessionBackend::Bidi(s) => &s.last_tree,
         }
+    }
+
+    /// Snapshot options applied to the next tree-returning operation.
+    ///
+    /// Both options are off by default: the tree and the latency of a
+    /// default call stay exactly what they were. The options stay in force
+    /// until they are changed, so a caller sets them once per call.
+    pub fn set_snapshot_options(&mut self, options: SnapshotOptions) {
+        self.snapshot_options = options;
+    }
+
+    /// The snapshot options currently in force.
+    pub fn snapshot_options(&self) -> SnapshotOptions {
+        self.snapshot_options
+    }
+
+    /// What the last tree-returning operation measured and left out.
+    pub fn snapshot_meta(&self) -> SnapshotMeta {
+        self.snapshot_meta
+    }
+
+    /// Render a tree that the caller compressed itself, with the snapshot
+    /// options. Used by the CLI dump path, which compresses its own nodes.
+    pub async fn render_nodes_with_options(
+        &self,
+        nodes: &[SemanticNode],
+        map: &ActionMap,
+        options: &SnapshotOptions,
+        nested: bool,
+    ) -> (String, SnapshotMeta) {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.render_snapshot(nodes, map, options, nested).await,
+            SessionBackend::Bidi(s) => s.render_snapshot(nodes, map, options, nested).await,
+        }
+    }
+
+    /// Apply the snapshot options to a rendered tree.
+    ///
+    /// With the default options the tree is returned unchanged, byte for
+    /// byte, so a caller that asks for nothing extra pays nothing and sees
+    /// nothing different.
+    async fn finish_tree(&mut self, tree: String) -> Result<String, CoreError> {
+        let options = self.snapshot_options;
+        if options.is_default() {
+            self.snapshot_meta = SnapshotMeta::default();
+            return Ok(tree);
+        }
+        let (text, meta) = match &self.backend {
+            SessionBackend::Cdp(s) => {
+                s.render_snapshot(&s.last_nodes, &s.action_map, &options, true)
+                    .await
+            }
+            SessionBackend::Bidi(s) => {
+                s.render_snapshot(&s.last_nodes, &s.action_map, &options, true)
+                    .await
+            }
+        };
+        self.snapshot_meta = meta;
+        match &mut self.backend {
+            SessionBackend::Cdp(s) => s.last_tree = text.clone(),
+            SessionBackend::Bidi(s) => s.last_tree = text.clone(),
+        }
+        Ok(text)
     }
 
     pub fn last_settle(&self) -> Option<&crate::observability::SettleBreakdown> {
@@ -250,41 +327,46 @@ impl EngineSession {
     }
 
     pub async fn open(&mut self, url: &str) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.open(url).await,
             SessionBackend::Bidi(s) => s.open(url).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn open_with_raw_snapshot(
         &mut self,
         url: &str,
     ) -> Result<(String, Vec<AXNode>), CoreError> {
-        match &mut self.backend {
+        let (tree, raw) = match &mut self.backend {
             SessionBackend::Cdp(s) => s.open_with_raw_snapshot(url).await,
             SessionBackend::Bidi(s) => s.open_with_raw_snapshot(url).await,
-        }
+        }?;
+        Ok((self.finish_tree(tree).await?, raw))
     }
 
     pub async fn back(&mut self) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.back().await,
             SessionBackend::Bidi(s) => s.back().await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn forward(&mut self) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.forward().await,
             SessionBackend::Bidi(s) => s.forward().await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn reload(&mut self, ignore_cache: bool) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.reload(ignore_cache).await,
             SessionBackend::Bidi(s) => s.reload(ignore_cache).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn wait_for(
@@ -292,10 +374,11 @@ impl EngineSession {
         condition: WaitCondition,
         timeout_ms: u64,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.wait_for(condition, timeout_ms).await,
             SessionBackend::Bidi(s) => s.wait_for(condition, timeout_ms).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn raw_ax_nodes(&self) -> Result<Vec<AXNode>, CoreError> {
@@ -320,55 +403,63 @@ impl EngineSession {
     }
 
     pub async fn rebuild_tree(&mut self) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.rebuild_tree().await,
             SessionBackend::Bidi(s) => s.rebuild_tree().await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn click(&mut self, action_id: u32) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.click(action_id).await,
             SessionBackend::Bidi(s) => s.click(action_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn hover(&mut self, action_id: u32) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.hover(action_id).await,
             SessionBackend::Bidi(s) => s.hover(action_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn fill(&mut self, action_id: u32, text: &str) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.fill(action_id, text).await,
             SessionBackend::Bidi(s) => s.fill(action_id, text).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn fill_form(
         &mut self,
         fields: &[(u32, String)],
     ) -> Result<FillFormOutcome, CoreError> {
-        match &mut self.backend {
+        let mut outcome = match &mut self.backend {
             SessionBackend::Cdp(s) => s.fill_form(fields).await,
             SessionBackend::Bidi(s) => s.fill_form(fields).await,
-        }
+        }?;
+        outcome.tree = self.finish_tree(outcome.tree).await?;
+        Ok(outcome)
     }
 
     pub async fn double_click(&mut self, action_id: u32) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.double_click(action_id).await,
             SessionBackend::Bidi(s) => s.double_click(action_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn right_click(&mut self, action_id: u32) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.right_click(action_id).await,
             SessionBackend::Bidi(s) => s.right_click(action_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn drag_and_drop(
@@ -376,18 +467,20 @@ impl EngineSession {
         source_id: u32,
         target_id: u32,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.drag_and_drop(source_id, target_id).await,
             SessionBackend::Bidi(s) => s.drag_and_drop(source_id, target_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     /// Run one coordinate mouse command and return the refreshed tree.
     pub async fn mouse(&mut self, command: &MouseCommand) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.mouse(command).await,
             SessionBackend::Bidi(s) => s.mouse(command).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn scroll(
@@ -395,10 +488,11 @@ impl EngineSession {
         direction: ScrollDirection,
         amount: f64,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.scroll(direction, amount).await,
             SessionBackend::Bidi(s) => s.scroll(direction, amount).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn scroll_at(
@@ -407,24 +501,27 @@ impl EngineSession {
         direction: ScrollDirection,
         amount: f64,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.scroll_at(action_id, direction, amount).await,
             SessionBackend::Bidi(s) => s.scroll_at(action_id, direction, amount).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn select(&mut self, action_id: u32, text: &str) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.select(action_id, text).await,
             SessionBackend::Bidi(s) => s.select(action_id, text).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn press_key(&mut self, key: &str) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.press_key(key).await,
             SessionBackend::Bidi(s) => s.press_key(key).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn extract_markdown(&self) -> Result<String, CoreError> {
@@ -547,10 +644,11 @@ impl EngineSession {
         target_id: &str,
         config: &EngineSessionConfig,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.select_tab(target_id, &config.base).await,
             SessionBackend::Bidi(s) => s.select_tab(target_id, config).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn close_tab(
@@ -558,9 +656,13 @@ impl EngineSession {
         target_id: &str,
         config: &EngineSessionConfig,
     ) -> Result<Option<String>, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.close_tab(target_id, &config.base).await,
             SessionBackend::Bidi(s) => s.close_tab(target_id, config).await,
+        }?;
+        match tree {
+            Some(tree) => Ok(Some(self.finish_tree(tree).await?)),
+            None => Ok(None),
         }
     }
 
@@ -656,10 +758,11 @@ impl EngineSession {
     }
 
     pub async fn import_storage_state(&mut self, state: &Value) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.import_storage_state(state).await,
             SessionBackend::Bidi(s) => s.import_storage_state(state).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn upload_files(
@@ -667,10 +770,11 @@ impl EngineSession {
         action_id: u32,
         files: &[PathBuf],
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.upload_files(action_id, files).await,
             SessionBackend::Bidi(s) => s.upload_files(action_id, files).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub fn downloads(&self) -> Vec<DownloadInfo> {

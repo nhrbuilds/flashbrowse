@@ -27,12 +27,15 @@ use crate::resource_policy::ResourcePolicy;
 use crate::stealth::{
     build_ua_override, stealth_script, StealthProfile, SETTLE_DIAGNOSTICS_SCRIPT,
 };
-use crate::tree::{compress, render_nested, ActionMap};
+use crate::tree::{
+    compress, render_nested, ActionMap, SemanticNode, SnapshotMeta, SnapshotOptions,
+};
 
 mod actions;
 mod bidi;
 mod capture;
 mod dispatch;
+mod geometry;
 mod lifecycle;
 mod mouse;
 mod navigation;
@@ -902,6 +905,10 @@ fn now_ms() -> u64 {
 /// the tree and replaces `action_map`. Stale IDs return `ActionNotFound`.
 pub struct EngineSession {
     backend: SessionBackend,
+    /// Options for the next tree-returning operation.
+    snapshot_options: SnapshotOptions,
+    /// What the last tree-returning operation measured and left out.
+    snapshot_meta: SnapshotMeta,
 }
 
 enum SessionBackend {
@@ -934,6 +941,9 @@ pub struct CdpSession {
     title: String,
     url: String,
     last_tree: String,
+    /// Compressed nodes of the last tree, kept so a snapshot can be rendered
+    /// again with the geometry and depth options.
+    last_nodes: Vec<SemanticNode>,
     /// Timing breakdown of the most recent `open` operation.
     last_settle: Option<crate::observability::SettleBreakdown>,
     dialog_state: Arc<std::sync::Mutex<DialogState>>,

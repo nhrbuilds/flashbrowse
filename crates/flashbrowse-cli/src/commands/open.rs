@@ -1,6 +1,8 @@
 //! `flashbrowse open <url>` - print the compressed action tree.
 
-use flashbrowse_core::{normalize_url, BrowserEngine, EngineSession, EngineSessionConfig};
+use flashbrowse_core::{
+    normalize_url, BrowserEngine, EngineSession, EngineSessionConfig, SnapshotOptions,
+};
 
 use super::session_file::{discard_session_record, write_session};
 use flashbrowse_core::observability;
@@ -9,6 +11,7 @@ use flashbrowse_core::observability;
 pub async fn run(
     url: String,
     session_id: Option<String>,
+    options: SnapshotOptions,
     mut config: EngineSessionConfig,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
@@ -47,6 +50,7 @@ pub async fn run(
         config.user_data_dir.is_none() && config.cdp_url.is_none() && config.bidi_url.is_none();
     config.persistent = session_id.is_some();
     let mut session = EngineSession::launch(config).await?;
+    session.set_snapshot_options(options);
     let result = session.open(&url).await;
     // Capture the settle breakdown before the session is consumed below.
     let settle = session.last_settle().cloned();

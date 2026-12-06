@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use flashbrowse_core::observability;
-use flashbrowse_core::{normalize_url, EngineSession, EngineSessionConfig};
+use flashbrowse_core::{normalize_url, EngineSession, EngineSessionConfig, SnapshotOptions};
 
 /// Standard default targets (kept network-minimal for CI speed).
 const DEFAULT_URLS: &[&str] = &["https://example.com"];
@@ -32,7 +32,11 @@ fn rss_mb(_pid: Option<u32>) -> Option<f64> {
 }
 
 /// Run benchmarks against `urls` (or defaults) and print a table.
-pub async fn run(urls: Vec<String>, config: EngineSessionConfig) -> anyhow::Result<()> {
+pub async fn run(
+    urls: Vec<String>,
+    geometry: bool,
+    config: EngineSessionConfig,
+) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     let targets: Vec<String> = if urls.is_empty() {
         DEFAULT_URLS.iter().map(|s| s.to_string()).collect()
@@ -122,6 +126,11 @@ pub async fn run(urls: Vec<String>, config: EngineSessionConfig) -> anyhow::Resu
             ))?;
         }
     }
+    if geometry {
+        for url in &targets {
+            bench_geometry_cost(url, config.clone()).await?;
+        }
+    }
     let joined = targets.join(",");
     observability::record_op(
         "bench",
@@ -184,6 +193,62 @@ async fn bench_one(url: &str, config: EngineSessionConfig) -> anyhow::Result<Ben
         rss_mb: rss,
         settle,
     })
+}
+
+/// Median of a set of millisecond samples.
+fn median(samples: &mut [u128]) -> u128 {
+    samples.sort_unstable();
+    samples.get(samples.len() / 2).copied().unwrap_or(0)
+}
+
+/// The cost of the opt-in geometry, measured sequentially.
+///
+/// One session, one page, one tool at a time: the numbers have to be
+/// comparable, so nothing else runs while the measurement is taken.
+async fn bench_geometry_cost(url: &str, config: EngineSessionConfig) -> anyhow::Result<()> {
+    const ROUNDS: usize = 5;
+    let mut session = EngineSession::launch(config).await?;
+    let opened = session.open(url).await;
+    if let Err(error) = opened {
+        session.shutdown().await;
+        return Err(error.into());
+    }
+    // One warm-up rebuild, so the first measured round does not pay for the
+    // first paint of the page.
+    let _ = session.rebuild_tree().await?;
+    let mut plain: Vec<u128> = Vec::with_capacity(ROUNDS);
+    for _ in 0..ROUNDS {
+        let started = Instant::now();
+        session.rebuild_tree().await?;
+        plain.push(started.elapsed().as_millis());
+    }
+    session.set_snapshot_options(SnapshotOptions {
+        geometry: true,
+        max_depth: None,
+    });
+    let mut measured: Vec<u128> = Vec::with_capacity(ROUNDS);
+    for _ in 0..ROUNDS {
+        let started = Instant::now();
+        session.rebuild_tree().await?;
+        measured.push(started.elapsed().as_millis());
+    }
+    session.set_snapshot_options(SnapshotOptions::default());
+    let plain_ms = median(&mut plain);
+    let measured_ms = median(&mut measured);
+    let ratio = if plain_ms > 0 {
+        measured_ms as f64 / plain_ms as f64
+    } else {
+        0.0
+    };
+    crate::write_stdout(format_args!(
+        "{:<38} geometry: {}ms plain, {}ms with boxes ({:.2}x) over {ROUNDS} sequential rebuilds",
+        trim_url(url),
+        plain_ms,
+        measured_ms,
+        ratio
+    ))?;
+    session.shutdown().await;
+    Ok(())
 }
 
 fn trim_url(url: &str) -> String {

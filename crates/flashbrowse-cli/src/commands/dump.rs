@@ -1,8 +1,8 @@
 //! `flashbrowse dump <url> --format markdown|axtree|axtree-nested|raw|fidelity`.
 
 use flashbrowse_core::{
-    compress_with_options, normalize_url, render, render_nested, CompressOptions, EngineSession,
-    EngineSessionConfig,
+    compress_with_options, normalize_url, CompressOptions, EngineSession, EngineSessionConfig,
+    SnapshotMeta, SnapshotOptions,
 };
 
 use flashbrowse_core::observability;
@@ -16,6 +16,7 @@ pub async fn run(
     no_prune: bool,
     strict: bool,
     min_words: usize,
+    options: SnapshotOptions,
     config: EngineSessionConfig,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
@@ -35,7 +36,9 @@ pub async fn run(
         }
     };
     let mut session = EngineSession::launch(config).await?;
+    session.set_snapshot_options(options);
     let mut markdown_doc = None;
+    let mut snapshot_meta = SnapshotMeta::default();
     let result = async {
         let (opened_tree, fidelity_raw) = if format == "fidelity" {
             session.open_with_raw_snapshot(&url).await?
@@ -44,6 +47,11 @@ pub async fn run(
         };
         let out = match format.as_str() {
             "markdown" => {
+                if options.geometry || options.max_depth.is_some() {
+                    crate::write_stderr(format_args!(
+                        "flashbrowse: note: --geometry and --max-depth apply to the tree formats (axtree, axtree-nested). The Markdown payload carries the full page text."
+                    ));
+                }
                 let doc = session.extract_markdown_document().await?;
                 // The summary is printed for every Markdown extraction, not
                 // only for a failing one: a reader has to be able to see what
@@ -76,12 +84,13 @@ pub async fn run(
             "axtree" | "axtree-nested" => {
                 let raw = session.raw_ax_nodes().await?;
                 let opts = CompressOptions { prune: !no_prune };
-                let (nodes, _) = compress_with_options(&raw, opts);
-                if format == "axtree-nested" {
-                    render_nested(session.page_title(), session.page_url(), &nodes)
-                } else {
-                    render(session.page_title(), session.page_url(), &nodes)
-                }
+                let (nodes, map) = compress_with_options(&raw, opts);
+                let nested = format == "axtree-nested";
+                let (text, meta) = session
+                    .render_nodes_with_options(&nodes, &map, &options, nested)
+                    .await;
+                snapshot_meta = meta;
+                text
             }
             "raw" => {
                 // The uncompressed tree Chromium returned, before any pruning.
@@ -117,8 +126,8 @@ pub async fn run(
     // The strict checks run after the payload is written, so a caller that
     // wants to see what was extracted still gets it. The exit code is what
     // an unattended workflow reads.
+    let mut failures: Vec<String> = Vec::new();
     if let Some(doc) = &markdown_doc {
-        let mut failures: Vec<String> = Vec::new();
         if strict && doc.coverage.should_warn() {
             failures.push(format!(
                 "the payload covers {:.1}% of the page text",
@@ -131,23 +140,32 @@ pub async fn run(
                 "the payload carries {words} words, fewer than the {min_words} requested"
             ));
         }
-        if !failures.is_empty() {
-            let msg = format!("strict check failed: {}", failures.join("; "));
-            observability::record_op_with_extras(
-                "dump",
-                &url,
-                started,
-                Some((out.len(), actions)),
-                false,
-                Some(msg.clone()),
-                observability::RecordExtras {
-                    settle: None,
-                    coverage: Some(doc.coverage.clone()),
-                    tls_insecure: false,
-                },
-            );
-            return Err(anyhow::anyhow!(msg));
-        }
+    }
+    // A depth-limited tree is an incomplete extraction, so --strict has to
+    // fail on it: the payload is missing the text below the limit.
+    if strict && snapshot_meta.truncated {
+        failures.push(format!(
+            "the tree was depth-limited to depth {}, and {} nodes were omitted",
+            options.max_depth.unwrap_or_default(),
+            snapshot_meta.omitted_nodes
+        ));
+    }
+    if !failures.is_empty() {
+        let msg = format!("strict check failed: {}", failures.join("; "));
+        observability::record_op_with_extras(
+            "dump",
+            &url,
+            started,
+            Some((out.len(), actions)),
+            false,
+            Some(msg.clone()),
+            observability::RecordExtras {
+                settle: None,
+                coverage: markdown_doc.as_ref().map(|doc| doc.coverage.clone()),
+                tls_insecure: false,
+            },
+        );
+        return Err(anyhow::anyhow!(msg));
     }
     let coverage = markdown_doc.as_ref().map(|doc| doc.coverage.clone());
     observability::record_op_with_extras(
