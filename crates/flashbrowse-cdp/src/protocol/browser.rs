@@ -199,3 +199,43 @@ pub async fn reset_permissions(
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_websocket_url_with_tls;
+    use flashbrowse_tls::TlsOptions;
+
+    #[tokio::test]
+    async fn a_direct_websocket_endpoint_is_taken_as_it_is() {
+        let url = resolve_websocket_url_with_tls(
+            "wss://example.com/devtools/browser/abc",
+            &TlsOptions::default(),
+        )
+        .await
+        .expect("a direct endpoint is accepted");
+        assert_eq!(url, "wss://example.com/devtools/browser/abc");
+    }
+
+    #[tokio::test]
+    async fn an_invalid_endpoint_is_reported_without_its_credential() {
+        let error = resolve_websocket_url_with_tls(
+            "ftp://user:secret@example.com:9222",
+            &TlsOptions::default(),
+        )
+        .await
+        .expect_err("an endpoint with an unknown scheme is invalid");
+        let text = error.to_string();
+        assert!(!text.contains("secret"), "{text}");
+        assert!(text.contains("example.com"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_ca_file_is_reported() {
+        let missing = std::env::temp_dir().join("flashbrowse-discovery-missing-ca.pem");
+        let options = TlsOptions::with_ca_file(&missing);
+        let error = resolve_websocket_url_with_tls("https://example.com:9222", &options)
+            .await
+            .expect_err("a missing CA file is an error");
+        assert!(error.to_string().contains("CA file"), "{error}");
+    }
+}

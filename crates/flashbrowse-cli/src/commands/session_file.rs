@@ -473,12 +473,22 @@ mod tests {
             user_data_dir: std::path::PathBuf::from("/tmp/flashbrowse-profile"),
             resource_policy: flashbrowse_core::ResourcePolicy::AgentDefault,
         };
-        let error = super::write_session("credtest", &detached, true, None)
+        // The identifier is unique per process, so a regression that wrote
+        // the file first would not touch another session.
+        let id = format!("flashbrowse-credtest-{}", std::process::id());
+        // The refusal happens before anything is written, so the check itself
+        // is what this test asserts, not the file.
+        let error = super::write_session(&id, &detached, true, None)
             .expect_err("a credentialed endpoint must not be stored");
         assert!(
             error.to_string().contains("credentialed endpoint"),
             "{error}"
         );
+        let path = super::session_file(&id);
+        assert!(!path.exists(), "no session file must be written");
+        // The refusal must happen before the write, so the file is removed
+        // here in case a future change writes it first.
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

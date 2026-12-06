@@ -49,7 +49,8 @@ Set `FLASHBROWSE_ENGINE=firefox` to select Firefox for MCP or other CLI
 commands. `flashbrowse setup` installs managed Chrome only; install Firefox
 separately or set `--firefox-path`/`FIREFOX_PATH` to its executable. A remote
 Firefox WebDriver BiDi endpoint can be selected with `--bidi-url` when using
-`--engine firefox`, and it takes a plain `ws://` endpoint. Chrome CDP remains
+`--engine firefox`. It takes a plain `ws://` endpoint or an encrypted
+`wss://` endpoint. Chrome CDP remains
 the default. CI pins Firefox 161.0 for integration coverage; this does not
 represent a cross-engine performance comparison.
 
@@ -101,6 +102,10 @@ is plain text; pass the endpoint again instead of keeping the session.
 
 `flashbrowse doctor` reports the TLS backend and whether the certificate
 validation is disabled.
+
+A `--bidi-url` endpoint keeps its own path. The `/session` segment is added
+only to an endpoint that carries no path of its own, so a hosted endpoint
+whose path is already part of the address is not changed.
 The MCP server accepts the same flags:
 
 ```text

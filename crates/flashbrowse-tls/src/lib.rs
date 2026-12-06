@@ -164,13 +164,18 @@ fn is_secret_key(key: &str) -> bool {
         normalized.as_str(),
         "token"
             | "accesstoken"
+            | "key"
             | "apikey"
             | "secret"
             | "password"
             | "passwd"
+            | "auth"
             | "authorization"
             | "signature"
+            | "sig"
+            | "session"
             | "sessionid"
+            | "sid"
             | "jwt"
             | "credential"
             | "credentials"
@@ -242,13 +247,28 @@ pub fn secret_values(url: &str) -> Vec<String> {
     values
 }
 
+/// `true` when the URL addresses a browser endpoint rather than a page.
+///
+/// A page URL is the reader's own input and is kept as it was typed. An
+/// endpoint URL is redacted, because its query parameters can carry a
+/// credential for the browser.
+pub fn is_endpoint(url: &str) -> bool {
+    let trimmed = url.trim_start().to_ascii_lowercase();
+    trimmed.starts_with("ws://") || trimmed.starts_with("wss://")
+}
+
 /// Scrub the credentials of an endpoint out of a message.
 ///
 /// The message may quote the endpoint in a normalized form, so the values
-/// themselves are replaced rather than the whole endpoint.
+/// themselves are replaced rather than the whole endpoint. A value of one or
+/// two characters is left alone: replacing every occurrence of it would
+/// destroy the message without protecting the credential.
 pub fn redact_detail(detail: &str, url: &str) -> String {
     let mut scrubbed = detail.to_string();
     for value in secret_values(url) {
+        if value.chars().count() < 3 {
+            continue;
+        }
         if scrubbed.contains(&value) {
             scrubbed = scrubbed.replace(&value, "***");
         }
@@ -460,6 +480,46 @@ mod tests {
             insecure: true,
         };
         let _config = client_config(&options).expect("an insecure configuration");
+    }
+
+    #[test]
+    fn a_credential_under_any_of_its_names_is_recognized() {
+        for key in [
+            "token",
+            "access_token",
+            "api_key",
+            "key",
+            "secret",
+            "password",
+            "auth",
+            "authorization",
+            "signature",
+            "sig",
+            "session",
+            "session_id",
+            "sid",
+            "jwt",
+            "credential",
+            "credentials",
+        ] {
+            let url = format!("wss://example.com/session?{key}=value");
+            assert!(
+                super::has_credentials(&url),
+                "the {key} parameter must count as a credential"
+            );
+            let redacted = super::redact_url(&url);
+            assert!(
+                !redacted.contains("value"),
+                "the {key} value must be redacted: {redacted}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_parameter_is_not_a_credential() {
+        let url = "https://example.com/page?page=2&lang=en";
+        assert!(!super::has_credentials(url));
+        assert_eq!(super::redact_url(url), url);
     }
 
     #[test]

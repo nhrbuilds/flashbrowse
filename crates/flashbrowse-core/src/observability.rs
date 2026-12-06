@@ -277,9 +277,15 @@ pub fn record_op_with_extras(
     extras: RecordExtras,
 ) -> MetricRecord {
     let ms = started.elapsed().as_millis() as u64;
-    // The target can be an endpoint with credentials, so it is redacted
-    // before it reaches the metrics trail.
-    let mut r = MetricRecord::new(op, &flashbrowse_tls::redact_url(target), ms);
+    // A browser endpoint can carry a credential, so it is redacted before it
+    // reaches the metrics trail. A page URL is the reader's own input and is
+    // kept as it was typed.
+    let safe_target = if flashbrowse_tls::is_endpoint(target) {
+        flashbrowse_tls::redact_url(target)
+    } else {
+        target.to_string()
+    };
+    let mut r = MetricRecord::new(op, &safe_target, ms);
     if let Some((chars, actions)) = payload {
         r = r.with_payload(chars, actions);
     }
@@ -452,7 +458,9 @@ pub fn log_event(format: LogFormat, level: &str, event: &str, fields: &[(&str, S
 
 #[cfg(test)]
 mod tests {
-    use super::{count_actions, estimate_tokens, MetricRecord, Stats};
+    use super::{
+        count_actions, estimate_tokens, record_op_with_extras, MetricRecord, RecordExtras, Stats,
+    };
 
     #[test]
     fn counts_numbered_actions_only() {
@@ -473,6 +481,89 @@ mod tests {
         assert_eq!(estimate_tokens(4), 1);
         assert_eq!(estimate_tokens(5), 2);
         assert_eq!(estimate_tokens(400), 100);
+    }
+
+    #[test]
+    fn a_credentialed_target_is_redacted_in_a_record() {
+        let started = std::time::Instant::now();
+        let record = record_op_with_extras(
+            "attach",
+            "wss://user:secret@example.com/session?token=abcdef123",
+            started,
+            None,
+            true,
+            None,
+            RecordExtras {
+                settle: None,
+                coverage: None,
+                tls_insecure: true,
+            },
+        );
+        assert!(!record.target.contains("secret"), "{}", record.target);
+        assert!(!record.target.contains("abcdef123"), "{}", record.target);
+        assert!(record.tls_insecure);
+    }
+
+    #[test]
+    fn a_page_target_is_kept_as_it_was_typed() {
+        let started = std::time::Instant::now();
+        for target in [
+            "https://example.com/page?page=2",
+            "https://example.com/page?key=abc",
+            "https://example.com/page?session=abc",
+        ] {
+            let record = record_op_with_extras(
+                "open",
+                target,
+                started,
+                None,
+                true,
+                None,
+                RecordExtras {
+                    settle: None,
+                    coverage: None,
+                    tls_insecure: false,
+                },
+            );
+            assert_eq!(record.target, target);
+            assert!(!record.tls_insecure);
+        }
+    }
+
+    #[test]
+    fn an_endpoint_target_is_redacted_even_without_a_credential() {
+        let started = std::time::Instant::now();
+        let record = record_op_with_extras(
+            "attach",
+            "wss://user:secret@example.com/session",
+            started,
+            None,
+            true,
+            None,
+            RecordExtras {
+                settle: None,
+                coverage: None,
+                tls_insecure: false,
+            },
+        );
+        assert!(!record.target.contains("secret"), "{}", record.target);
+    }
+
+    #[test]
+    fn a_record_round_trips_through_json() {
+        let record =
+            MetricRecord::new("attach", "wss://example.com/session", 5).with_tls_insecure(true);
+        let text = serde_json::to_string(&record).expect("serialize the record");
+        assert!(text.contains("tls_insecure"), "{text}");
+        let back: MetricRecord = serde_json::from_str(&text).expect("deserialize the record");
+        assert!(back.tls_insecure);
+    }
+
+    #[test]
+    fn a_secure_record_keeps_the_insecure_field_out() {
+        let record = MetricRecord::new("open", "https://example.com", 5);
+        let text = serde_json::to_string(&record).expect("serialize the record");
+        assert!(!text.contains("tls_insecure"), "{text}");
     }
 
     #[test]
