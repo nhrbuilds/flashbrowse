@@ -335,9 +335,12 @@ release that carries the change.
 - **Cookie and web storage operations.** List, read, set, delete and clear
   cookies, `localStorage` and `sessionStorage`, next to the existing
   whole-state import and export.
-- **Verification tools.** Read-only checks for element visible by role and
-  name, text visible, and value, so an agent can confirm an outcome without
-  re-reading a tree.
+- **Verification tools.** The new `browser_verify` tool runs read-only
+  checks: `visible` for an element, `text_visible` for the visible text of the
+  page, and `value` for the live value of a field. It re-reads the page for
+  every call, so a tree from an earlier moment cannot make a check pass, and
+  it returns one verdict per check and no tree. A wrong or ambiguous target is
+  an error, never a silent false.
 - **Media, offline and touch emulation.** Color scheme, reduced motion and
   forced colors, an offline network state, and touch emulation with a tap
   action for mobile sites.

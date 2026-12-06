@@ -147,6 +147,8 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   `browser_locator` returns a locator that was verified against the page,
   and `browser_find` searches the tree for text or a pattern. An ambiguous
   target is an error, never a silent first pick.
+- **Verification:** `browser_verify` runs read-only checks (`visible`,
+  `text_visible`, `value`) and returns one verdict per check and no tree.
 - **Opt-in geometry and depth:** every tree-returning tool takes `geometry`
   (a bounding box per actionable node, in viewport CSS pixels) and
   `max_depth` (stop the tree at a depth and report what was left out).
@@ -295,6 +297,47 @@ Selector matching reaches the main document and the frames the session
 knows about on Chrome. On Firefox it reaches the top-level document and
 its open shadow roots. A role and a name reaches the whole tree on both
 engines, so it is the way to address an element inside a frame.
+
+## Verification
+
+`browser_verify` answers questions about the page without changing it: no
+focus, no typing, no scrolling. Every call reads the page again, so a tree
+the caller holds from an earlier moment cannot make a check pass. The answer
+holds one verdict per check and no tree.
+
+```json
+{"checks": [
+  {"kind": "visible", "selector": "#status"},
+  {"kind": "text_visible", "text": "Saved"},
+  {"kind": "value", "role": "textbox", "name": "Email", "contains": "@"}
+]}
+```
+
+Each check reports `kind`, `ok` and `detail`. A `visible` check also
+reports `in_viewport`, a `text_visible` check reports `match_count`, and a
+`value` check reports the `value` that was read. The call reports
+`all_ok` for the set.
+
+**What "visible" means.** An element is visible when the page renders it:
+it is connected, it is not hidden by `display: none`, `visibility: hidden`,
+the `hidden` attribute or `aria-hidden="true"`, and it has a non-zero
+layout box. `in_viewport` is reported separately, because an element below
+the fold is visible but off screen. The tool never scrolls, so scrolling to
+an element is the caller's choice.
+
+**Hidden text never counts.** A `text_visible` check searches the visible
+text of a freshly read tree. Text inside a collapsed section or a hidden
+element is not in that tree, so it does not match.
+
+**A wrong target is an error.** A selector that matches more than one
+element fails, and so does a role and a name that two elements share. A
+selector that matches nothing is a failed check, not an error, because the
+page may simply not have that element yet.
+
+**A value check reads the live value.** For an input, a textarea and a
+select it reads the field value, and for a select it also reports the
+selected option text. The comparison is `equals`, `contains`,
+`non_empty` or `regex`.
 
 ## Tabs, forms, and accessibility trees
 

@@ -46,11 +46,13 @@ mod settling;
 mod storage;
 mod tabs;
 mod targeting;
+mod verify;
 
 use bidi::BidiSession;
 use settling::NetActivity;
 
 pub use targeting::{LocatorInfo, ResolvedTarget, Target};
+pub use verify::{CheckOutcome, ValueExpect, VerifyCheck, VerifyKind, VerifyReport};
 
 /// Best-effort cleanup for an isolated Chrome context while unwinding or when
 /// an operation is cancelled. The explicit async cleanup path disarms this

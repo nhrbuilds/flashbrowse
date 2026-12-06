@@ -50,9 +50,10 @@ pub use marks::{MarkBox, MarkTransform, MarkedScreenshot};
 pub use observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 pub use resource_policy::ResourcePolicy;
 pub use session::{
-    BrowserSession, CoreError, DetachedSession, DialogInfo, DialogPolicy, EmulationOptions,
-    EngineDetachedSession, EngineSession, EngineSessionConfig, GeolocationOptions, LocatorInfo,
-    PdfExportOptions, PdfOptions, ResolvedTarget, ScreenshotOptions, SessionConfig, Target,
+    BrowserSession, CheckOutcome, CoreError, DetachedSession, DialogInfo, DialogPolicy,
+    EmulationOptions, EngineDetachedSession, EngineSession, EngineSessionConfig,
+    GeolocationOptions, LocatorInfo, PdfExportOptions, PdfOptions, ResolvedTarget,
+    ScreenshotOptions, SessionConfig, Target, ValueExpect, VerifyCheck, VerifyKind, VerifyReport,
     ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
 };
 pub use stealth::StealthProfile;

@@ -5,6 +5,7 @@ mod files;
 mod navigation;
 mod session;
 mod targeting;
+mod verify;
 
 #[cfg(test)]
 pub(crate) use session::{
@@ -26,8 +27,8 @@ use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDi
 use flashbrowse_core::{
     normalize_url, EmulationOptions, EngineSession, EngineSessionConfig, GeolocationOptions,
     PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions, SearchOptions, SessionConfig,
-    SnapshotMeta, SnapshotOptions, Target, ViewportOptions, WaitCondition,
-    SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
+    SnapshotMeta, SnapshotOptions, Target, ValueExpect, VerifyCheck, ViewportOptions,
+    WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -274,6 +275,37 @@ pub fn tool_definitions() -> Vec<Value> {
                     "limit": {"type": "integer", "minimum": 0, "maximum": 200, "default": 20, "description": "The most hits to return. The result always states the total number of matches."}
                 },
                 "required": ["query"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_verify",
+            "description": "Checks what the page currently shows, without changing it. The page is read again for every call, so a tree from an earlier moment cannot make a check pass. Returns one verdict per check and no tree: use this to confirm an outcome in one small call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "checks": {
+                        "type": "array",
+                        "description": "The checks to run. Every check needs a 'kind'. A 'visible' or 'value' check needs a target: an action_id, a selector, or a role with a name. A 'text_visible' check needs 'text'.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "enum": ["visible", "text_visible", "value"], "description": "visible: is the element rendered? text_visible: does the visible text match? value: does the element hold the expected value?"},
+                                "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
+                                "selector": {"type": "string", "description": "CSS selector of the element, instead of action_id."},
+                                "role": {"type": "string", "description": "Role of the element, instead of action_id."},
+                                "name": {"type": "string", "description": "Accessible name of the element, together with role."},
+                                "exact": {"type": "boolean", "default": true, "description": "Match the name exactly. When false the name is a case-insensitive substring."},
+                                "text": {"type": "string", "description": "The text to look for, for a text_visible check."},
+                                "equals": {"type": "string", "description": "The value the element must hold exactly, for a value check."},
+                                "contains": {"type": "string", "description": "Text the value of the element must contain, for a value check."},
+                                "non_empty": {"type": "boolean", "default": false, "description": "The value of the element must not be empty, for a value check."},
+                                "regex": {"description": "For a text_visible check: true when 'text' is a regular expression. For a value check: the regular expression the value must match."}
+                            },
+                            "required": ["kind"]
+                        }
+                    }
+                },
+                "required": ["checks"]
             }
         }),
         serde_json::json!({
@@ -729,6 +761,7 @@ async fn call_tool_inner(
         "browser_wait_for" => navigation::call_wait_for(arguments, handle).await,
         "browser_locator" => targeting::call_locator(arguments, handle).await,
         "browser_find" => targeting::call_find(arguments, handle).await,
+        "browser_verify" => verify::call_verify(arguments, handle).await,
         "browser_console" => navigation::call_console(arguments, handle).await,
         "browser_network" => navigation::call_network(arguments, handle).await,
         "browser_route" => navigation::call_route(arguments, handle).await,
