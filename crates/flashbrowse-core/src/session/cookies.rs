@@ -126,14 +126,22 @@ impl CdpSession {
 
     /// Set one cookie in Chrome.
     async fn set_cookie_cdp(&self, spec: &CookieSpec) -> Result<(), CoreError> {
-        let domain = spec.domain.clone().or_else(|| host_of(&self.url));
-        let path = spec.path.clone().unwrap_or_else(|| "/".to_string());
+        // Chrome wants either a URL or a domain and a path, never both. A
+        // caller that gave a URL gets the cookie for exactly that URL.
+        let (url, domain, path) = match spec.url.as_ref() {
+            Some(url) => (Some(url.clone()), None, None),
+            None => (
+                None,
+                spec.domain.clone().or_else(|| host_of(&self.url)),
+                Some(spec.path.clone().unwrap_or_else(|| "/".to_string())),
+            ),
+        };
         let params = flashbrowse_cdp::protocol::network::SetCookieParams {
             name: spec.name.clone(),
             value: spec.value.clone(),
-            url: None,
+            url,
             domain,
-            path: Some(path),
+            path,
             secure: spec.secure,
             http_only: spec.http_only,
             same_site: spec

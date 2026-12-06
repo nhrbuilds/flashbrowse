@@ -274,3 +274,37 @@ async fn a_bad_storage_argument_is_refused() {
     .await;
     assert!(outcome.is_err(), "an unknown area must be refused");
 }
+
+/// A cookie value never reaches the metrics trail.
+#[tokio::test]
+async fn a_cookie_value_stays_out_of_the_metrics_trail() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let handle = handle();
+    let opened = call(&handle, "browser_open", serde_json::json!({ "url": url })).await;
+    assert!(!failed(&opened), "{}", text_of(&opened));
+
+    let secret = "fb_secret_value_9f3c";
+    let set = call(
+        &handle,
+        "browser_cookies",
+        serde_json::json!({
+            "action": "set",
+            "name": "fb_secret",
+            "value": secret
+        }),
+    )
+    .await;
+    assert!(!failed(&set), "{}", text_of(&set));
+
+    let trail = flashbrowse_core::observability::metrics_path();
+    let Ok(text) = std::fs::read_to_string(&trail) else {
+        return;
+    };
+    assert!(
+        !text.contains(secret),
+        "the cookie value must not reach the metrics trail"
+    );
+}

@@ -537,10 +537,13 @@ async fn visible_for_target_cdp(
                 ));
             };
             let Some(backend) = snapshot.backend_by_node.get(&node.node_id).copied() else {
+                // The node is in the tree, but there is no element behind it
+                // to probe, so its visibility cannot be confirmed. A check
+                // that cannot confirm must not report a pass.
                 return Ok(CheckOutcome::new(
                     VerifyKind::Visible,
-                    true,
-                    "the node is in the page, and the page gives it no layout box",
+                    false,
+                    "the node is in the tree, but the page gives it no element to check",
                 ));
             };
             match probe_element_cdp(session, &snapshot, backend).await? {
@@ -625,10 +628,12 @@ async fn visible_for_target_bidi(
             };
             let backend = node.action_id.and_then(|id| snapshot.map.get(&id)).copied();
             let Some(backend) = backend else {
+                // Same rule as the Chrome path: without an element there is
+                // nothing to probe, so the check cannot pass.
                 return Ok(CheckOutcome::new(
                     VerifyKind::Visible,
-                    true,
-                    "the node is in the page, and the page gives it no layout box",
+                    false,
+                    "the node is in the tree, but the page gives it no element to check",
                 ));
             };
             match probe_element_bidi(session, backend).await? {
