@@ -29,6 +29,19 @@ pub(crate) use bidi::BIDI_CLOSED_SHADOW_PRELOAD;
 pub use bidi::{BiDiDriver, BidiInterceptController};
 pub use cdp::CdpDriver;
 
+/// What a selector match looks like after the accessibility walk.
+///
+/// The count is every element of the document that matches the selector,
+/// including the ones the walk prunes as hidden. The backend ids are the
+/// matches that are also actionable.
+#[derive(Debug, Clone, Default)]
+pub struct SelectorMatches {
+    /// How many elements match the selector.
+    pub count: usize,
+    /// The backend ids of the matching elements that are actionable.
+    pub backend_ids: Vec<i64>,
+}
+
 /// CDP session and parent `<iframe>` owner handle for a child frame.
 ///
 /// `out_of_process` records whether the frame has its own CDP session, and it

@@ -142,6 +142,11 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   pointer at viewport CSS pixels (`click`, `double_click`, `right_click`,
   `move`, `down`, `up`, `drag`, `wheel`), for canvas, maps and custom
   drag handles that carry no action id.
+- **Stable targeting:** `browser_act` and `browser_fill_form` accept a
+  `selector` or a `role` with `name` instead of `action_id`.
+  `browser_locator` returns a locator that was verified against the page,
+  and `browser_find` searches the tree for text or a pattern. An ambiguous
+  target is an error, never a silent first pick.
 - **Opt-in geometry and depth:** every tree-returning tool takes `geometry`
   (a bounding box per actionable node, in viewport CSS pixels) and
   `max_depth` (stop the tree at a depth and report what was left out).
@@ -244,6 +249,52 @@ The MCP result carries the same numbers as a JSON object on its last line:
 `flashbrowse dump --strict` treats a depth-limited extraction as incomplete
 and exits non-zero, so an unattended run cannot mistake a truncated tree for
 a complete one.
+
+## Stable targeting
+
+An element can be addressed in three ways: by the numbered action id of the
+current tree, by a CSS selector, or by a role and an accessible name. The
+last two are resolved against a fresh tree, so a target can never be
+answered from a page the browser has already moved on from.
+
+```json
+{"action": "click", "selector": "#sign-in"}
+{"action": "click", "role": "button", "name": "Sign in"}
+{"action": "fill", "role": "textbox", "name": "Email", "value": "a@b.c"}
+```
+
+`browser_act` and `browser_fill_form` take `selector`, or `role` together
+with `name`, instead of `action_id`. The three are mutually exclusive, and
+an action that needs an element fails when none of them is given. With
+`"exact": false` the name is matched as a case-insensitive substring
+instead of exactly.
+
+**Ambiguity is always an error.** A selector that matches two elements
+fails, even when only one of them carries an action id, and the error
+lists what matched. A role and a name that two elements share fails the
+same way. There is no silent first pick.
+
+**A locator is verified, not guessed.** `browser_locator` returns a locator
+for an element of the current tree: an id, a test attribute, an aria label,
+a name, a role and name pair, or a structural path. Every candidate is
+checked against the page, and only one that matches exactly that element
+is reported with `"unique": true`. When none of them does, the result says
+`"unique": false` and reports how many elements the best candidate matches.
+Pass `"require_unique": true` to fail instead of returning such a locator.
+
+**The tree can be searched.** `browser_find` looks for text or a regular
+expression in the current tree, optionally filtered by role, and returns
+the matching lines with their action ids, the total number of matches and
+whether the result was cut short:
+
+```json
+{"query": "Sign in", "role": "button", "limit": 20}
+```
+
+Selector matching reaches the main document and the frames the session
+knows about on Chrome. On Firefox it reaches the top-level document and
+its open shadow roots. A role and a name reaches the whole tree on both
+engines, so it is the way to address an element inside a frame.
 
 ## Tabs, forms, and accessibility trees
 

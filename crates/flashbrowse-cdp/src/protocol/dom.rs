@@ -177,3 +177,98 @@ pub async fn set_file_input_files(
         .await?;
     Ok(())
 }
+/// `DOM.getDocument` - the root node of a document.
+pub async fn get_document(
+    client: &CdpClient,
+    session_id: &str,
+) -> Result<GetDocumentResponse, CdpError> {
+    client
+        .send_typed(Some(session_id), "DOM.getDocument", &GetDocumentParams {})
+        .await
+}
+
+/// `DOM.querySelectorAll` - every element in a document that matches a selector.
+pub async fn query_selector_all(
+    client: &CdpClient,
+    session_id: &str,
+    node_id: i64,
+    selector: &str,
+) -> Result<QuerySelectorAllResponse, CdpError> {
+    client
+        .send_typed(
+            Some(session_id),
+            "DOM.querySelectorAll",
+            &QuerySelectorAllParams {
+                node_id,
+                selector: selector.to_string(),
+            },
+        )
+        .await
+}
+
+/// `DOM.describeNode` - the backend node id behind a DOM node id.
+pub async fn describe_node(
+    client: &CdpClient,
+    session_id: &str,
+    node_id: i64,
+) -> Result<DescribeNodeResponse, CdpError> {
+    client
+        .send_typed(
+            Some(session_id),
+            "DOM.describeNode",
+            &DescribeNodeParams { node_id },
+        )
+        .await
+}
+
+/// Params of `DOM.getDocument`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetDocumentParams {}
+
+/// Response of `DOM.getDocument`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetDocumentResponse {
+    pub root: DomNode,
+}
+
+/// A DOM node as the DOM domain reports it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomNode {
+    #[serde(default)]
+    pub node_id: i64,
+    #[serde(default)]
+    pub backend_node_id: Option<i64>,
+}
+
+/// Params of `DOM.querySelectorAll`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuerySelectorAllParams {
+    pub node_id: i64,
+    pub selector: String,
+}
+
+/// Response of `DOM.querySelectorAll`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuerySelectorAllResponse {
+    #[serde(default)]
+    pub node_ids: Vec<i64>,
+}
+
+/// Params of `DOM.describeNode`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeNodeParams {
+    pub node_id: i64,
+}
+
+/// Response of `DOM.describeNode`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeNodeResponse {
+    pub node: DomNode,
+}

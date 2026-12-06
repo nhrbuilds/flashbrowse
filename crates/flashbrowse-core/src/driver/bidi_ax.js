@@ -17,6 +17,27 @@
   const axNodes = [];
   const targetNodes = [];
 
+  // The optional selector of a targeting call. When it is set, every
+  // element the walk reaches is tested against it, including the ones the
+  // walk prunes as hidden: the caller decides what to do with a match it
+  // cannot act on, so the count has to be the count of the DOM.
+  const SELECTOR = __FLASHBROWSE_SELECTOR__;
+  const selectorMatchIndex = new Map();
+  let selectorMatchCount = 0;
+  const selectorMatchedBackendIds = [];
+
+  function countSelectorMatch(el) {
+    if (!SELECTOR || !el || el.nodeType !== 1) return false;
+    if (selectorMatchIndex.has(el)) return false;
+    let matched = false;
+    try { matched = el.matches(SELECTOR); } catch (_) { matched = false; }
+    if (matched) {
+      selectorMatchIndex.set(el, selectorMatchCount);
+      selectorMatchCount += 1;
+    }
+    return matched;
+  }
+
   function normSpace(s) {
     return (s || "").replace(/\s+/g, " ").trim();
   }
@@ -418,12 +439,14 @@
           continue;
         }
       }
+      countSelectorMatch(child);
       if (subtreeIsHidden(child, win)) continue;
       walkElement(parentNode, child, doc, win, frameChain, inArticle);
     }
   }
 
   function walkElement(parentNode, el, doc, win, frameChain, inArticle) {
+    countSelectorMatch(el);
     const hiddenSelf = isElementHidden(el, win);
     if (hiddenSelf) {
       // If display:none or aria-hidden, subtreeIsHidden already pruned;
@@ -448,6 +471,9 @@
       role === "option" ||
       (props !== null && props.some((p) => p.name === "clickable"));
     const backendId = needsBackend ? registerElement(el) : null;
+    if (backendId !== null && SELECTOR && selectorMatchIndex.has(el)) {
+      selectorMatchedBackendIds.push(backendId);
+    }
 
     const axNode = makeAxNode(role, name, val, backendId, props);
     parentNode.childIds.push(axNode.nodeId);
@@ -518,5 +544,10 @@
   if (startNode) {
     walkChildren(rootNode, startNode.childNodes, document, window, [], false, null);
   }
-  return { nodes: axNodes, targets: targetNodes };
+  return {
+    nodes: axNodes,
+    targets: targetNodes,
+    selectorMatchCount: selectorMatchCount,
+    selectorMatchedBackendIds: selectorMatchedBackendIds,
+  };
 })()

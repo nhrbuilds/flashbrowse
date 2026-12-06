@@ -5,6 +5,12 @@ use crate::actions::{MouseCommand, ScrollDirection};
 use flashbrowse_cdp::protocol::accessibility::AXNode;
 use flashbrowse_cdp::protocol::target::TargetInfo;
 
+use crate::session::targeting::{
+    choose_locator, first_verified, node_for_action, resolve_role_name, resolve_selector_matches,
+    LocatorInfo, ResolvedTarget, Target,
+};
+use crate::tree::search::{search_tree, SearchOptions, SearchResults};
+
 impl BidiSession {
     pub(super) fn invalidate_tree(&mut self) {
         self.action_map.clear();
@@ -173,6 +179,198 @@ impl EngineSession {
     /// The snapshot options currently in force.
     pub fn snapshot_options(&self) -> SnapshotOptions {
         self.snapshot_options
+    }
+
+    /// The compressed nodes of the current tree.
+    pub fn last_nodes(&self) -> &[SemanticNode] {
+        match &self.backend {
+            SessionBackend::Cdp(s) => &s.last_nodes,
+            SessionBackend::Bidi(s) => &s.last_nodes,
+        }
+    }
+
+    /// Resolve a target to exactly one element of the current tree.
+    ///
+    /// A selector and a role and a name are resolved against a fresh tree,
+    /// so an answer can never come from a tree the page has moved on from.
+    /// A failed resolution invalidates the tree: the ids of a tree that no
+    /// longer describes the page must stop working at once.
+    pub async fn resolve_target(&mut self, target: &Target) -> Result<ResolvedTarget, CoreError> {
+        match target {
+            Target::ActionId(action_id) => {
+                if !self.action_map().contains_key(action_id) {
+                    return Err(CoreError::ActionNotFound(*action_id));
+                }
+                let node = node_for_action(self.last_nodes(), *action_id);
+                Ok(ResolvedTarget {
+                    action_id: *action_id,
+                    role: node.map(|node| node.role.clone()).unwrap_or_default(),
+                    name: node.map(|node| node.name.clone()).unwrap_or_default(),
+                    frame: None,
+                })
+            }
+            Target::Selector(selector) => {
+                self.validate_selector(selector).await?;
+                self.prepare_selector(selector).await?;
+                let rebuilt = self.rebuild_tree().await;
+                self.clear_prepared_selector().await;
+                rebuilt?;
+                let matches = self.selector_matches(selector).await?;
+                let resolved = resolve_selector_matches(
+                    &matches,
+                    self.action_map(),
+                    self.last_nodes(),
+                    self.action_sessions(),
+                    self.main_session_id(),
+                    selector,
+                );
+                match resolved {
+                    Ok(resolved) => Ok(resolved),
+                    Err(error) => {
+                        self.invalidate_tree();
+                        Err(error)
+                    }
+                }
+            }
+            Target::RoleName { role, name, exact } => {
+                self.rebuild_tree().await?;
+                let resolved = resolve_role_name(self.last_nodes(), role, name, *exact);
+                match resolved {
+                    Ok(resolved) => Ok(resolved),
+                    Err(error) => {
+                        self.invalidate_tree();
+                        Err(error)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A locator for an element, verified against the page.
+    ///
+    /// A locator is only handed out as unique when the page confirmed that
+    /// it matches exactly the element it was made for.
+    pub async fn locator_for(&mut self, action_id: u32) -> Result<LocatorInfo, CoreError> {
+        if !self.action_map().contains_key(&action_id) {
+            return Err(CoreError::ActionNotFound(action_id));
+        }
+        let candidates = match &self.backend {
+            SessionBackend::Cdp(s) => s.locator_candidates(action_id).await?,
+            SessionBackend::Bidi(s) => s.locator_candidates(action_id).await?,
+        };
+        let structural_at = candidates.len().saturating_sub(1);
+        let (simple, structural) = candidates.split_at(structural_at);
+        if let Some(candidate) = first_verified(simple) {
+            return Ok(LocatorInfo {
+                locator: candidate.locator.clone(),
+                unique: true,
+                match_count: 1,
+            });
+        }
+        if let Some(node) = node_for_action(self.last_nodes(), action_id) {
+            let pair = format!("role={}[name={:?}]", node.role, node.name);
+            if let Ok(resolved) = resolve_role_name(self.last_nodes(), &node.role, &node.name, true)
+            {
+                if resolved.action_id == action_id {
+                    return Ok(LocatorInfo {
+                        locator: pair,
+                        unique: true,
+                        match_count: 1,
+                    });
+                }
+            }
+        }
+        if let Some(candidate) = first_verified(structural) {
+            return Ok(LocatorInfo {
+                locator: candidate.locator.clone(),
+                unique: true,
+                match_count: 1,
+            });
+        }
+        Ok(choose_locator(&candidates).unwrap_or(LocatorInfo {
+            locator: String::new(),
+            unique: false,
+            match_count: 0,
+        }))
+    }
+
+    /// A locator for an element that has to identify exactly one element.
+    ///
+    /// A locator that the page did not confirm is an error, not a locator
+    /// the caller has to check.
+    pub async fn locator_for_unique(&mut self, action_id: u32) -> Result<LocatorInfo, CoreError> {
+        let locator = self.locator_for(action_id).await?;
+        if !locator.unique {
+            return Err(CoreError::LocatorNotUnique {
+                locator: locator.locator,
+                count: locator.match_count,
+            });
+        }
+        Ok(locator)
+    }
+
+    /// Search the current tree for text or a pattern.
+    pub fn find_in_tree(&self, options: &SearchOptions) -> Result<SearchResults, CoreError> {
+        search_tree(self.last_nodes(), options).map_err(|error| CoreError::InvalidPattern {
+            pattern: error.pattern,
+            reason: error.reason,
+        })
+    }
+
+    /// The frame session of every actionable node, when the engine has one.
+    fn action_sessions(&self) -> Option<&HashMap<u32, FrameSession>> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => Some(&s.action_sessions),
+            SessionBackend::Bidi(_) => None,
+        }
+    }
+
+    /// The session id of the main frame.
+    fn main_session_id(&self) -> &str {
+        match &self.backend {
+            SessionBackend::Cdp(s) => &s.session_id,
+            SessionBackend::Bidi(s) => &s.context_id,
+        }
+    }
+
+    /// Ask the page whether a selector is valid.
+    async fn validate_selector(&self, selector: &str) -> Result<(), CoreError> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.validate_selector(selector).await,
+            SessionBackend::Bidi(s) => s.validate_selector(selector).await,
+        }
+    }
+
+    /// Tell the engine that the next tree walk reports the matches of a
+    /// selector.
+    async fn prepare_selector(&mut self, selector: &str) -> Result<(), CoreError> {
+        match &mut self.backend {
+            SessionBackend::Cdp(_) => Ok(()),
+            SessionBackend::Bidi(s) => {
+                s.driver
+                    .set_pending_selector(Some(selector.to_string()))
+                    .await;
+                Ok(())
+            }
+        }
+    }
+
+    /// Forget the prepared selector.
+    async fn clear_prepared_selector(&mut self) {
+        if let SessionBackend::Bidi(s) = &mut self.backend {
+            s.driver.set_pending_selector(None).await;
+        }
+    }
+
+    /// The elements of the page that match a selector.
+    async fn selector_matches(
+        &self,
+        selector: &str,
+    ) -> Result<crate::driver::SelectorMatches, CoreError> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.selector_matches(selector).await,
+            SessionBackend::Bidi(s) => s.selector_matches(selector).await,
+        }
     }
 
     /// What the last tree-returning operation measured and left out.

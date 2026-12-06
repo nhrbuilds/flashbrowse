@@ -317,10 +317,14 @@ release that carries the change.
   `browser_mouse` tool arrives in 1.8.0 with click, double click, right
   click, move, down, up, drag and wheel at viewport coordinates, so an agent
   can act on what a marked screenshot shows.
-- **Stable targeting.** Accept a CSS selector or a role and name as a target
-  alongside action ids, generate a locator for an element, and search the
-  current tree for text or a pattern so locating an element does not need the
-  whole tree. Ambiguous matches must be an error, never a silent first pick.
+- **Stable targeting.** A CSS selector or a role and a name works as a target
+  alongside action ids: `browser_act` and `browser_fill_form` take
+  `selector` or `role` with `name` instead of `action_id`. The new
+  `browser_locator` returns a verified locator for an element, and
+  `browser_find` searches the current tree for text or a regular expression
+  so locating an element does not need the whole tree. Ambiguity is always an
+  error, never a silent first pick, and a locator is only reported as unique
+  when the page confirmed that it matches exactly that element.
 - **Opt-in geometry and depth in the snapshot.** Per-node bounding boxes and a
   depth limit, both off by default so tree size and latency stay as they are.
   Ask for them per call: `geometry` and `max_depth` on every tree-returning

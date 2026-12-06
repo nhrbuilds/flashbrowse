@@ -11,13 +11,26 @@ use flashbrowse_cdp::protocol::page::Viewport;
 use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
 
-use crate::driver::BrowserDriver;
+use crate::driver::{BrowserDriver, SelectorMatches};
 use crate::interceptor;
 use crate::observability_session::{url_matches, RouteRule};
 use crate::resource_policy::ResourcePolicy;
 use crate::CoreError;
 
 const BIDI_AX_SCRIPT: &str = include_str!("bidi_ax.js");
+
+/// The accessibility script, with an optional CSS selector.
+///
+/// The selector makes the walk report every element that matches it, so a
+/// caller can tell an ambiguous match from a unique one without querying
+/// the DOM a second time.
+pub(crate) fn bidi_ax_script(selector: Option<&str>) -> String {
+    let encoded = match selector {
+        Some(selector) => serde_json::to_string(selector).unwrap_or_else(|_| "null".to_string()),
+        None => "null".to_string(),
+    };
+    BIDI_AX_SCRIPT.replace("__FLASHBROWSE_SELECTOR__", &encoded)
+}
 
 /// Preload script that records closed shadow roots on their host element so
 /// [`BIDI_AX_SCRIPT`] can walk them. Chromium exposes closed shadow DOM in its
@@ -257,6 +270,10 @@ pub struct BiDiDriver {
     context_id: Arc<RwLock<String>>,
     snapshot: Arc<RwLock<DriverSnapshot>>,
     intercept: BidiInterceptController,
+    /// The selector the next accessibility walk reports its matches for.
+    pending_selector: Arc<RwLock<Option<String>>>,
+    /// What the last accessibility walk found for that selector.
+    last_selector_matches: Arc<RwLock<SelectorMatches>>,
 }
 
 #[derive(Clone, Debug)]
@@ -284,6 +301,10 @@ struct AxScriptResult {
     nodes: Vec<AXNode>,
     #[serde(default)]
     targets: Vec<AxScriptTarget>,
+    #[serde(default, rename = "selectorMatchCount")]
+    selector_match_count: usize,
+    #[serde(default, rename = "selectorMatchedBackendIds")]
+    selector_matched_backend_ids: Vec<i64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -327,7 +348,25 @@ impl BiDiDriver {
             context_id: Arc::new(RwLock::new(context_id)),
             snapshot: Arc::new(RwLock::new(DriverSnapshot::default())),
             intercept,
+            pending_selector: Arc::new(RwLock::new(None)),
+            last_selector_matches: Arc::new(RwLock::new(SelectorMatches::default())),
         }
+    }
+
+    /// Ask the next accessibility walk to report the elements a selector
+    /// matches.
+    pub async fn set_pending_selector(&self, selector: Option<String>) {
+        if let Ok(mut pending) = self.pending_selector.write() {
+            *pending = selector;
+        }
+    }
+
+    /// What the last accessibility walk found for the pending selector.
+    pub async fn take_selector_matches(&self) -> SelectorMatches {
+        self.last_selector_matches
+            .read()
+            .map(|matches| matches.clone())
+            .unwrap_or_default()
     }
 
     fn current_context(&self) -> Result<String, CoreError> {
@@ -537,6 +576,12 @@ impl BrowserDriver for BiDiDriver {
 
     async fn get_full_ax_tree(&self) -> Result<Vec<AXNode>, CoreError> {
         let ctx = self.current_context()?;
+        let pending_selector = self
+            .pending_selector
+            .read()
+            .map(|selector| selector.clone())
+            .unwrap_or_default();
+        let ax_script = bidi_ax_script(pending_selector.as_deref());
         let tree = browsing_context::get_tree(&self.client, Some(&ctx), None).await?;
         let Some(root) = tree.into_iter().next() else {
             return Err(CoreError::NavigationFailed(
@@ -560,6 +605,8 @@ impl BrowserDriver for BiDiDriver {
             parent_context: Option<String>,
             nodes: Vec<AXNode>,
             target_ids: HashMap<i64, (i64, String)>,
+            selector_match_count: usize,
+            selector_matched_backend_ids: Vec<i64>,
         }
 
         let mut contexts = Vec::new();
@@ -581,52 +628,64 @@ impl BrowserDriver for BiDiDriver {
         let client: &BidiClient = &self.client;
         let mut fetched: Vec<(usize, Result<FetchedContext, CoreError>)> =
             stream::iter(contexts.into_iter().enumerate())
-                .map(|(index, (context_id, parent_context))| async move {
-                    let outcome: Result<FetchedContext, CoreError> = async {
-                        let owner_lookup = async {
-                            let Some(parent) = parent_context.as_deref() else {
-                                return Ok::<Option<FrameOwner>, CoreError>(None);
-                            };
-                            let owner =
-                                browsing_context::locate_frame_owner(client, parent, &context_id)
-                                    .await
-                                    .map_err(CoreError::from)?;
-                            let Some(shared_id) = owner else {
-                                return Err(CoreError::NavigationFailed(format!(
+                .map(|(index, (context_id, parent_context))| {
+                    let ax_script = ax_script.clone();
+                    async move {
+                        let outcome: Result<FetchedContext, CoreError> = async {
+                            let owner_lookup = async {
+                                let Some(parent) = parent_context.as_deref() else {
+                                    return Ok::<Option<FrameOwner>, CoreError>(None);
+                                };
+                                let owner = browsing_context::locate_frame_owner(
+                                    client,
+                                    parent,
+                                    &context_id,
+                                )
+                                .await
+                                .map_err(CoreError::from)?;
+                                let Some(shared_id) = owner else {
+                                    return Err(CoreError::NavigationFailed(format!(
                                     "Firefox could not locate frame owner for context {context_id}"
                                 )));
+                                };
+                                Ok(Some(FrameOwner {
+                                    parent_context: parent.to_string(),
+                                    shared_id,
+                                }))
                             };
-                            Ok(Some(FrameOwner {
-                                parent_context: parent.to_string(),
-                                shared_id,
-                            }))
-                        };
-                        let (result, owner) = tokio::join!(
-                            script::evaluate(client, &context_id, BIDI_AX_SCRIPT, false),
-                            owner_lookup
-                        );
-                        let result = result.map_err(CoreError::from)?;
-                        let mut snapshot: AxScriptResult = serde_json::from_value(result.value)?;
-                        let mut target_ids = HashMap::new();
-                        for target in snapshot.targets.drain(..) {
-                            let Some(shared_id) = target.el.get("sharedId").and_then(Value::as_str)
-                            else {
-                                continue;
-                            };
-                            target_ids.insert(target.backend_id, (0, shared_id.to_string()));
+                            let (result, owner) = tokio::join!(
+                                script::evaluate(client, &context_id, &ax_script, false),
+                                owner_lookup
+                            );
+                            let result = result.map_err(CoreError::from)?;
+                            let mut snapshot: AxScriptResult =
+                                serde_json::from_value(result.value)?;
+                            let mut target_ids = HashMap::new();
+                            for target in snapshot.targets.drain(..) {
+                                let Some(shared_id) =
+                                    target.el.get("sharedId").and_then(Value::as_str)
+                                else {
+                                    continue;
+                                };
+                                target_ids.insert(target.backend_id, (0, shared_id.to_string()));
+                            }
+                            Ok(FetchedContext {
+                                snapshot: ContextSnapshot {
+                                    context_id,
+                                    parent_context,
+                                    nodes: std::mem::take(&mut snapshot.nodes),
+                                    target_ids,
+                                    selector_match_count: snapshot.selector_match_count,
+                                    selector_matched_backend_ids: std::mem::take(
+                                        &mut snapshot.selector_matched_backend_ids,
+                                    ),
+                                },
+                                owner: owner?,
+                            })
                         }
-                        Ok(FetchedContext {
-                            snapshot: ContextSnapshot {
-                                context_id,
-                                parent_context,
-                                nodes: std::mem::take(&mut snapshot.nodes),
-                                target_ids,
-                            },
-                            owner: owner?,
-                        })
+                        .await;
+                        (index, outcome)
                     }
-                    .await;
-                    (index, outcome)
                 })
                 .buffer_unordered(MAX_CONTEXT_CONCURRENCY)
                 .collect()
@@ -841,6 +900,27 @@ impl BrowserDriver for BiDiDriver {
                 ));
             };
             frame_node.child_ids.extend(child_ids.iter().cloned());
+        }
+
+        // The selector matches of the top context: the count covers every
+        // element of the document that matches, the backend ids cover the
+        // ones that are also actionable.
+        let mut selector_matches = SelectorMatches::default();
+        if pending_selector.is_some() {
+            if let Some(top) = visible_snapshots
+                .iter()
+                .find(|snapshot| snapshot.parent_context.is_none())
+            {
+                selector_matches.count = top.selector_match_count;
+                for local in &top.selector_matched_backend_ids {
+                    if let Some((global_id, _)) = top.target_ids.get(local) {
+                        selector_matches.backend_ids.push(*global_id);
+                    }
+                }
+            }
+        }
+        if let Ok(mut last) = self.last_selector_matches.write() {
+            *last = selector_matches;
         }
 
         state = self

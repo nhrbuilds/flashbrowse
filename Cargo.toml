@@ -53,6 +53,9 @@ which = "7.0"
 dashmap = "6.1"
 async-trait = "0.1"
 url = "2.5"
+# Tree search patterns. Only the tree search uses it, and it is the only
+# way a caller can ask for a pattern instead of a plain substring.
+regex = "1"
 
 [workspace.package]
 version = "1.7.2"

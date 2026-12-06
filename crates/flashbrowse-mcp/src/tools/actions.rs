@@ -14,9 +14,13 @@ pub(super) async fn call_fill_form(
     }
     let mut fields = Vec::with_capacity(raw_fields.len());
     for item in raw_fields {
-        let action_id = arg_u32(item, "action_id")?;
+        let action_id = item
+            .get("action_id")
+            .map(|_| arg_u32(item, "action_id"))
+            .transpose()?;
         let value = arg_string(item, "value")?;
-        fields.push((action_id, value));
+        let target = arg_target(item, action_id)?;
+        fields.push((target, value));
     }
     let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
@@ -31,7 +35,34 @@ pub(super) async fn call_fill_form(
         ));
     };
     session.set_snapshot_options(options);
-    let filled = session.fill_form(&fields).await;
+    // A selector or a role and a name is resolved before anything is
+    // filled: it needs a fresh tree, and the tree has to be the one the
+    // other action ids belong to.
+    //
+    // A plain action id is not resolved here. It belongs to the tree the
+    // caller already has, and the core fill stops at an id that is not in
+    // the map, so a bad id is reported as a partial fill instead of
+    // cancelling the fields before it.
+    let mut resolved_fields = Vec::with_capacity(fields.len());
+    for (target, value) in &fields {
+        let Some(target) = target else {
+            return Ok(ToolResult::error(
+                "every field needs one of: action_id, selector, or role with name".to_string(),
+            ));
+        };
+        match target {
+            Target::ActionId(action_id) => {
+                resolved_fields.push((*action_id, value.clone()));
+            }
+            Target::Selector(_) | Target::RoleName { .. } => {
+                match session.resolve_target(target).await {
+                    Ok(resolved) => resolved_fields.push((resolved.action_id, value.clone())),
+                    Err(error) => return Ok(ToolResult::error(error.to_string())),
+                }
+            }
+        }
+    }
+    let filled = session.fill_form(&resolved_fields).await;
     let meta = session.snapshot_meta();
     match filled {
         Ok(outcome) => match outcome.failed {
@@ -57,15 +88,15 @@ pub(super) async fn call_act(
     } else {
         None
     };
-    let require_action_id = || {
-        action_id_opt
-            .ok_or_else(|| McpError::InvalidParams("missing required 'action_id'".to_string()))
-    };
-    if matches!(
+    let target = arg_target(arguments, action_id_opt)?;
+    let needs_target = matches!(
         action.as_str(),
         "click" | "double_click" | "right_click" | "drag_and_drop" | "fill" | "hover" | "select"
-    ) {
-        require_action_id()?;
+    );
+    if needs_target && target.is_none() {
+        return Ok(ToolResult::error(
+            "this action needs one of: action_id, selector, or role with name".to_string(),
+        ));
     }
     if action == "drag_and_drop" {
         arg_u32(arguments, "target_action_id")?;
@@ -89,6 +120,20 @@ pub(super) async fn call_act(
         ));
     };
     session.set_snapshot_options(options);
+    // A selector or a role and a name are resolved against a fresh tree, so
+    // the action id that comes back belongs to the tree the action runs on.
+    let resolved = match &target {
+        Some(target) => match session.resolve_target(target).await {
+            Ok(resolved) => Some(resolved),
+            Err(error) => return Ok(ToolResult::error(error.to_string())),
+        },
+        None => None,
+    };
+    let resolved_action_id = resolved.as_ref().map(|resolved| resolved.action_id);
+    let require_action_id = || {
+        resolved_action_id
+            .ok_or_else(|| McpError::InvalidParams("missing required 'action_id'".to_string()))
+    };
     let opener = session.target_id().to_string();
     let existing: std::collections::HashSet<String> = session
         .list_tabs()
@@ -170,7 +215,7 @@ pub(super) async fn call_act(
                 .get("amount")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(300.0);
-            session.scroll_at(action_id_opt, direction, amount).await
+            session.scroll_at(resolved_action_id, direction, amount).await
         }
         other => {
             return Ok(ToolResult::error(format!(

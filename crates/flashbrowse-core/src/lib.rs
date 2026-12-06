@@ -51,14 +51,14 @@ pub use observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 pub use resource_policy::ResourcePolicy;
 pub use session::{
     BrowserSession, CoreError, DetachedSession, DialogInfo, DialogPolicy, EmulationOptions,
-    EngineDetachedSession, EngineSession, EngineSessionConfig, GeolocationOptions,
-    PdfExportOptions, PdfOptions, ScreenshotOptions, SessionConfig, ViewportOptions, WaitCondition,
-    SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
+    EngineDetachedSession, EngineSession, EngineSessionConfig, GeolocationOptions, LocatorInfo,
+    PdfExportOptions, PdfOptions, ResolvedTarget, ScreenshotOptions, SessionConfig, Target,
+    ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
 };
 pub use stealth::StealthProfile;
 pub use tree::{
     compress_with_options, render, render_nested, render_nested_with_options, render_with_options,
-    ActionMap, CompressOptions, GeometryMap, NodeBox, RenderedTree, SemanticNode, SnapshotMeta,
-    SnapshotOptions, MAX_GEOMETRY_BOXES,
+    ActionMap, CompressOptions, GeometryMap, NodeBox, RenderedTree, SearchHit, SearchOptions,
+    SearchResults, SemanticNode, SnapshotMeta, SnapshotOptions, MAX_GEOMETRY_BOXES,
 };
 pub use url_norm::{normalize_url, UrlError};

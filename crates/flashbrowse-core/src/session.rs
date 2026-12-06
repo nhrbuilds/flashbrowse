@@ -45,9 +45,12 @@ mod select_scripts;
 mod settling;
 mod storage;
 mod tabs;
+mod targeting;
 
 use bidi::BidiSession;
 use settling::NetActivity;
+
+pub use targeting::{LocatorInfo, ResolvedTarget, Target};
 
 /// Best-effort cleanup for an isolated Chrome context while unwinding or when
 /// an operation is cancelled. The explicit async cleanup path disarms this
@@ -239,6 +242,27 @@ pub enum CoreError {
     /// combobox.
     #[error("action id [{action_id}] is not a select or combobox (found {found})")]
     NotACombobox { action_id: u32, found: String },
+    /// No element matches the target.
+    #[error("no element matches {query}")]
+    TargetNotFound { query: String },
+    /// More than one element matches the target.
+    ///
+    /// Ambiguity is always an error: a silent first pick is how an agent
+    /// ends up acting on the wrong element.
+    #[error("ambiguous target {query}: {candidates}")]
+    AmbiguousTarget { query: String, candidates: String },
+    /// The element matches, but it is not in the action tree.
+    #[error("the element matching {query} is not in the action tree")]
+    TargetNotActionable { query: String },
+    /// The selector is not valid CSS.
+    #[error("invalid selector {selector:?}: {reason}")]
+    InvalidSelector { selector: String, reason: String },
+    /// A search pattern could not be compiled.
+    #[error("invalid regular expression {pattern:?}: {reason}")]
+    InvalidPattern { pattern: String, reason: String },
+    /// A locator matches more than one element.
+    #[error("the locator {locator} matches {count} elements")]
+    LocatorNotUnique { locator: String, count: usize },
     /// `select` found no option matching the wanted text. The selection is
     /// unchanged.
     #[error("no option matching {wanted:?} in action id [{action_id}]; available: {available}")]

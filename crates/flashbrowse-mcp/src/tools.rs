@@ -4,6 +4,7 @@ mod actions;
 mod files;
 mod navigation;
 mod session;
+mod targeting;
 
 #[cfg(test)]
 pub(crate) use session::{
@@ -24,9 +25,9 @@ use crate::protocol::{McpError, ToolResult};
 use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDirection};
 use flashbrowse_core::{
     normalize_url, EmulationOptions, EngineSession, EngineSessionConfig, GeolocationOptions,
-    PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions, SessionConfig, SnapshotMeta,
-    SnapshotOptions, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
-    SCREENSHOT_PREPARE_MS_MAX,
+    PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions, SearchOptions, SessionConfig,
+    SnapshotMeta, SnapshotOptions, Target, ViewportOptions, WaitCondition,
+    SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -77,6 +78,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "amount": {"type": "number", "description": "Pixel distance for 'scroll' (default 300)"},
                     "dialog_action": {"type": "string", "enum": ["accept", "dismiss"], "description": "Optional disposition for a native JavaScript dialog opened by this action"},
                     "prompt_text": {"type": "string", "description": "Text supplied only when dialog_action is accept and a prompt opens"},
+                    "selector": {"type": "string", "description": "CSS selector of the element to act on, instead of action_id."},
+                    "role": {"type": "string", "description": "Role of the element to act on, instead of action_id."},
+                    "name": {"type": "string", "description": "Accessible name of the element, together with role."},
+                    "exact": {"type": "boolean", "default": true, "description": "Match the name exactly. When false the name is a case-insensitive substring."},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
@@ -200,9 +205,13 @@ pub fn tool_definitions() -> Vec<Value> {
                             "type": "object",
                             "properties": {
                                 "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
+                                "selector": {"type": "string", "description": "CSS selector of the field, instead of action_id."},
+                                "role": {"type": "string", "description": "Role of the field, instead of action_id."},
+                                "name": {"type": "string", "description": "Accessible name of the field, together with role."},
+                                "exact": {"type": "boolean", "default": true, "description": "Match the name exactly. When false the name is a case-insensitive substring."},
                                 "value": {"type": "string", "description": "Text value to enter"}
                             },
-                            "required": ["action_id", "value"]
+                            "required": ["value"]
                         }
                     },
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
@@ -239,6 +248,32 @@ pub fn tool_definitions() -> Vec<Value> {
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 }
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_locator",
+            "description": "Returns a locator for an element of the current tree, for example a CSS selector or a role and name pair. The locator is verified against the page: it is only reported as unique when it matches exactly that element. Use it to build a stable target for a later call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
+                    "require_unique": {"type": "boolean", "default": false, "description": "Fail instead of returning a locator that does not identify exactly one element."}
+                },
+                "required": ["action_id"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_find",
+            "description": "Searches the current tree for text or a regular expression, optionally filtered by role, and returns the matching lines with their action ids. Use it to find an element without reading the whole tree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "The text or the regular expression to look for."},
+                    "regex": {"type": "boolean", "default": false, "description": "Treat the query as a regular expression."},
+                    "role": {"type": "string", "description": "Only match nodes with this role, for example button."},
+                    "limit": {"type": "integer", "minimum": 0, "maximum": 200, "default": 20, "description": "The most hits to return. The result always states the total number of matches."}
+                },
+                "required": ["query"]
             }
         }),
         serde_json::json!({
@@ -525,6 +560,52 @@ pub(super) fn tree_result(
     ToolResult::text(text)
 }
 
+/// The target of an action: an action id, a CSS selector, or a role and a
+/// name.
+///
+/// The three are mutually exclusive. A call that names none of them has no
+/// target, which only the actions that do not need an element allow.
+pub(super) fn arg_target(
+    arguments: &Value,
+    action_id: Option<u32>,
+) -> Result<Option<Target>, McpError> {
+    let selector = arg_opt_string(arguments, "selector");
+    let role = arg_opt_string(arguments, "role");
+    let name = arg_opt_string(arguments, "name");
+    let has_role_target = role.is_some() || name.is_some();
+    let given = [action_id.is_some(), selector.is_some(), has_role_target]
+        .into_iter()
+        .filter(|present| *present)
+        .count();
+    if given > 1 {
+        return Err(McpError::InvalidParams(
+            "action_id, selector, and role with name are mutually exclusive".to_string(),
+        ));
+    }
+    if let Some(selector) = selector {
+        if selector.trim().is_empty() {
+            return Err(McpError::InvalidParams(
+                "selector must not be empty".to_string(),
+            ));
+        }
+        return Ok(Some(Target::Selector(selector)));
+    }
+    if has_role_target {
+        let Some(role) = role else {
+            return Err(McpError::InvalidParams("role requires name".to_string()));
+        };
+        let Some(name) = name else {
+            return Err(McpError::InvalidParams("name requires role".to_string()));
+        };
+        let exact = arguments
+            .get("exact")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        return Ok(Some(Target::RoleName { role, name, exact }));
+    }
+    Ok(action_id.map(Target::ActionId))
+}
+
 /// Resolve the resource policy for a `browser_open` call.
 ///
 /// An unparseable `resource_policy` is an error, not a silent fallback: the
@@ -646,6 +727,8 @@ async fn call_tool_inner(
         "browser_fill_form" => actions::call_fill_form(arguments, handle).await,
         "browser_navigate" => navigation::call_navigate(arguments, handle).await,
         "browser_wait_for" => navigation::call_wait_for(arguments, handle).await,
+        "browser_locator" => targeting::call_locator(arguments, handle).await,
+        "browser_find" => targeting::call_find(arguments, handle).await,
         "browser_console" => navigation::call_console(arguments, handle).await,
         "browser_network" => navigation::call_network(arguments, handle).await,
         "browser_route" => navigation::call_route(arguments, handle).await,
