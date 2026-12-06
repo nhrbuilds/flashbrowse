@@ -51,6 +51,16 @@ flashbrowse open https://example.com
 flashbrowse mcp
 ```
 
+A cross-site iframe only gets its own renderer process in the full Chrome
+build, not in the small headless shell. Install that build as well when a
+page has a cross-site frame, and select it with `--chrome-variant full` or
+`FLASHBROWSE_CHROME_VARIANT=full`:
+
+```sh
+flashbrowse setup --chrome full
+FLASHBROWSE_CHROME_VARIANT=full flashbrowse open https://example.com
+```
+
 Firefox is not installed by `flashbrowse setup`. Install Firefox separately,
 then select it for a command with `--engine firefox` or set
 `FLASHBROWSE_ENGINE=firefox` for an MCP server. Pass `--firefox-path` or
@@ -273,8 +283,9 @@ for module responsibilities and change entry points.
   is provisioned in CI for integration coverage. This is compatibility
   coverage, including live same-origin and cross-origin in-process iframe
   tree/action regressions, not a matched performance or live-site accuracy
-  benchmark. An out-of-process (cross-site) iframe is not covered: its content
-  is absent from the tree, so it has no action IDs.
+  benchmark. An out-of-process (cross-site) iframe is covered on the full
+  Chrome: its content is read from the frame's own session and spliced under
+  the owner element, so it has action IDs.
 - **Set-of-marks screenshots:** `browser_screenshot` accepts `marks: true` and
   returns a PNG with a numbered tag drawn on every action ID that intersects
   the capture, plus a text list of those marks. The numbers are the same
@@ -288,11 +299,23 @@ for module responsibilities and change entry points.
   options after typing. A text that matches no option is now an error instead
   of a silent no-op.
 - **Known gaps:** a framework combobox cannot select an option inside a closed
-  shadow root, because the option search cannot see it. An out-of-process
-  (cross-site) iframe is not in the accessibility tree at all, so nothing inside
-  it has an action ID. A same-host cross-origin iframe is in-process and works.
-  Both limits are locked by
+  shadow root, because the option search cannot see it. That limit is locked by
   `crates/flashbrowse-core/tests/select_limitations.rs`.
+- **Cross-site iframes:** an out-of-process frame is not in the frame tree of
+  the page session, so the walk reads it from the frame's own session and
+  splices it under the owner element. Its content has action IDs, in document
+  order, on a browser with renderer process separation (the full Chrome, not
+  the managed `chrome-headless-shell`). A frame that has not loaded yet is
+  reported in the tree instead of being left out in silence, and a frame the
+  walk could not read is reported too.
+- **Managed full Chrome:** `flashbrowse setup --chrome full` installs the
+  full Chrome for Testing build into `~/.cache/flashbrowse/chrome-full/`,
+  next to the headless shell in `~/.cache/flashbrowse/chrome/`, so the two
+  installs never overwrite each other. `--chrome-variant full` (or
+  `FLASHBROWSE_CHROME_VARIANT=full`) selects it; an explicit
+  `--chrome-path` or `CHROME_PATH` still wins. `flashbrowse doctor`
+  reports which build is in use and measures whether it separates a
+  cross-site frame.
 - **Release evidence:** v1.7.0 paired per-engine reliability soak reports are
   retained in [docs/benchmarks.md](docs/benchmarks.md). They are not a matched
   performance or live-site accuracy benchmark.

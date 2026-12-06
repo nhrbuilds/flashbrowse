@@ -13,7 +13,10 @@ mod process;
 mod profile;
 mod startup;
 
-pub use discovery::find_chrome;
+pub use discovery::{
+    find_chrome, find_chrome_for, find_managed_binary, managed_chrome_base, managed_chrome_paths,
+    managed_chrome_root, ChromeVariant,
+};
 #[cfg(all(test, unix))]
 use process::kill_chrome_process_group_without_panicking;
 #[cfg(all(test, unix))]
@@ -104,6 +107,8 @@ pub struct LaunchOptions {
     pub window_size: (u32, u32),
     /// Use WebSocket so detached persistent sessions survive CLI exit.
     pub persistent: bool,
+    /// Insist on one Chromium build (`None` keeps the default order).
+    pub chrome_variant: Option<ChromeVariant>,
 }
 
 impl Default for LaunchOptions {
@@ -115,6 +120,7 @@ impl Default for LaunchOptions {
             user_data_dir: None,
             window_size: (1280, 800),
             persistent: false,
+            chrome_variant: None,
         }
     }
 }

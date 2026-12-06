@@ -1,8 +1,17 @@
-//! `flashbrowse setup` - download Chrome-for-Testing headless shell.
+//! `flashbrowse setup` - download Chrome-for-Testing.
 //!
-//! Unpacks to `~/.cache/flashbrowse/chrome/` (Linux/macOS) or
-//! `%LOCALAPPDATA%\flashbrowse\chrome\` (Windows), and `find_chrome()` then
-//! falls back to this directory, so no separate Chrome install is needed.
+//! Two builds are on offer, in separate directories:
+//!
+//! - `--chrome shell` (the default) downloads the small headless shell into
+//!   `~/.cache/flashbrowse/chrome/` (Linux/macOS) or
+//!   `%LOCALAPPDATA%\flashbrowse\chrome\` (Windows).
+//! - `--chrome full` downloads the full Chrome for Testing build into
+//!   `~/.cache/flashbrowse/chrome-full/`. Only that build separates a
+//!   cross-site frame into its own process, so it is the one that can read a
+//!   cross-site iframe.
+//!
+//! `find_chrome()` then falls back to these directories, so no separate
+//! Chrome install is needed.
 //!
 //! This downloads a browser binary; it installs no system packages and does
 //! not manage the browser's shared libraries. On a minimal Linux image the
@@ -13,6 +22,7 @@
 
 use std::path::PathBuf;
 
+use flashbrowse_cdp::ChromeVariant;
 use futures_util::StreamExt;
 use serde_json::Value;
 
@@ -27,47 +37,14 @@ const VERSIONS_URL: &str =
 const ALL_VERSIONS_URL: &str =
     "https://googlechromelabs.github.io/chrome-for-testing/known-good-versions-with-downloads.json";
 
-/// User-data/cache dir for the managed browser.
-pub fn managed_chrome_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(local).join("flashbrowse").join("chrome");
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("flashbrowse").join("chrome");
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home)
-        .join(".cache")
-        .join("flashbrowse")
-        .join("chrome")
+/// The cache dir of one managed build.
+pub fn managed_chrome_dir(variant: ChromeVariant) -> PathBuf {
+    flashbrowse_cdp::managed_chrome_root(variant)
 }
 
 /// Locate an already-installed managed binary, if any.
-pub fn find_managed_binary() -> Option<PathBuf> {
-    let root = managed_chrome_dir();
-    // Search root and one level deep (extracted zip layout).
-    let mut candidates = vec![
-        root.join("chrome-headless-shell"),
-        root.join("chrome-headless-shell.exe"),
-    ];
-    if let Ok(rd) = std::fs::read_dir(&root) {
-        for entry in rd.flatten() {
-            for sub in [
-                "chrome-headless-shell",
-                "chrome-headless-shell.exe",
-                "chrome",
-                "chrome.exe",
-            ] {
-                candidates.push(entry.path().join(sub));
-            }
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
+pub fn find_managed_binary(variant: ChromeVariant) -> Option<PathBuf> {
+    flashbrowse_cdp::find_managed_binary(variant)
 }
 
 fn platform_key() -> &'static str {
@@ -143,10 +120,17 @@ fn pinned_download(meta: &Value, want: &str) -> anyhow::Result<(String, Value)> 
     Ok((version, downloads))
 }
 
-/// Pick the `chrome-headless-shell` download URL for this platform,
-/// falling back to full `chrome` when headless-shell is absent.
+/// Pick the download URL for one variant and this platform.
+///
+/// The headless shell is preferred for the shell variant (it is much smaller
+/// and has no renderer process separation anyway); the full variant needs the
+/// full `chrome` download, which is the build that separates a cross-site
+/// frame into its own process.
 /// Returns `(url, version)`.
-async fn resolve_download(client: &reqwest::Client) -> anyhow::Result<(String, String)> {
+async fn resolve_download(
+    client: &reqwest::Client,
+    variant: ChromeVariant,
+) -> anyhow::Result<(String, String)> {
     let pinned = std::env::var("FLASHBROWSE_CHROME_VERSION")
         .ok()
         .map(|s| s.trim().to_string())
@@ -183,28 +167,54 @@ async fn resolve_download(client: &reqwest::Client) -> anyhow::Result<(String, S
              Install Chrome manually and pass --chrome-path."
         );
     }
-    // Metadata layout: downloads[kind][] where each entry has `platform` + `url`.
-    // Prefer headless shell (small, headless-only - exactly flashbrowse's needs).
-    for kind in ["chrome-headless-shell", "chrome"] {
-        if let Some(arr) = downloads.get(kind).and_then(|v| v.as_array()) {
-            for d in arr {
-                if d.get("platform").and_then(|p| p.as_str()) == Some(platform) {
-                    if let Some(url) = d.get("url").and_then(|u| u.as_str()) {
-                        return Ok((url.to_string(), version));
-                    }
-                }
+    match pick_download(&downloads, platform, variant) {
+        Some(url) => Ok((url, version)),
+        None => anyhow::bail!(
+            "no chrome download for {platform} (version {version}, variant {})",
+            variant.as_str()
+        ),
+    }
+}
+
+/// Pick the download URL of one variant for one platform.
+///
+/// The metadata layout is `downloads[kind][]`, where every entry carries a
+/// `platform` and a `url`. The shell variant takes the headless shell
+/// first (it is much smaller) and falls back to the full build; the full
+/// variant takes only the full build, because the shell cannot separate a
+/// cross-site frame.
+fn pick_download(downloads: &Value, platform: &str, variant: ChromeVariant) -> Option<String> {
+    let kinds: &[&str] = match variant {
+        ChromeVariant::Shell => &["chrome-headless-shell", "chrome"],
+        ChromeVariant::Full => &["chrome"],
+    };
+    for kind in kinds {
+        let Some(arr) = downloads.get(kind).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for entry in arr {
+            if entry.get("platform").and_then(|p| p.as_str()) != Some(platform) {
+                continue;
+            }
+            if let Some(url) = entry.get("url").and_then(|u| u.as_str()) {
+                return Some(url.to_string());
             }
         }
     }
-    anyhow::bail!("no chrome download for {platform} (version {version})")
+    None
 }
 
-/// `flashbrowse setup [--force]` - download Chrome-for-Testing.
-pub async fn run(force: bool) -> anyhow::Result<()> {
+/// `flashbrowse setup [--force] [--chrome shell|full]` - download
+/// Chrome-for-Testing.
+///
+/// The variant decides which build is downloaded and where it lands: the
+/// headless shell into `chrome/`, the full Chrome for Testing build into
+/// `chrome-full/`. The two installs never overwrite each other.
+pub async fn run(force: bool, variant: ChromeVariant) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
-    let dir = managed_chrome_dir();
+    let dir = managed_chrome_dir(variant);
     if !force {
-        if let Some(bin) = find_managed_binary() {
+        if let Some(bin) = find_managed_binary(variant) {
             crate::write_stdout(format_args!(
                 "managed Chrome already installed at {}",
                 bin.display()
@@ -226,8 +236,11 @@ pub async fn run(force: bool) -> anyhow::Result<()> {
         "resolving Chrome-for-Testing stable ({} ...)...",
         platform_key()
     ));
-    let (url, version) = resolve_download(&client).await?;
-    crate::write_stderr(format_args!("chrome-headless-shell {version} <- {url}"));
+    let (url, version) = resolve_download(&client, variant).await?;
+    crate::write_stderr(format_args!(
+        "chrome ({}) {version} <- {url}",
+        variant.as_str()
+    ));
 
     // Download zip streaming to a unique temp file (symlink-safe: O_EXCL
     // semantics via create_new, and a per-pid name so concurrent runs
@@ -282,14 +295,22 @@ pub async fn run(force: bool) -> anyhow::Result<()> {
     let file = std::fs::File::open(&tmp_zip)?;
     let mut zip = zip::ZipArchive::new(file)?;
     zip.extract(&extract_tmp)?;
-    // Flatten single top-level dir if present (chrome-linux64/ → .)
+    // Flatten a single top-level dir if present (chrome-linux64/ → .).
+    //
+    // An app bundle is never flattened: the macOS build of Chrome for
+    // Testing is a "Google Chrome for Testing.app" directory whose contents
+    // are the bundle, and moving them up would break the binary inside it.
     let mut staged: Vec<PathBuf> = vec![];
     for entry in std::fs::read_dir(&extract_tmp)? {
         let entry = entry?;
         staged.push(entry.path());
     }
     if let [single] = staged.as_slice() {
-        if single.is_dir() {
+        let is_bundle = single
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".app"));
+        if single.is_dir() && !is_bundle {
             for entry in std::fs::read_dir(single)? {
                 let entry = entry?;
                 let dst = extract_tmp.join(entry.file_name());
@@ -311,7 +332,7 @@ pub async fn run(force: bool) -> anyhow::Result<()> {
     std::fs::remove_dir(&extract_tmp)?;
     let _ = std::fs::remove_file(&tmp_zip);
 
-    let bin = find_managed_binary().ok_or_else(|| {
+    let bin = find_managed_binary(variant).ok_or_else(|| {
         anyhow::anyhow!(
             "download finished but binary not found under {}",
             dir.display()
@@ -339,8 +360,23 @@ pub async fn run(force: bool) -> anyhow::Result<()> {
             bin.display()
         ))?,
     }
+    if variant == ChromeVariant::Full {
+        crate::write_stdout(format_args!(
+            "this build separates a cross-site frame into its own process"
+        ))?;
+        crate::write_stdout(format_args!(
+            "run it with: FLASHBROWSE_CHROME_VARIANT=full flashbrowse open https://example.com"
+        ))?;
+    }
     crate::write_stdout(format_args!("try: flashbrowse open https://example.com"))?;
-    flashbrowse_core::observability::record_op("setup", &version, started, None, true, None);
+    flashbrowse_core::observability::record_op(
+        "setup",
+        &format!("{}:{version}", variant.as_str()),
+        started,
+        None,
+        true,
+        None,
+    );
     Ok(())
 }
 
@@ -351,6 +387,69 @@ mod tests {
 
     /// A pinned version is resolved out of the `versions` array, which only the
     /// full version list carries.
+    /// The full variant must take the full build, never the headless shell:
+    /// the shell cannot separate a cross-site frame.
+    #[test]
+    fn the_full_variant_downloads_the_full_build() {
+        let downloads = json!({
+            "chrome-headless-shell": [
+                {"platform": "linux64", "url": "https://example.invalid/shell"}
+            ],
+            "chrome": [
+                {"platform": "linux64", "url": "https://example.invalid/full"}
+            ]
+        });
+        assert_eq!(
+            pick_download(&downloads, "linux64", ChromeVariant::Full).as_deref(),
+            Some("https://example.invalid/full")
+        );
+    }
+
+    /// The shell variant takes the small headless shell when it is there.
+    #[test]
+    fn the_shell_variant_prefers_the_headless_shell() {
+        let downloads = json!({
+            "chrome-headless-shell": [
+                {"platform": "linux64", "url": "https://example.invalid/shell"}
+            ],
+            "chrome": [
+                {"platform": "linux64", "url": "https://example.invalid/full"}
+            ]
+        });
+        assert_eq!(
+            pick_download(&downloads, "linux64", ChromeVariant::Shell).as_deref(),
+            Some("https://example.invalid/shell")
+        );
+    }
+
+    /// A platform with no download must not fall back to another platform.
+    #[test]
+    fn a_missing_platform_download_is_not_substituted() {
+        let downloads = json!({
+            "chrome": [
+                {"platform": "mac-arm64", "url": "https://example.invalid/mac"}
+            ]
+        });
+        assert_eq!(
+            pick_download(&downloads, "linux64", ChromeVariant::Full),
+            None
+        );
+    }
+
+    /// The full variant must not quietly take the headless shell.
+    #[test]
+    fn the_full_variant_refuses_the_headless_shell() {
+        let downloads = json!({
+            "chrome-headless-shell": [
+                {"platform": "linux64", "url": "https://example.invalid/shell"}
+            ]
+        });
+        assert_eq!(
+            pick_download(&downloads, "linux64", ChromeVariant::Full),
+            None
+        );
+    }
+
     #[test]
     fn pinned_version_is_resolved_from_the_versions_array() {
         let meta = json!({

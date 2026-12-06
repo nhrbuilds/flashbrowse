@@ -50,6 +50,7 @@ impl CdpSession {
             // An unset variant falls back to the environment, so
             // `FLASHBROWSE_CHROME_VARIANT=full` reaches the MCP server and
             // every library user too, not only the CLI flag.
+            chrome_variant: config.chrome_variant.or_else(ChromeVariant::from_env),
         })
         .await?;
         let client = Arc::new(client);

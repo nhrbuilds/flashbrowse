@@ -181,6 +181,13 @@ struct Cli {
     #[arg(long, global = true, env = "FIREFOX_PATH")]
     firefox_path: Option<PathBuf>,
 
+    /// Which Chromium build to prefer: `shell` (the small headless shell)
+    /// or `full` (the full Chrome for Testing build, which separates a
+    /// cross-site frame into its own process). Env
+    /// `FLASHBROWSE_CHROME_VARIANT` sets it too.
+    #[arg(long, global = true, env = "FLASHBROWSE_CHROME_VARIANT", value_parser = ["shell", "full"])]
+    chrome_variant: Option<String>,
+
     /// Block decorative media in addition to fonts/trackers.
     /// Env `FLASHBROWSE_TEXT_ONLY=1|true|yes` enables it; `0|false|no` disables
     /// (bare clap bool-env would treat "false" as true - parsed manually).
@@ -335,6 +342,11 @@ enum Commands {
         /// Re-download even if already installed.
         #[arg(long)]
         force: bool,
+        /// Which build to download: `shell` (the small headless shell, the
+        /// default) or `full` (the full Chrome for Testing build, which
+        /// separates a cross-site frame into its own process).
+        #[arg(long, default_value = "shell", value_parser = ["shell", "full"])]
+        chrome: String,
     },
     /// Diagnose the environment (Chrome, cache, disk, memory, sessions).
     Doctor {
@@ -434,6 +446,15 @@ async fn run_cli() -> anyhow::Result<()> {
         .stealth_profile
         .parse::<flashbrowse_core::StealthProfile>()
         .map_err(|e| anyhow::anyhow!(e))?;
+    // An unknown build name is an error, never a silent fallback to another
+    // browser: the user asked for a build that does not exist.
+    let chrome_variant = match cli.chrome_variant.as_deref() {
+        Some(name) => Some(
+            flashbrowse_cdp::ChromeVariant::parse(name)
+                .ok_or_else(|| anyhow::anyhow!("unknown chrome build '{name}'"))?,
+        ),
+        None => None,
+    };
 
     // Stderr-only logging; stdout stays pure (critical for `mcp`).
     // With `--log-format json` every tracing line is a JSON object too, so a
@@ -496,6 +517,7 @@ async fn run_cli() -> anyhow::Result<()> {
         base: flashbrowse_core::SessionConfig {
             engine,
             chrome_path: cli.chrome_path.clone(),
+            chrome_variant,
             resource_policy,
             stealth_profile,
             wss_ca_file: cli.wss_ca_file.clone(),
@@ -586,7 +608,11 @@ async fn run_cli() -> anyhow::Result<()> {
             Commands::Bench { urls, geometry } => {
                 commands::bench::run(urls, geometry, base_config).await
             }
-            Commands::Setup { force } => commands::setup::run(force).await,
+            Commands::Setup { force, chrome } => {
+                let variant = flashbrowse_cdp::ChromeVariant::parse(&chrome)
+                    .ok_or_else(|| anyhow::anyhow!("unknown chrome build '{chrome}'"))?;
+                commands::setup::run(force, variant).await
+            }
             Commands::Doctor { json } => {
                 let ok = commands::doctor::run(
                     json,
@@ -595,6 +621,7 @@ async fn run_cli() -> anyhow::Result<()> {
                     cli.firefox_path,
                     cli.wss_ca_file.as_deref(),
                     cli.wss_insecure || env_wss_insecure(),
+                    chrome_variant,
                 )
                 .await?;
                 if !ok {

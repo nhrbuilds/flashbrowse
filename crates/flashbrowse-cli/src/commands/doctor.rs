@@ -12,6 +12,7 @@ use serde_json::json;
 use super::session_file::{flashbrowse_cache_dir, sessions_dir};
 
 /// One diagnostic line.
+#[derive(Clone)]
 struct Check {
     name: &'static str,
     ok: bool,
@@ -21,9 +22,13 @@ struct Check {
 }
 
 /// Verify Chromium can open a real flashbrowse CDP session.
-async fn chromium_check(chrome_override: Option<&PathBuf>, required: bool) -> Check {
+async fn chromium_check(
+    chrome_override: Option<&PathBuf>,
+    required: bool,
+    variant: Option<flashbrowse_cdp::ChromeVariant>,
+) -> Check {
     let fail_level = if required { "fail" } else { "warn" };
-    let path = match flashbrowse_cdp::find_chrome(chrome_override) {
+    let path = match flashbrowse_cdp::find_chrome_for(chrome_override, variant) {
         Ok(path) => path,
         Err(error) => {
             return Check {
@@ -67,7 +72,11 @@ async fn chromium_check(chrome_override: Option<&PathBuf>, required: bool) -> Ch
                 name: "chromium",
                 ok: true,
                 level: "ok",
-                detail: format!("{} ({version}; session launch passed)", path.display()),
+                detail: format!(
+                    "{} ({version}; {}; session launch passed)",
+                    path.display(),
+                    build_kind(&path)
+                ),
             }
         }
         Ok(out) => Check {
@@ -87,6 +96,184 @@ async fn chromium_check(chrome_override: Option<&PathBuf>, required: bool) -> Ch
             level: fail_level,
             detail: format!("{} could not run --version: {error}", path.display()),
         },
+    }
+}
+
+/// Which build a binary is: the headless shell, the full Chrome, or unknown.
+///
+/// The two behave differently for a cross-site frame, so the operator needs
+/// to know which one is in use.
+fn build_kind(path: &std::path::Path) -> &'static str {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name.contains("chrome-headless-shell") {
+        "chrome-headless-shell"
+    } else if name.contains("chrome") || name.contains("chromium") {
+        "full Chrome"
+    } else {
+        "unknown build"
+    }
+}
+
+/// Serve one page on a loopback port and return the port.
+///
+/// The pages are served on two different host names (`127.0.0.1` and
+/// `localhost`), which are different sites, so a frame between them is
+/// cross-site.
+fn spawn_page(body: String) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Shutdown, TcpListener};
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(_) => return 0,
+    };
+    let port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(_) => return 0,
+    };
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let body = body.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                if let Ok(cloned) = stream.try_clone() {
+                    let mut reader = BufReader::new(cloned);
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line == "\r\n" || line == "\n" {
+                            break;
+                        }
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
+            });
+        }
+    });
+    port
+}
+
+/// Check whether the browser can put a cross-site frame in its own process.
+///
+/// The answer is measured, not assumed: a parent page on `localhost` embeds
+/// a frame from `127.0.0.1`, and the browser is asked for its target list.
+/// A frame that got its own target was separated into another process.
+async fn cross_site_frame_check(chrome_path: &std::path::Path) -> Check {
+    use flashbrowse_cdp::protocol::target;
+
+    let child_port =
+        spawn_page("<!doctype html><html><body><p>Child frame</p></body></html>".to_string());
+    if child_port == 0 {
+        return Check {
+            name: "cross-site-frames",
+            ok: false,
+            level: "warn",
+            detail: "could not start a local test server, so the check could not run".to_string(),
+        };
+    }
+    let parent = format!(
+        "<!doctype html><html><body><iframe style=\"width:200px;height:80px\" \
+src=\"http://127.0.0.1:{child_port}/child\"></iframe></body></html>"
+    );
+    let parent_port = spawn_page(parent);
+    if parent_port == 0 {
+        return Check {
+            name: "cross-site-frames",
+            ok: false,
+            level: "warn",
+            detail: "could not start a local test server, so the check could not run".to_string(),
+        };
+    }
+
+    let mut session = match EngineSession::launch(EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Chrome,
+            chrome_path: Some(chrome_path.to_path_buf()),
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    })
+    .await
+    {
+        Ok(session) => session,
+        Err(error) => {
+            return Check {
+                name: "cross-site-frames",
+                ok: false,
+                level: "warn",
+                detail: format!("the browser session could not start: {error}"),
+            };
+        }
+    };
+    let url = format!("http://localhost:{parent_port}/");
+    if let Err(error) = session.open(&url).await {
+        session.shutdown().await;
+        return Check {
+            name: "cross-site-frames",
+            ok: false,
+            level: "warn",
+            detail: format!("the test page could not be opened: {error}"),
+        };
+    }
+
+    let Some(client) = session.client() else {
+        session.shutdown().await;
+        return Check {
+            name: "cross-site-frames",
+            ok: false,
+            level: "warn",
+            detail: "this engine exposes no browser target list, so the check could not run"
+                .to_string(),
+        };
+    };
+    let deadline = std::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(5))
+        .unwrap_or(std::time::Instant::now());
+    let mut separated = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(targets) = target::get_targets(&client).await {
+            if targets
+                .target_infos
+                .iter()
+                .any(|info| info.kind == "iframe" && info.url.contains("/child"))
+            {
+                separated = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    session.shutdown().await;
+
+    if separated {
+        Check {
+            name: "cross-site-frames",
+            ok: true,
+            level: "ok",
+            detail: "a cross-site frame is separated into its own process, so its content is addressable"
+                .to_string(),
+        }
+    } else {
+        Check {
+            name: "cross-site-frames",
+            ok: false,
+            level: "warn",
+            detail: format!(
+                "{} keeps a cross-site frame in the parent process, so its content cannot be \
+addressed. Install the full build with 'flashbrowse setup --chrome full' and run with \
+FLASHBROWSE_CHROME_VARIANT=full.",
+                build_kind(chrome_path)
+            ),
+        }
     }
 }
 
@@ -159,27 +346,57 @@ pub async fn run(
     firefox_path: Option<PathBuf>,
     wss_ca_file: Option<&std::path::Path>,
     wss_insecure: bool,
+    chrome_variant: Option<flashbrowse_cdp::ChromeVariant>,
 ) -> anyhow::Result<bool> {
     let mut checks: Vec<Check> = Vec::new();
 
     // --- browsers --------------------------------------------------------
-    checks.push(chromium_check(chrome_path.as_ref(), engine == BrowserEngine::Chrome).await);
+    let chromium = chromium_check(
+        chrome_path.as_ref(),
+        engine == BrowserEngine::Chrome,
+        chrome_variant,
+    )
+    .await;
+    checks.push(chromium.clone());
     checks.push(firefox_check(firefox_path.as_ref(), engine == BrowserEngine::Firefox).await);
 
+    // The cross-site frame check needs a browser, so it runs only when one
+    // was found and the Chrome engine is the one in use.
+    if engine == BrowserEngine::Chrome {
+        if let Ok(path) = flashbrowse_cdp::find_chrome_for(chrome_path.as_ref(), chrome_variant) {
+            checks.push(cross_site_frame_check(&path).await);
+        }
+    }
+
     // --- managed install -------------------------------------------------
-    let managed = super::setup::managed_chrome_dir();
-    let managed_ok = managed.join("chrome-headless-shell").is_file()
-        || managed.join("chrome-headless-shell.exe").is_file();
+    let shell_root = super::setup::managed_chrome_dir(flashbrowse_cdp::ChromeVariant::Shell);
+    let full_root = super::setup::managed_chrome_dir(flashbrowse_cdp::ChromeVariant::Full);
+    let shell_ok =
+        super::setup::find_managed_binary(flashbrowse_cdp::ChromeVariant::Shell).is_some();
+    let full_ok = super::setup::find_managed_binary(flashbrowse_cdp::ChromeVariant::Full).is_some();
     checks.push(Check {
         name: "managed-chrome",
         ok: true,
-        level: if managed_ok { "ok" } else { "warn" },
-        detail: if managed_ok {
-            format!("installed at {}", managed.display())
+        level: if shell_ok || full_ok { "ok" } else { "warn" },
+        detail: if shell_ok || full_ok {
+            format!(
+                "shell: {}; full: {}",
+                if shell_ok {
+                    "installed"
+                } else {
+                    "not installed"
+                },
+                if full_ok {
+                    "installed"
+                } else {
+                    "not installed"
+                }
+            )
         } else {
             format!(
-                "not installed ({}); system Chrome will be used",
-                managed.display()
+                "not installed (shell: {}, full: {}); system Chrome will be used",
+                shell_root.display(),
+                full_root.display()
             )
         },
     });
@@ -563,7 +780,7 @@ mod tests {
         .expect("write fake browser");
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
-        let check = chromium_check(Some(&fake), true).await;
+        let check = chromium_check(Some(&fake), true, None).await;
         assert!(!check.ok, "version-only stub must fail the browser check");
         assert!(check.detail.contains(fake.to_string_lossy().as_ref()));
         assert!(check.detail.contains("could not start a browser session"));

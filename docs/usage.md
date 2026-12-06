@@ -8,7 +8,8 @@ provided by its MCP server. For repository structure, see
 ## Commands
 
 ```text
-flashbrowse setup                    # download managed Chrome-for-Testing (~100-126 MB by platform)
+flashbrowse setup                    # download managed Chrome-for-Testing headless shell (~100-126 MB)
+flashbrowse setup --chrome full      # download the full Chrome for Testing build (~200 MB)
 flashbrowse open <url>               # compressed action tree (ephemeral browser)
 flashbrowse open <url> --session-id s1   # ...and keep the browser alive
 flashbrowse open <url> --engine firefox  # use an installed Firefox via WebDriver BiDi
@@ -29,8 +30,8 @@ flashbrowse update --check           # check only, do not install
 ```
 
 Global flags: `--engine chrome|firefox`, `--chrome-path <p>`,
-`--firefox-path <p>`, `--text-only`, `--full-render`,
-`--resource-policy agent-default|text-only|full-render`,
+`--firefox-path <p>`, `--chrome-variant shell|full`, `--text-only`,
+`--full-render`, `--resource-policy agent-default|text-only|full-render`,
 `--stealth-profile host-native|windows`, `--verbose`,
 `--log-format text|json`.
 
@@ -75,6 +76,28 @@ environment variable to use a browser outside the usual locations. Set
 `FLASHBROWSE_PREFER_MANAGED=1` to check the managed installation before Chrome
 on `PATH`. Run `flashbrowse setup` only when no suitable Chrome installation
 is available.
+
+**Two Chrome builds.** The managed install comes in two sizes, in two
+directories that never overwrite each other:
+
+| build | directory | size | cross-site iframe |
+| --- | --- | --- | --- |
+| `chrome-headless-shell` | `~/.cache/flashbrowse/chrome/` | ~100-126 MB | stays in the parent process |
+| full Chrome for Testing | `~/.cache/flashbrowse/chrome-full/` | ~200 MB | gets its own process |
+
+`flashbrowse setup` downloads the headless shell and
+`flashbrowse setup --chrome full` downloads the full build. The full build
+is the one that can read a cross-site iframe, because only it separates the
+frame into its own renderer process.
+
+Pick the build at runtime with `--chrome-variant shell|full` or the
+`FLASHBROWSE_CHROME_VARIANT` environment variable (the flag and the
+variable accept the same names). With `full`, the managed full Chrome is
+preferred and a system Chrome is used when it is not installed; the headless
+shell is never used for it, because it cannot do what the full build does.
+An explicit `--chrome-path` or `CHROME_PATH` always wins over the
+preference. `flashbrowse doctor` reports which build is in use and measures
+whether it separates a cross-site frame.
 
 ## Existing browser profiles and file transfer
 
@@ -434,6 +457,61 @@ launch flag. `browser_emulate` reads the page back and says what it reports,
 so a caller is never told a count the page does not see. The touch support
 itself is real: `(pointer: coarse)` matches and a `tap` delivers touch
 events.
+
+## Cross-site iframes
+
+A cross-site iframe runs in its own renderer process. The frame tree of the
+page session does not list it, so a walk that starts from that tree can never
+see it. flashbrowse reads such a frame from its own session and splices its
+content under the `<iframe>` element, so the content of a cross-site frame
+has action IDs like any other element, in document order.
+
+The frames of a page are found four ways, and every candidate has to prove it
+belongs to the page:
+
+- the frame tree of the page session, for the frames that share its process,
+- the frame events the page emits (`Page.frameAttached` and its siblings),
+- the target list, where an out-of-process frame is a target of type `iframe`
+  whose id is the frame id,
+- the accessibility tree of the page, where an `<iframe>` element names the
+  frame it owns.
+
+A frame of another page that reaches the walk is dropped without being
+counted: the page session has no owner element for it.
+
+**What the tree says about frames.** A frame the walk could not read, a frame
+beyond the 32 frame cap, a frame that is still loading and a frame that never
+loaded are all stated in the tree, for example:
+
+```
+[flashbrowse: 2 child frame(s) not in this tree (1 could not be read, 0 beyond the 32 frame cap, 1 still loading, 0 empty)]
+```
+
+A frame that has not loaded yet keeps the page from settling, so `browser_open`
+waits for it; the wait is bounded, and a frame that never loads is reported
+instead of being left out in silence.
+
+**Engine support.** A frame only leaves the parent process in a browser with
+renderer process separation: the full Chrome, not the managed
+`chrome-headless-shell`. On a browser without it the frame stays in-process
+and the existing path reads it. `crates/flashbrowse-core/tests/oopif.rs`
+covers the tree, a click, a fill and a select inside a cross-site frame, and
+skips with the name of the browser when the build cannot isolate the frame.
+
+**Getting a build that can isolate a frame.** The managed browser flashbrowse
+installs is `chrome-headless-shell`, which has no renderer process
+separation. Install the full Chrome for Testing build and select it:
+
+```text
+flashbrowse setup --chrome full
+FLASHBROWSE_CHROME_VARIANT=full flashbrowse open https://example.com
+```
+
+`flashbrowse doctor` says which build is in use and measures the separation
+directly: it loads a page whose frame comes from another site and asks the
+browser for its target list. A frame that got its own target was separated.
+When the browser in use cannot separate the frame, the check says so and
+names the build.
 
 ## Tabs, forms, and accessibility trees
 

@@ -54,6 +54,7 @@ use bidi::BidiSession;
 use settling::NetActivity;
 
 pub use cookies::{CookieAction, CookieInfo, CookieSpec, StorageAction, StorageArea};
+pub use flashbrowse_cdp::launcher::ChromeVariant;
 pub use media_emulation::{
     ColorScheme, ForcedColors, MediaEmulation, ReducedMotion, TouchEmulation,
 };
@@ -327,6 +328,11 @@ pub struct SessionConfig {
     pub mcp_file_root: Option<PathBuf>,
     /// Stealth User-Agent/platform/Client-Hints profile (`host-native` default).
     pub stealth_profile: StealthProfile,
+    /// Insist on one Chromium build (`None` keeps the default order).
+    ///
+    /// The full Chrome build separates a cross-site frame into its own
+    /// process; the headless shell keeps it in the parent process.
+    pub chrome_variant: Option<ChromeVariant>,
     /// Media, offline and touch overrides to apply to the session.
     ///
     /// They belong to the browser session, not to the page, so they are

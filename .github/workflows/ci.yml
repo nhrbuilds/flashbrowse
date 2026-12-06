@@ -93,8 +93,11 @@ jobs:
         with:
           path: |
             ~/.cache/flashbrowse/chrome
+            ~/.cache/flashbrowse/chrome-full
             ~/Library/Caches/flashbrowse/chrome
+            ~/Library/Caches/flashbrowse/chrome-full
             ~/AppData/Local/flashbrowse/chrome
+            ~/AppData/Local/flashbrowse/chrome-full
           key: chrome-${{ matrix.os }}-${{ steps.cft.outputs.version }}
 
       # `setup` is idempotent: with a warm cache it prints "already installed"
@@ -112,8 +115,11 @@ jobs:
         with:
           path: |
             ~/.cache/flashbrowse/chrome
+            ~/.cache/flashbrowse/chrome-full
             ~/Library/Caches/flashbrowse/chrome
+            ~/Library/Caches/flashbrowse/chrome-full
             ~/AppData/Local/flashbrowse/chrome
+            ~/AppData/Local/flashbrowse/chrome-full
           key: chrome-${{ matrix.os }}-${{ steps.cft.outputs.version }}
 
       - name: Verify browser provisioning
@@ -151,58 +157,29 @@ jobs:
         env:
           FIREFOX_PATH: ${{ steps.firefox.outputs.firefox-path }}
 
-      # --- out-of-process iframe assertion (full Chrome) -------------------
+      # --- out-of-process iframe assertions (full Chrome) ------------------
       # The managed browser flashbrowse installs is chrome-headless-shell, which
       # has no renderer process separation, so there a cross-site frame stays
       # in the parent process and the out-of-process premise of
-      # select_limitations::an_out_of_process_iframe_is_absent_from_the_tree
-      # cannot hold. The Ubuntu leg runs the full system Chrome and asserts it
-      # there. This step gives macOS and Windows the same coverage by running
-      # that one test against the full Chrome-for-Testing build of the same
-      # pinned version, while the suite above keeps running on the managed
-      # browser flashbrowse ships.
+      # select_limitations::an_out_of_process_iframe_is_addressable and of
+      # tests/oopif.rs cannot hold. The Ubuntu leg runs the full system Chrome
+      # and asserts them there. This step gives macOS and Windows the same
+      # coverage by running them against the full Chrome-for-Testing build of
+      # the same pinned version, while the suite above keeps running on the
+      # managed browser flashbrowse ships.
       - name: Provision full Chrome (out-of-process iframe test)
         id: full-chrome
         if: matrix.os != 'ubuntu-latest'
         shell: bash
-        run: |
-          set -euo pipefail
-          work="$PWD/.full-chrome"
-          mkdir -p "$work"
-          cd "$work"
-          curl -fsSL --retry 3 "${{ steps.cft.outputs.chrome_url }}" -o chrome.zip
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            powershell -NoProfile -Command "Expand-Archive -LiteralPath 'chrome.zip' -DestinationPath 'out' -Force"
-          else
-            unzip -q chrome.zip -d out
-          fi
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            bin="$(find out -type f -name 'chrome.exe' -print -quit)"
-          else
-            bin="$(find out -type f -path '*Contents/MacOS/Google Chrome for Testing' -print -quit)"
-          fi
-          if [[ -z "$bin" ]]; then
-            echo "the full Chrome binary was not found under $work" >&2
-            exit 1
-          fi
-          full="$PWD/$bin"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            full="$(cygpath -w "$full")"
-          fi
-          chmod +x "$full" 2>/dev/null || true
-          echo "path=$full" >> "$GITHUB_OUTPUT"
-          echo "Full Chrome for the iframe test: $full"
+        run: cargo run --release --bin flashbrowse -- setup --chrome full
+        env:
+          FLASHBROWSE_CHROME_VERSION: ${{ steps.cft.outputs.version }}
 
       - name: Out-of-process iframe test (full Chrome)
         if: matrix.os != 'ubuntu-latest'
-        run: cargo test -p flashbrowse-core --test select_limitations
+        run: cargo test -p flashbrowse-core --test select_limitations --test oopif
         env:
-          CHROME_PATH: ${{ steps.full-chrome.outputs.path }}
-
-      - name: Remove the full Chrome copy
-        if: matrix.os != 'ubuntu-latest' && always()
-        shell: bash
-        run: rm -rf "$PWD/.full-chrome"
+          FLASHBROWSE_CHROME_VARIANT: full
 
       - run: cargo test --release -p flashbrowse-cli --test mcp_malformed_smoke
 

@@ -61,5 +61,8 @@ pub mod transport;
 
 pub use error::CdpError;
 pub use events::{EventEmitter, EventEnvelope};
-pub use launcher::{find_chrome, launch_chrome, ChromeProcess, LaunchOptions};
+pub use launcher::{
+    find_chrome, find_chrome_for, find_managed_binary, launch_chrome, managed_chrome_base,
+    managed_chrome_paths, managed_chrome_root, ChromeProcess, ChromeVariant, LaunchOptions,
+};
 pub use transport::CdpClient;
