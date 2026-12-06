@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+flashbrowse-tls = { path = "../flashbrowse-tls" }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
@@ -31,6 +32,8 @@ test-support = []
 
 [dev-dependencies]
 anyhow = { workspace = true }
+# The `wss://` tests need the local TLS server of the TLS crate.
+flashbrowse-tls = { path = "../flashbrowse-tls", features = ["test-support"] }
 # The integration tests drive a real runtime and a real pipe, so the default
 # features are enough. `test-util` was tried for the CALL_TIMEOUT test and
 # removed: `CdpClient::send` runs on this crate's own global runtime, so a

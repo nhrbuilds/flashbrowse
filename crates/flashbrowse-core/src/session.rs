@@ -272,12 +272,78 @@ pub struct SessionConfig {
     pub user_data_dir: Option<PathBuf>,
     /// Attach to an existing Chrome debugging endpoint instead of launching.
     pub cdp_url: Option<String>,
+    /// Extra certificate authorities for an encrypted `wss://` endpoint.
+    pub wss_ca_file: Option<PathBuf>,
+    /// Accept any certificate for an encrypted `wss://` endpoint.
+    ///
+    /// This switches the authentication of the server off, so it belongs to
+    /// a self-signed development endpoint and nowhere else.
+    pub wss_insecure: bool,
     /// Root directory allowed for MCP storage-state files.
     pub storage_state_root: Option<PathBuf>,
     /// Root for MCP upload inputs and browser downloads.
     pub mcp_file_root: Option<PathBuf>,
     /// Stealth User-Agent/platform/Client-Hints profile (`host-native` default).
     pub stealth_profile: StealthProfile,
+}
+
+impl SessionConfig {
+    /// The trust configuration for an encrypted endpoint.
+    pub fn tls_options(&self) -> flashbrowse_tls::TlsOptions {
+        flashbrowse_tls::TlsOptions {
+            ca_file: self.wss_ca_file.clone(),
+            insecure: self.wss_insecure,
+        }
+    }
+
+    /// Check the trust configuration of an encrypted endpoint.
+    pub fn validate_tls(&self) -> Result<(), CoreError> {
+        if let Some(path) = &self.wss_ca_file {
+            if !path.is_file() {
+                return Err(CoreError::NavigationFailed(format!(
+                    "the CA file {} does not exist",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Record one attach operation in the metrics trail.
+///
+/// The endpoint is redacted, and the insecure mode is recorded so a reader can
+/// tell later that the server was not authenticated.
+pub(crate) fn record_attach(url: &str, started: std::time::Instant, insecure: bool) {
+    crate::observability::record_op_with_extras(
+        "attach",
+        url,
+        started,
+        None,
+        true,
+        None,
+        crate::observability::RecordExtras {
+            settle: None,
+            coverage: None,
+            tls_insecure: insecure,
+        },
+    );
+}
+
+/// Warn once that the certificate validation of an endpoint is switched off.
+///
+/// The warning names the host, so a reader can tell which endpoint is not
+/// authenticated.
+pub(crate) fn warn_insecure_tls(url: &str, insecure: bool) {
+    if !insecure {
+        return;
+    }
+    let host = flashbrowse_tls::host_of(url).unwrap_or_else(|| "the endpoint".to_string());
+    tracing::warn!(
+        target: "flashbrowse_core::session",
+        host,
+        "certificate validation is disabled for this endpoint (--wss-insecure)"
+    );
 }
 
 /// Engine-aware configuration that keeps Firefox options out of SessionConfig.
@@ -291,6 +357,7 @@ pub struct EngineSessionConfig {
 impl EngineSessionConfig {
     /// Validate the selected browser engine and attachment flags.
     pub fn validate_engine(&self) -> Result<(), CoreError> {
+        self.base.validate_tls()?;
         if self.base.cdp_url.is_some() && self.bidi_url.is_some() {
             return Err(CoreError::NavigationFailed(
                 "--cdp-url and --bidi-url cannot be used together".into(),
@@ -464,6 +531,7 @@ fn install_download_tracker(
 impl SessionConfig {
     /// Validate that this legacy configuration can launch or attach Chrome.
     pub fn validate_engine(&self) -> Result<(), CoreError> {
+        self.validate_tls()?;
         if self.engine != BrowserEngine::Chrome {
             return Err(CoreError::UnsupportedEngine(format!(
                 "{} (chrome only today)",

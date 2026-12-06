@@ -45,6 +45,7 @@ pub mod url_norm;
 pub use engine::BrowserEngine;
 #[doc(hidden)]
 pub use flashbrowse_cdp::runtime as async_runtime;
+pub use flashbrowse_tls::has_credentials;
 pub use marks::{MarkBox, MarkTransform, MarkedScreenshot};
 pub use observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 pub use resource_policy::ResourcePolicy;

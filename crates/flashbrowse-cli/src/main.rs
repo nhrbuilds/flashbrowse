@@ -153,6 +153,18 @@ fn env_text_only() -> bool {
         .unwrap_or(false)
 }
 
+/// Parse `FLASHBROWSE_WSS_INSECURE` truthy values (`1|true|yes|on`).
+fn env_wss_insecure() -> bool {
+    std::env::var("FLASHBROWSE_WSS_INSECURE")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 #[derive(Debug, Parser)]
 #[command(name = "flashbrowse", version, about)]
 struct Cli {
@@ -186,6 +198,21 @@ struct Cli {
     /// Stealth User-Agent/platform/Client-Hints profile: `host-native` (default) or `windows`.
     #[arg(long, global = true, default_value = "host-native", value_parser = ["host-native", "windows"])]
     stealth_profile: String,
+
+    /// Extra certificate authorities for an encrypted `wss://` endpoint.
+    ///
+    /// The file is a PEM bundle. The certificates are trusted in addition to
+    /// the system roots and the bundled web roots.
+    #[arg(long, global = true, env = "FLASHBROWSE_WSS_CA_FILE")]
+    wss_ca_file: Option<PathBuf>,
+
+    /// Accept any certificate for an encrypted `wss://` endpoint.
+    ///
+    /// This switches the authentication of the server off, so it belongs to a
+    /// self-signed development endpoint and nowhere else. The endpoint is
+    /// never downgraded to a plain `ws://` connection.
+    #[arg(long, global = true)]
+    wss_insecure: bool,
 
     /// Enable debug logging to stderr.
     #[arg(short, long, global = true)]
@@ -449,6 +476,8 @@ async fn run_cli() -> anyhow::Result<()> {
             chrome_path: cli.chrome_path.clone(),
             resource_policy,
             stealth_profile,
+            wss_ca_file: cli.wss_ca_file.clone(),
+            wss_insecure: cli.wss_insecure || env_wss_insecure(),
             ..Default::default()
         },
         firefox_path: cli.firefox_path.clone(),
@@ -512,8 +541,15 @@ async fn run_cli() -> anyhow::Result<()> {
             Commands::Bench { urls } => commands::bench::run(urls, base_config).await,
             Commands::Setup { force } => commands::setup::run(force).await,
             Commands::Doctor { json } => {
-                let ok =
-                    commands::doctor::run(json, engine, cli.chrome_path, cli.firefox_path).await?;
+                let ok = commands::doctor::run(
+                    json,
+                    engine,
+                    cli.chrome_path,
+                    cli.firefox_path,
+                    cli.wss_ca_file.as_deref(),
+                    cli.wss_insecure || env_wss_insecure(),
+                )
+                .await?;
                 if !ok {
                     std::process::exit(1);
                 }

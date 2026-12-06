@@ -143,6 +143,7 @@ pub async fn run(
                 observability::RecordExtras {
                     settle: None,
                     coverage: Some(doc.coverage.clone()),
+                    tls_insecure: false,
                 },
             );
             return Err(anyhow::anyhow!(msg));
@@ -159,6 +160,7 @@ pub async fn run(
         observability::RecordExtras {
             settle: None,
             coverage,
+            tls_insecure: false,
         },
     );
     Ok(())

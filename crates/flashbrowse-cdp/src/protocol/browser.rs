@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CdpError;
 use crate::transport::CdpClient;
+use flashbrowse_tls::{ca_certificates, redact_url, TlsOptions};
 
 /// Empty params for `Browser.getVersion`.
 #[derive(Debug, Default, Serialize)]
@@ -34,40 +35,53 @@ pub async fn get_version(client: &CdpClient) -> Result<GetVersionResponse, CdpEr
 /// Resolve a Chrome debugging endpoint (`http(s)://host[:port]`) or accept a
 /// direct `ws(s)://` browser WebSocket URL.
 pub async fn resolve_websocket_url(endpoint: &str) -> Result<String, CdpError> {
-    crate::runtime::run(resolve_websocket_url_inner(endpoint)).await?
+    crate::runtime::run(resolve_websocket_url_inner(
+        endpoint,
+        &TlsOptions::default(),
+    ))
+    .await?
 }
 
-async fn resolve_websocket_url_inner(endpoint: &str) -> Result<String, CdpError> {
+/// Resolve an endpoint with an explicit trust configuration.
+///
+/// The discovery request shares the trust of the WebSocket handshake, so an
+/// endpoint with a private certificate is accepted in both steps or in
+/// neither.
+pub async fn resolve_websocket_url_with_tls(
+    endpoint: &str,
+    tls: &TlsOptions,
+) -> Result<String, CdpError> {
+    crate::runtime::run(resolve_websocket_url_inner(endpoint, tls)).await?
+}
+
+async fn resolve_websocket_url_inner(endpoint: &str, tls: &TlsOptions) -> Result<String, CdpError> {
     if endpoint.starts_with("ws://") || endpoint.starts_with("wss://") {
         return Ok(endpoint.to_string());
     }
     let trimmed = endpoint.trim_end_matches('/');
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err(CdpError::InvalidCdpEndpoint {
-            endpoint: endpoint.to_string(),
+            endpoint: redact_url(endpoint),
             detail: "expected http(s) debugging address or ws(s) browser URL".into(),
         });
     }
     let url = format!("{trimmed}/json/version");
-    let client =
-        reqwest::Client::builder()
-            .build()
-            .map_err(|error| CdpError::InvalidCdpEndpoint {
-                endpoint: endpoint.to_string(),
-                detail: error.to_string(),
-            })?;
+    let client = discovery_client(tls).map_err(|error| CdpError::InvalidCdpEndpoint {
+        endpoint: redact_url(endpoint),
+        detail: error.to_string(),
+    })?;
     crate::transport::require_runtime()?;
     let response = client
         .get(&url)
         .send()
         .await
         .map_err(|error| CdpError::InvalidCdpEndpoint {
-            endpoint: endpoint.to_string(),
+            endpoint: redact_url(endpoint),
             detail: error.to_string(),
         })?;
     if !response.status().is_success() {
         return Err(CdpError::InvalidCdpEndpoint {
-            endpoint: endpoint.to_string(),
+            endpoint: redact_url(endpoint),
             detail: format!("debug endpoint returned HTTP {}", response.status()),
         });
     }
@@ -76,7 +90,7 @@ async fn resolve_websocket_url_inner(endpoint: &str) -> Result<String, CdpError>
             .json()
             .await
             .map_err(|error| CdpError::InvalidCdpEndpoint {
-                endpoint: endpoint.to_string(),
+                endpoint: redact_url(endpoint),
                 detail: format!("invalid /json/version response: {error}"),
             })?;
     value
@@ -85,8 +99,35 @@ async fn resolve_websocket_url_inner(endpoint: &str) -> Result<String, CdpError>
         .filter(|url| url.starts_with("ws://") || url.starts_with("wss://"))
         .map(str::to_string)
         .ok_or_else(|| CdpError::InvalidCdpEndpoint {
-            endpoint: endpoint.to_string(),
+            endpoint: redact_url(endpoint),
             detail: "response has no browser WebSocket URL".into(),
+        })
+}
+
+/// Build the HTTP client for the debugging endpoint discovery.
+///
+/// It shares the trust configuration with the WebSocket handshake, so a
+/// private certificate is accepted in both steps or in neither.
+fn discovery_client(tls: &TlsOptions) -> Result<reqwest::Client, flashbrowse_tls::TlsError> {
+    let mut builder = reqwest::Client::builder();
+    if let Some(path) = tls.ca_file.as_deref() {
+        for certificate in ca_certificates(path)? {
+            let certificate =
+                reqwest::Certificate::from_der(certificate.as_ref()).map_err(|error| {
+                    flashbrowse_tls::TlsError::Config {
+                        detail: error.to_string(),
+                    }
+                })?;
+            builder = builder.add_root_certificate(certificate);
+        }
+    }
+    if tls.insecure {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    builder
+        .build()
+        .map_err(|error| flashbrowse_tls::TlsError::Config {
+            detail: error.to_string(),
         })
 }
 

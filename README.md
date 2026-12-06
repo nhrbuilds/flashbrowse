@@ -66,6 +66,13 @@ Or install from this repository with Cargo:
 cargo install --locked --git https://github.com/nhrbuilds/flashbrowse flashbrowse-cli
 ```
 
+An encrypted endpoint is supported on both `--cdp-url` and `--bidi-url`. Its
+certificate is validated against the system roots, the bundled web roots and an
+optional certificate authority file (`--wss-ca-file <path>`, or
+`FLASHBROWSE_WSS_CA_FILE`). `--wss-insecure` accepts any certificate and any
+host name; it switches the authentication of the server off, it is named in a
+warning on stderr, and the metrics trail records `tls_insecure: true`.
+
 flashbrowse is not published on crates.io, npm, or Homebrew.
 
 See the [official documentation](https://nhrdev.com/flashbrowse/docs) or the repository
@@ -324,12 +331,12 @@ release that carries the change.
 - **Media, offline and touch emulation.** Color scheme, reduced motion and
   forced colors, an offline network state, and touch emulation with a tap
   action for mobile sites.
-- **Encrypted WebSocket endpoints.** `--cdp-url` and `--bidi-url` speak plain
-  `ws://` only, so a browser on another machine whose host supplies `wss://`
-  cannot be attached at all. Enable a certificate validating TLS backend for
-  `wss://` on both flags, cover the handshake with a test server that
-  terminates TLS in the suite, and keep the release build starting on every
-  platform we ship.
+- **Encrypted WebSocket endpoints.** `--cdp-url` and `--bidi-url` speak
+  plain `ws://` only, so a browser on another machine whose host supplies
+  `wss://` cannot be attached at all. A certificate validating TLS backend for
+  `wss://` arrives on both flags in 1.8.0, with an explicit
+  `--wss-insecure` opt-in for a self-signed development endpoint and a
+  handshake covered by a test server that terminates TLS.
 
 Not planned for 1.8.0: video recording, tracing and action recording,
 arbitrary server-side code execution, and a device descriptor registry.

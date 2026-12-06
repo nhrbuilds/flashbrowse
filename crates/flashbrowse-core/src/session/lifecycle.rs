@@ -9,8 +9,11 @@ impl CdpSession {
     async fn launch_inner(config: SessionConfig) -> Result<Self, CoreError> {
         config.validate_engine()?;
         if let Some(endpoint) = config.cdp_url.as_deref() {
-            let ws_url =
-                flashbrowse_cdp::protocol::browser::resolve_websocket_url(endpoint).await?;
+            let ws_url = flashbrowse_cdp::protocol::browser::resolve_websocket_url_with_tls(
+                endpoint,
+                &config.tls_options(),
+            )
+            .await?;
             return Self::attach(ws_url, None, &config).await;
         }
         let (chrome, client) = flashbrowse_cdp::launcher::launch_connected_chrome(LaunchOptions {
@@ -154,7 +157,10 @@ impl CdpSession {
         config: &SessionConfig,
     ) -> Result<Self, CoreError> {
         config.validate_engine()?;
-        let client = Arc::new(CdpClient::connect(&ws_url).await?);
+        warn_insecure_tls(&ws_url, config.wss_insecure);
+        let started = std::time::Instant::now();
+        let client = Arc::new(CdpClient::connect_with_tls(&ws_url, &config.tls_options()).await?);
+        record_attach(&ws_url, started, config.wss_insecure);
         Self::attach_with_client(client, ws_url, target_id, config).await
     }
 

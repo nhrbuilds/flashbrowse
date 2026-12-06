@@ -1,4 +1,28 @@
 use super::*;
+use crate::session::{record_attach, warn_insecure_tls};
+use url::Url;
+
+/// Join the WebDriver BiDi session path onto an endpoint.
+///
+/// The session segment is added only when the endpoint carries no path of its
+/// own. A hosted endpoint keeps its own path, its query and its credentials,
+/// so appending to it would corrupt the URL.
+pub(in crate::session) fn bidi_session_url(ws_url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(ws_url) else {
+        // A URL the parser rejects keeps the previous behaviour.
+        let trimmed = ws_url.trim_end_matches('/');
+        return if trimmed.ends_with("/session") {
+            ws_url.to_string()
+        } else {
+            format!("{trimmed}/session")
+        };
+    };
+    let path = parsed.path().to_string();
+    if path.is_empty() || path == "/" {
+        parsed.set_path("/session");
+    }
+    parsed.to_string()
+}
 
 impl BidiSession {
     pub(in crate::session) async fn launch(config: EngineSessionConfig) -> Result<Self, CoreError> {
@@ -35,12 +59,13 @@ impl BidiSession {
         config: &EngineSessionConfig,
     ) -> Result<Self, CoreError> {
         config.validate_engine()?;
-        let normalized_ws = if ws_url.trim_end_matches('/').ends_with("/session") {
-            ws_url
-        } else {
-            format!("{}/session", ws_url.trim_end_matches('/'))
-        };
-        let client = Arc::new(BidiClient::connect(&normalized_ws).await?);
+        let normalized_ws = bidi_session_url(&ws_url);
+        warn_insecure_tls(&normalized_ws, config.base.wss_insecure);
+        let started = std::time::Instant::now();
+        let client = Arc::new(
+            BidiClient::connect_with_tls(&normalized_ws, &config.base.tls_options()).await?,
+        );
+        record_attach(&normalized_ws, started, config.base.wss_insecure);
         Self::setup_session(
             None,
             client,
@@ -1137,6 +1162,34 @@ Connection: close
         assert!(
             navigated.is_ok(),
             "a blocked request of an untracked context must be answered, got {navigated:?}"
+        );
+    }
+
+    #[test]
+    fn the_session_segment_is_added_only_to_an_endpoint_without_a_path() {
+        assert_eq!(
+            super::bidi_session_url("ws://127.0.0.1:9222"),
+            "ws://127.0.0.1:9222/session"
+        );
+        assert_eq!(
+            super::bidi_session_url("ws://127.0.0.1:9222/"),
+            "ws://127.0.0.1:9222/session"
+        );
+        assert_eq!(
+            super::bidi_session_url("ws://127.0.0.1:9222/session"),
+            "ws://127.0.0.1:9222/session"
+        );
+    }
+
+    #[test]
+    fn an_endpoint_with_its_own_path_keeps_it() {
+        assert_eq!(
+            super::bidi_session_url("wss://host.example/bidi?token=abc"),
+            "wss://host.example/bidi?token=abc"
+        );
+        assert_eq!(
+            super::bidi_session_url("wss://user:pass@host.example/bidi"),
+            "wss://user:pass@host.example/bidi"
         );
     }
 

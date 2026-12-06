@@ -157,6 +157,8 @@ pub async fn run(
     engine: BrowserEngine,
     chrome_path: Option<PathBuf>,
     firefox_path: Option<PathBuf>,
+    wss_ca_file: Option<&std::path::Path>,
+    wss_insecure: bool,
 ) -> anyhow::Result<bool> {
     let mut checks: Vec<Check> = Vec::new();
 
@@ -238,6 +240,36 @@ pub async fn run(
             ok: true,
             level: "warn",
             detail: "unknown".to_string(),
+        },
+    });
+
+    // --- encrypted endpoints ---------------------------------------------
+    // A CA file that cannot be read would fail every later handshake, so the
+    // doctor says so here rather than at the first connection.
+    let ca_file_unreadable = wss_ca_file.map(|path| !path.is_file()).unwrap_or(false);
+    checks.push(Check {
+        name: "tls-backend",
+        ok: !wss_insecure && !ca_file_unreadable,
+        level: if wss_insecure || ca_file_unreadable {
+            "warn"
+        } else {
+            "ok"
+        },
+        detail: if wss_insecure {
+            "certificate validation is DISABLED for wss:// endpoints (--wss-insecure)".to_string()
+        } else if let Some(path) = wss_ca_file.filter(|_| ca_file_unreadable) {
+            format!(
+                "the CA file {} cannot be read, so an encrypted endpoint would fail to connect",
+                path.display()
+            )
+        } else {
+            match wss_ca_file {
+                Some(path) => format!(
+                    "rustls with system roots, bundled web roots and the CA file {}",
+                    path.display()
+                ),
+                None => "rustls with system roots and bundled web roots".to_string(),
+            }
         },
     });
 

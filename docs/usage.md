@@ -81,15 +81,26 @@ is available.
 selected profile. Use `--cdp-url <http://host:port>` or a browser `ws://`
 endpoint to attach to an existing Chrome process. Attached browsers remain
 running when flashbrowse disconnects. The two options cannot be combined.
-The released builds speak plain WebSocket only, because the WebSocket
-dependency is compiled without a TLS backend. `--cdp-url` takes an `http://`,
-`https://` or `ws://` endpoint and `--bidi-url` takes a `ws://` endpoint. An
-encrypted `wss://` endpoint passes the URL checks and then fails the handshake
-with `TLS support not compiled in`; the same happens when an `http://` or
-`https://` debugging address answers with a `wss://` `webSocketDebuggerUrl`.
-Attach to a plain `ws://` endpoint, or publish the browser through a plain
-HTTP or WebSocket endpoint. A certificate validating TLS backend for `wss://`
-on both flags is planned for 1.8.0.
+Both flags speak plain and encrypted WebSockets. `--cdp-url` takes an
+`http://`, `https://`, `ws://` or `wss://` endpoint and `--bidi-url` takes a
+`ws://` or `wss://` endpoint. An encrypted endpoint keeps its scheme: it is
+never downgraded to a plain connection, so a failed handshake stays a failure.
+
+The certificate of an encrypted endpoint is validated against the system
+certificate roots, the bundled web roots and an optional certificate authority
+file. A private certificate is trusted with `--wss-ca-file <path>` (PEM bundle)
+or with the environment variable `FLASHBROWSE_WSS_CA_FILE`.
+
+`--wss-insecure` (or `FLASHBROWSE_WSS_INSECURE=1`) accepts any certificate
+and any host name. It switches the authentication of the server off, so it
+belongs to a self-signed development endpoint and nowhere else. The endpoint
+that is not authenticated is named in a warning on stderr, and the metrics
+trail records `tls_insecure: true` for the session. A `wss://` endpoint whose
+credentials appear in the URL is refused in a session file, because that file
+is plain text; pass the endpoint again instead of keeping the session.
+
+`flashbrowse doctor` reports the TLS backend and whether the certificate
+validation is disabled.
 The MCP server accepts the same flags:
 
 ```text

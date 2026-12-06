@@ -58,6 +58,17 @@ pub struct MetricRecord {
     /// Word coverage of a Markdown extraction (see [`Coverage`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<Coverage>,
+    /// `true` when the endpoint was attached without certificate validation.
+    ///
+    /// The insecure mode switches the authentication of the server off, so a
+    /// reader of the metrics trail has to be able to see that it was used.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tls_insecure: bool,
+}
+
+/// `false` is the default, so the field stays out of the record.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Wall-clock attribution of one `BrowserSession::open` settle.
@@ -139,7 +150,14 @@ impl MetricRecord {
             error: None,
             settle: None,
             coverage: None,
+            tls_insecure: false,
         }
+    }
+
+    /// Mark the record as attached without certificate validation.
+    pub fn with_tls_insecure(mut self, insecure: bool) -> Self {
+        self.tls_insecure = insecure;
+        self
     }
 
     /// Attach the settle breakdown (open operations only).
@@ -228,6 +246,7 @@ pub fn record_op_with_settle(
         RecordExtras {
             settle,
             coverage: None,
+            tls_insecure: false,
         },
     )
 }
@@ -239,6 +258,8 @@ pub struct RecordExtras {
     pub settle: Option<SettleBreakdown>,
     /// The word coverage of a Markdown extraction.
     pub coverage: Option<Coverage>,
+    /// `true` when the endpoint was attached without certificate validation.
+    pub tls_insecure: bool,
 }
 
 /// Like [`record_op`], with the extra facts a record can carry.
@@ -256,7 +277,9 @@ pub fn record_op_with_extras(
     extras: RecordExtras,
 ) -> MetricRecord {
     let ms = started.elapsed().as_millis() as u64;
-    let mut r = MetricRecord::new(op, target, ms);
+    // The target can be an endpoint with credentials, so it is redacted
+    // before it reaches the metrics trail.
+    let mut r = MetricRecord::new(op, &flashbrowse_tls::redact_url(target), ms);
     if let Some((chars, actions)) = payload {
         r = r.with_payload(chars, actions);
     }
@@ -265,6 +288,9 @@ pub fn record_op_with_extras(
     }
     if let Some(c) = extras.coverage {
         r = r.with_coverage(c);
+    }
+    if extras.tls_insecure {
+        r = r.with_tls_insecure(true);
     }
     if !ok {
         r = r.failed(error.unwrap_or_else(|| "unknown error".to_string()));

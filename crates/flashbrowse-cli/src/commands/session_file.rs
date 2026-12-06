@@ -93,6 +93,13 @@ pub fn write_session(
     target_url: Option<&str>,
 ) -> anyhow::Result<()> {
     let id = sanitized(id).ok_or_else(|| anyhow::anyhow!("invalid session id"))?;
+    // A credentialed endpoint must not be written to a plaintext file, so
+    // the session file refuses it and the endpoint is passed again instead.
+    if flashbrowse_core::has_credentials(&detached.browser_ws_url) {
+        anyhow::bail!(
+            "a credentialed endpoint cannot be stored in a session file; pass the endpoint again instead of keeping the session"
+        );
+    }
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -454,6 +461,24 @@ mod tests {
             r#"{{{schema}"browser_ws_url":"ws://127.0.0.1:1","target_id":"t","pid":1,"user_data_dir":"/tmp/p","owned_profile":true,"created_at":0}}"#
         ))
         .expect("deserialize session")
+    }
+
+    #[test]
+    fn a_credentialed_endpoint_is_refused_in_a_session_file() {
+        let detached = flashbrowse_core::EngineDetachedSession {
+            engine: flashbrowse_core::BrowserEngine::Chrome,
+            browser_ws_url: "wss://user:secret@example.com/devtools/browser/abc".to_string(),
+            target_id: "target".to_string(),
+            pid: 1,
+            user_data_dir: std::path::PathBuf::from("/tmp/flashbrowse-profile"),
+            resource_policy: flashbrowse_core::ResourcePolicy::AgentDefault,
+        };
+        let error = super::write_session("credtest", &detached, true, None)
+            .expect_err("a credentialed endpoint must not be stored");
+        assert!(
+            error.to_string().contains("credentialed endpoint"),
+            "{error}"
+        );
     }
 
     #[test]
