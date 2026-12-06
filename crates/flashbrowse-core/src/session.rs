@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::actions::fill::{backspace_event, escape_event, select_all_event};
 use crate::actions::{box_center, ScrollDirection};
-use crate::driver::{BrowserDriver, CdpDriver, FrameSession};
+use crate::driver::{BrowserDriver, CdpDriver, FrameRegistry, FrameSession, MAX_CHILD_FRAMES};
 use crate::engine::BrowserEngine;
 use crate::interceptor::{blocked_patterns, blocked_patterns_for_screenshot};
 use crate::markdown::{Coverage, ExtractionStats, MarkdownDocument, EXTRACT_SCRIPT};

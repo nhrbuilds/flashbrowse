@@ -9,7 +9,8 @@ use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
 use tokio::sync::OnceCell;
 
-use crate::driver::FrameSession;
+use crate::driver::frames::FrameRegistry;
+use crate::driver::{AxTree, FrameSession, FrameWalk, MAX_CHILD_FRAMES};
 use crate::interceptor;
 use crate::resource_policy::ResourcePolicy;
 use crate::CoreError;
@@ -266,16 +267,109 @@ async fn collect_clickable_non_aria_backends_inner(
     backends.into_iter().collect()
 }
 
+/// One child frame the walk may read.
+#[derive(Debug, Clone)]
+struct FrameCandidate {
+    frame_id: String,
+    /// The session the frame was auto-attached with, when it was.
+    session_id: Option<String>,
+    url: String,
+    /// The owner element, when the frame was found through the accessibility
+    /// tree of the page and the owner is therefore already known.
+    owner_backend: Option<i64>,
+    /// True when the parent frame tree lists the frame, which means the
+    /// parent process can read it. A frame the tree leaves out is out of
+    /// process, whatever its content is at this moment.
+    in_parent_tree: bool,
+}
+
+/// What reading one frame produced.
+#[derive(Debug)]
+enum FrameOutcome {
+    /// The frame belongs to this page and its content was read.
+    Walked {
+        nodes: Vec<accessibility::AXNode>,
+        session_id: String,
+        out_of_process: bool,
+    },
+    /// The frame belongs to this page and its content could not be read.
+    Failed(String),
+    /// The frame belongs to this page and has no content yet.
+    Pending,
+    /// The frame belongs to this page and had no content when the walk
+    /// stopped waiting for it.
+    Empty,
+    /// The frame belongs to another page.
+    NotOurs,
+}
+
+/// How long a frame may be seen without content before the walk stops
+/// waiting for it and reports it.
+///
+/// A frame that is loading commits within a moment; a frame that never
+/// commits must not make every later tree fetch wait for it.
+const PENDING_WAIT_MS: u64 = 2_000;
+
+/// True when a frame tree carries something a reader would see.
+///
+/// A frame whose document has not started answers with its root and a few
+/// structural nodes, none of which carries an accessible name. Requiring a
+/// name is what keeps a frame that is still loading from being spliced into
+/// the tree as an empty frame.
+fn frame_has_content(nodes: &[accessibility::AXNode]) -> bool {
+    nodes.iter().any(|node| {
+        if node.ignored {
+            return false;
+        }
+        let role = node
+            .role
+            .as_ref()
+            .map(|role| role.as_text().to_string())
+            .unwrap_or_default();
+        if role.eq_ignore_ascii_case("rootwebarea") {
+            return false;
+        }
+        node.name
+            .as_ref()
+            .map(|name| !name.as_text().trim().is_empty())
+            .unwrap_or(false)
+    })
+}
+
+/// A frame after its read, with where its content belongs.
+struct FetchedFrame {
+    idx: usize,
+    frame_id: String,
+    owner_backend: Option<i64>,
+    owner_index: Option<usize>,
+    outcome: FrameOutcome,
+}
+
+/// The frame a fetched entry belongs to.
+fn candidate_frame_id(frame: &FetchedFrame) -> String {
+    frame.frame_id.clone()
+}
+
 /// CDP-backed browser operations for one flattened page target.
 #[derive(Clone)]
 pub struct CdpDriver {
     client: Arc<CdpClient>,
     session_id: String,
+    /// The child frames the page reported, including the ones its own frame
+    /// tree leaves out.
+    frames: FrameRegistry,
+    /// When each frame was first seen without content.
+    pending_since: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
 }
 
 impl CdpDriver {
-    pub fn new(client: Arc<CdpClient>, session_id: String) -> Self {
-        Self { client, session_id }
+    pub fn new(client: Arc<CdpClient>, session_id: String, frames: FrameRegistry) -> Self {
+        Self {
+            client,
+            session_id,
+            frames,
+            pending_since: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        }
     }
 
     pub fn client(&self) -> Arc<CdpClient> {
@@ -324,14 +418,16 @@ impl CdpDriver {
     }
 
     pub async fn get_full_ax_tree(&self) -> Result<Vec<accessibility::AXNode>, CoreError> {
-        let (nodes, _) = self.get_full_ax_tree_with_sessions().await?;
-        Ok(nodes)
+        Ok(self.get_full_ax_tree_with_sessions().await?.nodes)
     }
 
-    /// Fetch the main AX tree and splice any child iframe AX trees into it.
-    pub async fn get_full_ax_tree_with_sessions(
-        &self,
-    ) -> Result<(Vec<accessibility::AXNode>, HashMap<String, FrameSession>), CoreError> {
+    /// Fetch the main AX tree and splice the child frames into it.
+    ///
+    /// A child frame is read from the parent session when the parent can read
+    /// it, and from the frame's own session when it cannot. The parent frame
+    /// tree is not the list of frames: it leaves out every out-of-process
+    /// frame, so the frames the page reported are the source of truth.
+    pub async fn get_full_ax_tree_with_sessions(&self) -> Result<AxTree, CoreError> {
         let (main_res, clickable_backends, frame_res) = tokio::join!(
             accessibility::get_full_ax_tree(&self.client, &self.session_id),
             collect_clickable_non_aria_backends(&self.client, &self.session_id),
@@ -358,61 +454,190 @@ impl CdpDriver {
             }
         }
         let mut node_sessions: HashMap<String, FrameSession> = HashMap::new();
+        let mut frames = FrameWalk::default();
 
-        let Ok(ft) = frame_res else {
-            return Ok((all_nodes, node_sessions));
-        };
-        let child_frames = collect_child_frames(&ft.frame_tree);
-        if child_frames.is_empty() {
-            return Ok((all_nodes, node_sessions));
+        // The candidate frames, in the order they were reported. The parent
+        // frame tree comes first because it is already in document order; the
+        // frames the page reported that the tree left out follow it.
+        let mut candidates: Vec<FrameCandidate> = Vec::new();
+        if let Ok(ft) = frame_res {
+            for frame in collect_child_frames(&ft.frame_tree) {
+                candidates.push(FrameCandidate {
+                    frame_id: frame.id,
+                    session_id: None,
+                    url: frame.url,
+                    owner_backend: None,
+                    in_parent_tree: true,
+                });
+            }
         }
-
-        // Cap child frame walks so ad-heavy pages cannot stall navigation.
-        const MAX_CHILD_FRAMES: usize = 32;
-        const MAX_FRAME_CONCURRENCY: usize = 4;
-        struct FetchedFrame {
-            idx: usize,
-            owner_backend: Option<i64>,
-            nodes: Vec<accessibility::AXNode>,
-            oopif_sid: Option<String>,
+        for entry in self.frames.frames() {
+            if candidates.iter().any(|c| c.frame_id == entry.frame_id) {
+                continue;
+            }
+            candidates.push(FrameCandidate {
+                frame_id: entry.frame_id,
+                session_id: entry.session_id,
+                url: entry.url,
+                owner_backend: None,
+                in_parent_tree: false,
+            });
         }
+        // A registry that missed an event still finds the frame through the
+        // target list: an out-of-process frame is a target of type iframe
+        // whose id is the frame id.
         let cached_targets: OnceCell<Option<Vec<target::TargetInfo>>> = OnceCell::new();
+        if let Some(targets) = cached_targets
+            .get_or_init(|| async {
+                target::get_targets(&self.client)
+                    .await
+                    .ok()
+                    .map(|r| r.target_infos)
+            })
+            .await
+        {
+            for info in targets.iter().filter(|t| t.kind == "iframe") {
+                if candidates.iter().any(|c| c.frame_id == info.target_id) {
+                    continue;
+                }
+                candidates.push(FrameCandidate {
+                    frame_id: info.target_id.clone(),
+                    session_id: None,
+                    url: info.url.clone(),
+                    owner_backend: None,
+                    in_parent_tree: false,
+                });
+            }
+        }
+        // The accessibility tree of the page names every iframe element, and
+        // an iframe element names the frame it owns. This is the source that
+        // does not depend on an event having arrived or a target existing
+        // yet, so a frame the page has attached but not committed is still
+        // found.
+        let iframe_backends: Vec<i64> = all_nodes
+            .iter()
+            .filter(|node| {
+                node.role
+                    .as_ref()
+                    .map(|role| role.as_text().eq_ignore_ascii_case("iframe"))
+                    .unwrap_or(false)
+            })
+            .filter_map(|node| node.backend_node_id)
+            .collect();
+        let described =
+            futures_util::future::join_all(iframe_backends.into_iter().map(|backend| {
+                let client = self.client.clone();
+                let session_id = self.session_id.clone();
+                async move {
+                    let frame_id = dom::describe_node_by_backend(&client, &session_id, backend)
+                        .await
+                        .ok()
+                        .and_then(|response| response.node.frame_id);
+                    (backend, frame_id)
+                }
+            }))
+            .await;
+        for (backend, frame_id) in described {
+            let Some(frame_id) = frame_id else {
+                continue;
+            };
+            if candidates.iter().any(|c| c.frame_id == frame_id) {
+                continue;
+            }
+            candidates.push(FrameCandidate {
+                frame_id,
+                session_id: None,
+                url: String::new(),
+                owner_backend: Some(backend),
+                in_parent_tree: false,
+            });
+        }
+        if candidates.is_empty() {
+            return Ok(AxTree {
+                nodes: all_nodes,
+                node_sessions,
+                frames,
+            });
+        }
 
-        let mut fetched: Vec<FetchedFrame> =
-            stream::iter(child_frames.into_iter().take(MAX_CHILD_FRAMES).enumerate())
-                .map(|(idx, cf)| {
-                    let cached_targets = &cached_targets;
-                    async move {
-                        let (owner_res, ax_res) = tokio::join!(
-                            dom::get_frame_owner(&self.client, &self.session_id, &cf.id),
-                            accessibility::get_full_ax_tree_for_frame(
-                                &self.client,
-                                &self.session_id,
-                                &cf.id,
-                            )
-                        );
-                        let owner_backend = owner_res.ok().and_then(|r| r.backend_node_id);
-                        let (nodes, oopif_sid) = match ax_res {
-                            Ok(resp) => (resp.nodes, None),
-                            Err(_) => self.fetch_oopif_ax_tree(&cf, cached_targets).await,
-                        };
-                        FetchedFrame {
-                            idx,
-                            owner_backend,
-                            nodes,
-                            oopif_sid,
-                        }
-                    }
-                })
-                .buffer_unordered(MAX_FRAME_CONCURRENCY)
-                .collect()
-                .await;
+        // Cap the walk so an ad-heavy page cannot stall a navigation, and say
+        // how many frames the cap left out.
+        const MAX_FRAME_CONCURRENCY: usize = 4;
+        let reported = candidates.len();
+        let walkable: Vec<FrameCandidate> = candidates.into_iter().take(MAX_CHILD_FRAMES).collect();
+        // Every frame that was reported beyond the cap is counted, so the
+        // result can say what it left out.
+        frames.skipped = reported.saturating_sub(walkable.len());
+        let mut fetched: Vec<FetchedFrame> = stream::iter(walkable.into_iter().enumerate())
+            .map(|(idx, candidate)| async move {
+                let (owner_backend, outcome) = self.fetch_frame(&candidate).await;
+                FetchedFrame {
+                    idx,
+                    frame_id: candidate.frame_id.clone(),
+                    owner_backend,
+                    owner_index: None,
+                    outcome,
+                }
+            })
+            .buffer_unordered(MAX_FRAME_CONCURRENCY)
+            .collect()
+            .await;
 
-        // Restore document order regardless of which frame RPC finished first.
-        fetched.sort_by_key(|f| f.idx);
+        // The position of every owner is read before the first splice, so the
+        // order is the document order of the parent tree and not the order
+        // the frame calls happened to finish in.
+        //
+        // A frame that was still loading when the walk started has no owner
+        // yet: the owner is asked for again now that the frame has been read.
+        for frame in &mut fetched {
+            if frame.owner_backend.is_none() && matches!(frame.outcome, FrameOutcome::Walked { .. })
+            {
+                frame.owner_backend = dom::get_frame_owner(
+                    &self.client,
+                    &self.session_id,
+                    &candidate_frame_id(frame),
+                )
+                .await
+                .ok()
+                .and_then(|response| response.backend_node_id);
+            }
+            frame.owner_index = frame.owner_backend.and_then(|owner| {
+                all_nodes
+                    .iter()
+                    .position(|node| node.backend_node_id == Some(owner) && !node.ignored)
+                    .or_else(|| {
+                        all_nodes
+                            .iter()
+                            .position(|node| node.backend_node_id == Some(owner))
+                    })
+            });
+        }
+        fetched.sort_by_key(|f| (f.owner_index.unwrap_or(usize::MAX), f.idx));
 
         for frame in fetched {
-            if frame.nodes.is_empty() {
+            let (nodes, session_id, out_of_process) = match frame.outcome {
+                FrameOutcome::Walked {
+                    nodes,
+                    session_id,
+                    out_of_process,
+                } => (nodes, session_id, out_of_process),
+                FrameOutcome::Failed(reason) => {
+                    frames.failed = frames.failed.saturating_add(1);
+                    tracing::warn!(target: "flashbrowse_core::driver", reason, "a child frame could not be read");
+                    continue;
+                }
+                FrameOutcome::Pending => {
+                    frames.pending = frames.pending.saturating_add(1);
+                    continue;
+                }
+                FrameOutcome::Empty => {
+                    frames.empty = frames.empty.saturating_add(1);
+                    continue;
+                }
+                FrameOutcome::NotOurs => continue,
+            };
+            frames.walked = frames.walked.saturating_add(1);
+            if nodes.is_empty() {
                 continue;
             }
             let prefix = format!("f{}:", frame.idx.saturating_add(1));
@@ -420,65 +645,219 @@ impl CdpDriver {
             // An in-process cross-origin frame cannot walk its own frame chain
             // from inside the page, so its owner offset has to come from here.
             let fs = FrameSession {
-                session_id: frame
-                    .oopif_sid
-                    .clone()
-                    .unwrap_or_else(|| self.session_id.clone()),
+                session_id,
                 owner_backend: frame.owner_backend,
-                out_of_process: frame.oopif_sid.is_some(),
+                out_of_process,
             };
-            for n in &frame.nodes {
+            for n in &nodes {
                 node_sessions.insert(format!("{prefix}{}", n.node_id), fs.clone());
             }
-            splice_frame_nodes(&mut all_nodes, frame.nodes, &prefix, frame.owner_backend);
+            splice_frame_nodes(&mut all_nodes, nodes, &prefix, frame.owner_backend);
         }
 
-        Ok((all_nodes, node_sessions))
+        Ok(AxTree {
+            nodes: all_nodes,
+            node_sessions,
+            frames,
+        })
     }
 
-    async fn fetch_oopif_ax_tree(
-        &self,
-        frame: &page::FrameInfo,
-        cached_targets: &OnceCell<Option<Vec<target::TargetInfo>>>,
-    ) -> (Vec<accessibility::AXNode>, Option<String>) {
-        let targets = cached_targets
-            .get_or_init(|| async {
-                target::get_targets(&self.client)
-                    .await
-                    .ok()
-                    .map(|r| r.target_infos)
-            })
-            .await;
-        let Some(targets) = targets.as_ref() else {
-            return (Vec::new(), None);
+    /// Read one child frame and decide where its content came from.
+    ///
+    /// The owner decides whether the frame belongs to this page: a frame of
+    /// another page has no owner here, and is dropped without being counted.
+    async fn fetch_frame(&self, candidate: &FrameCandidate) -> (Option<i64>, FrameOutcome) {
+        // A frame found through the accessibility tree of the page already
+        // comes with its owner, and a frame the parent frame tree lists
+        // belongs to this page by construction. Every other frame has to
+        // prove it: a frame of another page has no owner here, and is dropped
+        // without being counted.
+        let owner_backend = match candidate.owner_backend {
+            Some(owner) => Some(owner),
+            None => match dom::get_frame_owner(&self.client, &self.session_id, &candidate.frame_id)
+                .await
+            {
+                Ok(response) => response.backend_node_id,
+                // The frame tree lists it, so it is ours even when the owner
+                // cannot be resolved yet.
+                Err(_) if candidate.in_parent_tree => None,
+                Err(_) => return (None, FrameOutcome::NotOurs),
+            },
         };
-        let matched = targets
-            .iter()
-            .find(|t| t.kind == "iframe" && t.target_id == frame.id)
-            .or_else(|| {
-                if frame.url.is_empty() || frame.url == "about:blank" {
-                    None
-                } else {
-                    targets
-                        .iter()
-                        .find(|t| t.kind == "iframe" && t.url == frame.url)
-                }
-            });
-        let Some(t) = matched else {
-            return (Vec::new(), None);
-        };
-        let Ok(att) = target::attach_to_target(&self.client, &t.target_id).await else {
-            return (Vec::new(), None);
-        };
-        let sid = att.session_id;
-        let _: Value = self
-            .client
-            .send(Some(&sid), "Accessibility.enable", serde_json::json!({}))
+        if owner_backend.is_none() && !candidate.in_parent_tree {
+            return (None, FrameOutcome::NotOurs);
+        }
+
+        // A session the frame was auto-attached with is the one to read from.
+        if let Some(session_id) = candidate.session_id.as_deref() {
+            let outcome = self.read_from_session(session_id, true).await;
+            return (owner_backend, outcome);
+        }
+
+        // A frame the parent frame tree lists is in process, and the parent
+        // session reads it. An empty answer is only the frame's real content
+        // when the frame is not still loading, so an empty answer falls
+        // through to the out-of-process path below.
+        if candidate.in_parent_tree {
+            if let Ok(response) = accessibility::get_full_ax_tree_for_frame(
+                &self.client,
+                &self.session_id,
+                &candidate.frame_id,
+            )
             .await
-            .unwrap_or(Value::Null);
-        match accessibility::get_full_ax_tree(&self.client, &sid).await {
-            Ok(resp) => (resp.nodes, Some(sid)),
-            Err(_) => (Vec::new(), None),
+            {
+                if frame_has_content(&response.nodes) {
+                    self.clear_pending(&candidate.frame_id);
+                    return (
+                        owner_backend,
+                        FrameOutcome::Walked {
+                            nodes: response.nodes,
+                            session_id: self.session_id.clone(),
+                            out_of_process: false,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Out of process, or still loading. A session the frame was attached
+        // with is read directly.
+        if let Some(session_id) = self
+            .frames
+            .frames()
+            .into_iter()
+            .find(|entry| entry.frame_id == candidate.frame_id)
+            .and_then(|entry| entry.session_id)
+        {
+            let outcome = self.read_from_session(&session_id, true).await;
+            return (owner_backend, self.judge(&candidate.frame_id, outcome));
+        }
+        let targets = target::get_targets(&self.client)
+            .await
+            .ok()
+            .map(|response| response.target_infos);
+        let matched = targets.as_ref().and_then(|infos| {
+            infos
+                .iter()
+                .find(|t| t.kind == "iframe" && t.target_id == candidate.frame_id)
+                .or_else(|| {
+                    if candidate.url.is_empty() || candidate.url == "about:blank" {
+                        None
+                    } else {
+                        infos
+                            .iter()
+                            .find(|t| t.kind == "iframe" && t.url == candidate.url)
+                    }
+                })
+                .cloned()
+        });
+        let Some(target_info) = matched else {
+            // Nothing to read and no session of its own: the frame is either
+            // still loading or empty. The walk waits a bounded number of
+            // times, and then says the frame is empty, so a frame that never
+            // loads is never left out in silence.
+            return (owner_backend, self.pending_or_empty(&candidate.frame_id));
+        };
+        let attached = match target::attach_to_target(&self.client, &target_info.target_id).await {
+            Ok(attached) => attached,
+            Err(error) => {
+                return (
+                    owner_backend,
+                    FrameOutcome::Failed(format!("attach failed: {error}")),
+                )
+            }
+        };
+        let session_id = attached.session_id;
+        self.frames.record_session(&candidate.frame_id, &session_id);
+        let outcome = self.read_from_session(&session_id, true).await;
+        (owner_backend, self.judge(&candidate.frame_id, outcome))
+    }
+
+    /// Decide what a read from a frame's own session means.
+    ///
+    /// A frame whose document has not started answers with its root and
+    /// nothing else. That is not an empty frame, it is a frame that is still
+    /// loading, so it waits for a bounded number of polls and is then
+    /// reported instead of being left out in silence.
+    fn judge(&self, frame_id: &str, outcome: FrameOutcome) -> FrameOutcome {
+        match outcome {
+            FrameOutcome::Walked {
+                nodes,
+                session_id,
+                out_of_process,
+            } => {
+                if frame_has_content(&nodes) {
+                    self.clear_pending(frame_id);
+                    FrameOutcome::Walked {
+                        nodes,
+                        session_id,
+                        out_of_process,
+                    }
+                } else {
+                    self.pending_or_empty(frame_id)
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Wait for a frame, or report it once the wait is spent.
+    ///
+    /// The report does not claim an error: the frame simply has no content,
+    /// and the tree says so.
+    fn pending_or_empty(&self, frame_id: &str) -> FrameOutcome {
+        if self.note_pending(frame_id) {
+            FrameOutcome::Pending
+        } else {
+            FrameOutcome::Empty
+        }
+    }
+
+    /// Note that a frame was seen without content.
+    ///
+    /// True while the walk should keep waiting for it.
+    fn note_pending(&self, frame_id: &str) -> bool {
+        let Ok(mut since) = self.pending_since.lock() else {
+            return false;
+        };
+        let first = since
+            .entry(frame_id.to_string())
+            .or_insert_with(std::time::Instant::now);
+        first.elapsed() < std::time::Duration::from_millis(PENDING_WAIT_MS)
+    }
+
+    /// Forget that a frame was waiting for content.
+    fn clear_pending(&self, frame_id: &str) {
+        if let Ok(mut since) = self.pending_since.lock() {
+            since.remove(frame_id);
+        }
+    }
+
+    /// Read the tree of a frame from its own session.
+    ///
+    /// The domains are enabled once per session: the accessibility domain is
+    /// what answers the tree, and the DOM domain is what resolves a box for
+    /// an action inside the frame.
+    async fn read_from_session(&self, session_id: &str, out_of_process: bool) -> FrameOutcome {
+        if !self.frames.is_prepared(session_id) {
+            for domain in ["Accessibility.enable", "DOM.enable"] {
+                if let Err(error) = self
+                    .client
+                    .send(Some(session_id), domain, serde_json::json!({}))
+                    .await
+                {
+                    return FrameOutcome::Failed(format!("{domain} failed: {error}"));
+                }
+            }
+            self.frames.mark_prepared(session_id);
+        }
+        match accessibility::get_full_ax_tree(&self.client, session_id).await {
+            Ok(response) => FrameOutcome::Walked {
+                nodes: response.nodes,
+                session_id: session_id.to_string(),
+                out_of_process,
+            },
+            Err(error) => FrameOutcome::Failed(format!("the accessibility tree failed: {error}")),
         }
     }
 
@@ -564,11 +943,19 @@ pub(crate) fn splice_frame_nodes(
     }
 
     if let Some(owner_id) = owner_backend {
-        if let Some(owner) = parent_nodes
-            .iter_mut()
-            .find(|n| n.backend_node_id == Some(owner_id))
-        {
-            owner.child_ids.extend(root_children);
+        // The accessibility tree can carry an ignored twin of the owner
+        // element. The children belong under the node the tree renders, so
+        // the rendered one is preferred.
+        let rendered = parent_nodes
+            .iter()
+            .position(|n| n.backend_node_id == Some(owner_id) && !n.ignored);
+        let any = parent_nodes
+            .iter()
+            .position(|n| n.backend_node_id == Some(owner_id));
+        if let Some(index) = rendered.or(any) {
+            if let Some(owner) = parent_nodes.get_mut(index) {
+                owner.child_ids.extend(root_children);
+            }
         }
     }
     parent_nodes.extend(child_nodes);

@@ -1,5 +1,29 @@
 use super::*;
 
+/// Ask Chrome to attach to the out-of-process frames of this page, in
+/// flatten mode, and to hand their sessions over as they appear.
+///
+/// The filter keeps the attach to iframes, so a popup or another page target
+/// is not attached behind the popup tracker's back.
+async fn enable_frame_auto_attach(
+    client: &Arc<CdpClient>,
+    session_id: &str,
+) -> Result<(), CoreError> {
+    let _: Value = client
+        .send(
+            Some(session_id),
+            "Target.setAutoAttach",
+            serde_json::json!({
+                "autoAttach": true,
+                "waitForDebuggerOnStart": false,
+                "flatten": true,
+                "filter": [{ "type": "iframe" }],
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
 impl CdpSession {
     /// Launch Chromium, attach, apply stealth + network filtering.
     pub async fn launch(config: SessionConfig) -> Result<Self, CoreError> {
@@ -23,6 +47,9 @@ impl CdpSession {
             user_data_dir: config.user_data_dir.clone(),
             window_size: (1280, 800),
             persistent: config.persistent,
+            // An unset variant falls back to the environment, so
+            // `FLASHBROWSE_CHROME_VARIANT=full` reaches the MCP server and
+            // every library user too, not only the CLI flag.
         })
         .await?;
         let client = Arc::new(client);
@@ -98,9 +125,14 @@ impl CdpSession {
         net.attach(&client, &session_id, stop_rx.clone());
         let console = ConsoleTracker::install(&client, &session_id, stop_rx.clone());
         let network_log = NetworkLogTracker::install(&client, &session_id, stop_rx.clone());
-        let routes = RouteInterceptor::install(&client, &session_id, stop_rx);
+        let routes = RouteInterceptor::install(&client, &session_id, stop_rx.clone());
+        // The child frames of this page, including the out-of-process ones
+        // its own frame tree leaves out. Auto-attach is filtered to iframes,
+        // so popups and other page targets keep their existing path.
+        let frames = FrameRegistry::install(&client, stop_rx);
+        enable_frame_auto_attach(&client, &session_id).await?;
         let driver: Box<dyn BrowserDriver> =
-            Box::new(CdpDriver::new(client.clone(), session_id.clone()));
+            Box::new(CdpDriver::new(client.clone(), session_id.clone(), frames));
         let mut sess = Self {
             chrome: Some(chrome),
             browser_ws_url,
@@ -270,9 +302,13 @@ impl CdpSession {
         net.attach(&client, &session_id, stop_rx.clone());
         let console = ConsoleTracker::install(&client, &session_id, stop_rx.clone());
         let network_log = NetworkLogTracker::install(&client, &session_id, stop_rx.clone());
-        let routes = RouteInterceptor::install(&client, &session_id, stop_rx);
+        let routes = RouteInterceptor::install(&client, &session_id, stop_rx.clone());
+        // Same as on launch: the frames of this session, and auto-attach for
+        // the out-of-process ones.
+        let frames = FrameRegistry::install(&client, stop_rx);
+        enable_frame_auto_attach(&client, &session_id).await?;
         let driver: Box<dyn BrowserDriver> =
-            Box::new(CdpDriver::new(client.clone(), session_id.clone()));
+            Box::new(CdpDriver::new(client.clone(), session_id.clone(), frames));
         let mut sess = Self {
             chrome: None,
             browser_ws_url: ws_url,

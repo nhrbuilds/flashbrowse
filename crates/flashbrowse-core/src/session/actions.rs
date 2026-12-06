@@ -27,9 +27,32 @@ impl CdpSession {
     /// Re-fetch AXTree, recompress, re-render. Single point of rebuild so
     /// every action funnels through identical state.
     pub async fn rebuild_tree(&mut self) -> Result<String, CoreError> {
-        let (raw, node_sessions) = self.driver.get_full_ax_tree_with_sessions().await?;
+        let tree = self.driver.get_full_ax_tree_with_sessions().await?;
+        let raw = tree.nodes;
+        let node_sessions = tree.node_sessions;
+        let frames = tree.frames;
         let (nodes, map) = compress(&raw);
-        let rendered = render_nested(&self.title, &self.url, &nodes);
+        let mut rendered = render_nested(&self.title, &self.url, &nodes);
+        // A frame the walk could not read, or one the cap left out, is
+        // content the tree does not carry. Say so, instead of letting the
+        // caller read a tree that looks complete.
+        if frames.failed > 0 || frames.skipped > 0 || frames.pending > 0 || frames.empty > 0 {
+            rendered.push_str(&format!(
+                "
+[flashbrowse: {} child frame(s) not in this tree ({} could not be read, {} beyond the {} frame cap, {} still loading, {} empty)]
+",
+                frames
+                    .failed
+                    .saturating_add(frames.skipped)
+                    .saturating_add(frames.pending)
+                    .saturating_add(frames.empty),
+                frames.failed,
+                frames.skipped,
+                MAX_CHILD_FRAMES,
+                frames.pending,
+                frames.empty
+            ));
+        }
         self.action_sessions = build_action_sessions(&nodes, &node_sessions);
         self.action_labels = build_action_labels(&nodes);
         self.last_nodes = nodes;

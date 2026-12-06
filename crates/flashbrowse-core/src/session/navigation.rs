@@ -394,7 +394,9 @@ impl CdpSession {
 
             // (3) verify the AX tree itself
             let t_fetch = std::time::Instant::now();
-            let (fresh, node_sessions) = self.driver.get_full_ax_tree_with_sessions().await?;
+            let tree = self.driver.get_full_ax_tree_with_sessions().await?;
+            let fresh = tree.nodes;
+            let node_sessions = tree.node_sessions;
             ax_fetch_ms = ax_fetch_ms.saturating_add(t_fetch.elapsed().as_millis() as u64);
             ax_fetches = ax_fetches.saturating_add(1);
             let t_compress = std::time::Instant::now();
@@ -438,7 +440,15 @@ impl CdpSession {
             // compresses to one or two nodes, and requiring three made
             // every such page wait out the whole settle deadline.
             let first_fetch = raw_ax_nodes_before == 0;
-            let stable = same && ratio_ok && !nodes.is_empty() && (page_complete || net_idle);
+            // A frame the page attached and that has not loaded yet is not a
+            // settled page: the tree would look complete while a frame is
+            // missing. The walk reports such a frame as pending, and gives up
+            // on it after a bounded number of polls.
+            let stable = same
+                && ratio_ok
+                && !nodes.is_empty()
+                && (page_complete || net_idle)
+                && tree.frames.pending == 0;
             let legacy_stable = stable
                 && (!first_fetch || !legacy_saw_change)
                 && legacy_quiet_enough

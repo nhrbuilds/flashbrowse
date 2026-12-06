@@ -216,7 +216,31 @@ pub async fn describe_node(
         .send_typed(
             Some(session_id),
             "DOM.describeNode",
-            &DescribeNodeParams { node_id },
+            &DescribeNodeParams {
+                node_id: Some(node_id),
+                backend_node_id: None,
+            },
+        )
+        .await
+}
+
+/// `DOM.describeNode` by backend node id.
+///
+/// A frame owner element answers with the id of the frame it owns, which is
+/// how a frame is found from the accessibility tree of the page alone.
+pub async fn describe_node_by_backend(
+    client: &CdpClient,
+    session_id: &str,
+    backend_node_id: i64,
+) -> Result<DescribeNodeResponse, CdpError> {
+    client
+        .send_typed(
+            Some(session_id),
+            "DOM.describeNode",
+            &DescribeNodeParams {
+                node_id: None,
+                backend_node_id: Some(backend_node_id),
+            },
         )
         .await
 }
@@ -241,6 +265,11 @@ pub struct DomNode {
     pub node_id: i64,
     #[serde(default)]
     pub backend_node_id: Option<i64>,
+    /// The frame this element owns, for a frame owner element such as an
+    /// iframe. It is how a frame the page has attached is found without
+    /// waiting for a target or an event.
+    #[serde(default)]
+    pub frame_id: Option<String>,
 }
 
 /// Params of `DOM.querySelectorAll`.
@@ -263,7 +292,10 @@ pub struct QuerySelectorAllResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DescribeNodeParams {
-    pub node_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_node_id: Option<i64>,
 }
 
 /// Response of `DOM.describeNode`.

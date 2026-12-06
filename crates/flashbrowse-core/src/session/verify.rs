@@ -272,7 +272,9 @@ fn probe_selector_script(selector: &str) -> Result<String, CoreError> {
 
 /// Read a fresh tree from Chrome, without touching the state of the session.
 async fn snapshot_cdp(session: &CdpSession) -> Result<Snapshot, CoreError> {
-    let (raw, sessions) = session.driver.get_full_ax_tree_with_sessions().await?;
+    let tree = session.driver.get_full_ax_tree_with_sessions().await?;
+    let raw = tree.nodes;
+    let sessions = tree.node_sessions;
     let (nodes, map) = compress(&raw);
     let mut backend_by_node = HashMap::new();
     for node in &raw {

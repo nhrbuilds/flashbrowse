@@ -9,9 +9,8 @@
 //!   from the owner element on our side.
 //!
 //! A different host makes the frame cross-site, which Chromium puts out of
-//! process; that case is not covered here because its content never enters the
-//! accessibility tree, so there is no action ID to target. See
-//! `select_limitations.rs`.
+//! process; that case is covered by `oopif.rs`, which reads the frame from
+//! its own session.
 //!
 //! The in-process case used to fail. `DOM.getBoxModel` on the main session reports
 //! main-frame relative quads for an in-process frame and frame-local quads for

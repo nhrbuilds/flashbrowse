@@ -14,6 +14,7 @@
 
 mod bidi;
 mod cdp;
+mod frames;
 
 use std::collections::HashMap;
 
@@ -28,6 +29,13 @@ pub(crate) use bidi::handle_blocked_request;
 pub(crate) use bidi::BIDI_CLOSED_SHADOW_PRELOAD;
 pub use bidi::{BiDiDriver, BidiInterceptController};
 pub use cdp::CdpDriver;
+pub use frames::{FrameEntry, FrameRegistry};
+
+/// How many child frames one tree walk reads.
+///
+/// A page with more frames than this is walked up to the cap, and the result
+/// states how many frames the cap left out.
+pub(crate) const MAX_CHILD_FRAMES: usize = 32;
 
 /// What a selector match looks like after the accessibility walk.
 ///
@@ -54,6 +62,33 @@ pub struct FrameSession {
     pub session_id: String,
     pub owner_backend: Option<i64>,
     pub out_of_process: bool,
+}
+
+/// What a tree fetch walked, and what it left out.
+///
+/// The counts are part of the accuracy contract: a frame cap or a frame that
+/// could not be read must be visible in the result, never silent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameWalk {
+    /// Child frames whose content was spliced into the tree.
+    pub walked: usize,
+    /// Child frames of this page whose content could not be read.
+    pub failed: usize,
+    /// Child frames left out because the walk reached its cap.
+    pub skipped: usize,
+    /// Child frames the page attached that have no content yet.
+    pub pending: usize,
+    /// Child frames that still had no content when the walk stopped waiting.
+    pub empty: usize,
+}
+
+/// A fetched accessibility tree, its per-node frame sessions, and what the
+/// frame walk did.
+#[derive(Debug, Default)]
+pub struct AxTree {
+    pub nodes: Vec<AXNode>,
+    pub node_sessions: HashMap<String, FrameSession>,
+    pub frames: FrameWalk,
 }
 
 /// Engine-neutral browser primitives (one flattened page target).
@@ -88,11 +123,14 @@ pub trait BrowserDriver: Send + Sync {
     /// Fetch the full accessibility tree.
     async fn get_full_ax_tree(&self) -> Result<Vec<AXNode>, CoreError>;
     /// Fetch the full accessibility tree plus `node_id -> FrameSession`
-    /// overrides for out-of-process iframes (OOPIFs).
-    async fn get_full_ax_tree_with_sessions(
-        &self,
-    ) -> Result<(Vec<AXNode>, HashMap<String, FrameSession>), CoreError> {
-        Ok((self.get_full_ax_tree().await?, HashMap::new()))
+    /// overrides for out-of-process iframes (OOPIFs), and what the frame
+    /// walk did.
+    async fn get_full_ax_tree_with_sessions(&self) -> Result<AxTree, CoreError> {
+        Ok(AxTree {
+            nodes: self.get_full_ax_tree().await?,
+            node_sessions: HashMap::new(),
+            frames: FrameWalk::default(),
+        })
     }
     /// Capture a PNG screenshot (base64).
     async fn capture_screenshot(&self, full_page: bool) -> Result<String, CoreError>;
@@ -129,9 +167,7 @@ impl BrowserDriver for CdpDriver {
         CdpDriver::get_full_ax_tree(self).await
     }
 
-    async fn get_full_ax_tree_with_sessions(
-        &self,
-    ) -> Result<(Vec<AXNode>, HashMap<String, FrameSession>), CoreError> {
+    async fn get_full_ax_tree_with_sessions(&self) -> Result<AxTree, CoreError> {
         CdpDriver::get_full_ax_tree_with_sessions(self).await
     }
 
