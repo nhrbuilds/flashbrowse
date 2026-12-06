@@ -1,6 +1,7 @@
 //! MCP tool definitions and execution.
 
 mod actions;
+mod cookies;
 mod files;
 mod navigation;
 mod session;
@@ -25,10 +26,11 @@ use std::sync::OnceLock;
 use crate::protocol::{McpError, ToolResult};
 use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDirection};
 use flashbrowse_core::{
-    normalize_url, EmulationOptions, EngineSession, EngineSessionConfig, GeolocationOptions,
-    PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions, SearchOptions, SessionConfig,
-    SnapshotMeta, SnapshotOptions, Target, ValueExpect, VerifyCheck, ViewportOptions,
-    WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
+    normalize_url, CookieInfo, CookieSpec, EmulationOptions, EngineSession, EngineSessionConfig,
+    GeolocationOptions, PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions,
+    SearchOptions, SessionConfig, SnapshotMeta, SnapshotOptions, StorageArea, Target, ValueExpect,
+    VerifyCheck, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
+    SCREENSHOT_PREPARE_MS_MAX,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -306,6 +308,40 @@ pub fn tool_definitions() -> Vec<Value> {
                     }
                 },
                 "required": ["checks"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_cookies",
+            "description": "Lists, reads, writes, deletes and clears the cookies of the browser context. The scope is the browser context of the session, so a clear removes every cookie of that context, not only the ones of the current page. Returns the cookies as data and no tree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "get", "set", "delete", "clear"], "description": "What to do with the cookies."},
+                    "name": {"type": "string", "description": "The name of the cookie, for get, set and delete."},
+                    "value": {"type": "string", "description": "The value of the cookie, for set."},
+                    "domain": {"type": "string", "description": "The domain of the cookie. Defaults to the host of the current page."},
+                    "path": {"type": "string", "description": "The path of the cookie. Defaults to /."},
+                    "secure": {"type": "boolean", "description": "Whether the cookie is restricted to a secure scheme."},
+                    "http_only": {"type": "boolean", "description": "Whether the cookie is hidden from scripts."},
+                    "same_site": {"type": "string", "enum": ["strict", "lax", "none"], "description": "The same-site policy of the cookie."},
+                    "expires": {"type": "number", "description": "The expiry of the cookie as a Unix timestamp in seconds."},
+                    "url": {"type": "string", "description": "The URL the cookie belongs to."}
+                },
+                "required": ["action"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_web_storage",
+            "description": "Lists, reads, writes, deletes and clears the localStorage or sessionStorage of the current origin. The scope is the origin of the current document, and sessionStorage is per tab. Returns the entries as data and no tree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "area": {"type": "string", "enum": ["local", "session"], "description": "Which storage area to act on."},
+                    "action": {"type": "string", "enum": ["list", "get", "set", "delete", "clear"], "description": "What to do with the storage area."},
+                    "key": {"type": "string", "description": "The key of the entry, for get, set and delete."},
+                    "value": {"type": "string", "description": "The value of the entry, for set."}
+                },
+                "required": ["area", "action"]
             }
         }),
         serde_json::json!({
@@ -762,6 +798,8 @@ async fn call_tool_inner(
         "browser_locator" => targeting::call_locator(arguments, handle).await,
         "browser_find" => targeting::call_find(arguments, handle).await,
         "browser_verify" => verify::call_verify(arguments, handle).await,
+        "browser_cookies" => cookies::call_cookies(arguments, handle).await,
+        "browser_web_storage" => cookies::call_web_storage(arguments, handle).await,
         "browser_console" => navigation::call_console(arguments, handle).await,
         "browser_network" => navigation::call_network(arguments, handle).await,
         "browser_route" => navigation::call_route(arguments, handle).await,

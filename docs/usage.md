@@ -147,6 +147,9 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   `browser_locator` returns a locator that was verified against the page,
   and `browser_find` searches the tree for text or a pattern. An ambiguous
   target is an error, never a silent first pick.
+- **Cookies and web storage:** `browser_cookies` (list, get, set, delete,
+  clear) and `browser_web_storage` (local and session, with the same five
+  operations) read and write the state a page keeps between visits.
 - **Verification:** `browser_verify` runs read-only checks (`visible`,
   `text_visible`, `value`) and returns one verdict per check and no tree.
 - **Opt-in geometry and depth:** every tree-returning tool takes `geometry`
@@ -339,6 +342,40 @@ select it reads the field value, and for a select it also reports the
 selected option text. The comparison is `equals`, `contains`,
 `non_empty` or `regex`.
 
+## Cookies and web storage
+
+`browser_cookies` and `browser_web_storage` read and write the state a page
+keeps between visits. The answers hold the storage as data and no tree.
+
+```json
+{"action": "set", "name": "session", "value": "abc", "same_site": "lax"}
+{"action": "list"}
+{"action": "delete", "name": "session"}
+{"action": "clear"}
+```
+
+Every cookie operation needs an `action`: `list`, `get`, `set`, `delete` or
+`clear`. A `set` takes a `name` and a `value`, and optionally `domain`,
+`path`, `secure`, `http_only`, `same_site` (`strict`, `lax` or `none`),
+`expires` and `url`. The domain defaults to the host of the current page and
+the path to `/`.
+
+**The scope of a clear is the browser context.** `clear` removes every
+cookie of the browser context of the session, not only the cookies of the
+current page. A `delete` removes one cookie by name.
+
+**The scope of web storage is the current origin.** `browser_web_storage`
+takes an `area` (`local` or `session`) and an `action` (`list`, `get`,
+`set`, `delete`, `clear`), plus a `key` and a `value` where they are
+needed. `localStorage` belongs to the origin of the current document, and
+`sessionStorage` belongs to the document itself, so it is per tab.
+
+Cookie values are never written to the metrics trail: the record of a call
+carries the action, not the value.
+
+**The whole state keeps its own tool.** `browser_storage_state` still
+imports and exports the entire cookie and `localStorage` state of a
+session, and it is unchanged.
 ## Tabs, forms, and accessibility trees
 
 - **Multi-tab & popup lifecycle:** `browser_tabs` lists, selects, and closes

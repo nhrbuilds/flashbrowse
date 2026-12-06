@@ -91,10 +91,10 @@ fn malformed_input_and_invalid_params_do_not_kill_mcp_binary() {
         assert_eq!(resp["error"]["code"], -32602, "{resp}");
     }
 
-    // 6. Server still serves tools/list with all 22 tools afterwards.
+    // 6. Server still serves tools/list with all 24 tools afterwards.
     let list = send_and_read(r#"{"jsonrpc":"2.0","id":8,"method":"tools/list"}"#);
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 24);
 
     drop(stdin);
     let status = child.wait().expect("wait for mcp exit");

@@ -34,6 +34,7 @@ use crate::tree::{
 mod actions;
 mod bidi;
 mod capture;
+mod cookies;
 mod dispatch;
 mod geometry;
 mod lifecycle;
@@ -51,6 +52,7 @@ mod verify;
 use bidi::BidiSession;
 use settling::NetActivity;
 
+pub use cookies::{CookieAction, CookieInfo, CookieSpec, StorageAction, StorageArea};
 pub use targeting::{LocatorInfo, ResolvedTarget, Target};
 pub use verify::{CheckOutcome, ValueExpect, VerifyCheck, VerifyKind, VerifyReport};
 

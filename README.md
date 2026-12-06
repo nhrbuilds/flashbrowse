@@ -332,9 +332,12 @@ release that carries the change.
   is in viewport CSS pixels, the same space `browser_mouse` uses. A
   depth-limited tree states how many nodes it left out, and `dump --strict`
   fails on it.
-- **Cookie and web storage operations.** List, read, set, delete and clear
-  cookies, `localStorage` and `sessionStorage`, next to the existing
-  whole-state import and export.
+- **Cookie and web storage operations.** The new `browser_cookies` tool lists,
+  reads, writes, deletes and clears the cookies of the browser context, and
+  the new `browser_web_storage` tool does the same for `localStorage` and
+  `sessionStorage` of the current origin. A clear of cookies covers the whole
+  browser context, and a cookie value never reaches the metrics trail. The
+  existing `browser_storage_state` whole-state import and export is unchanged.
 - **Verification tools.** The new `browser_verify` tool runs read-only
   checks: `visible` for an element, `text_visible` for the visible text of the
   page, and `value` for the live value of a field. It re-reads the page for
