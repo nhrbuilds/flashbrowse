@@ -138,6 +138,10 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   `scroll`. Non-ARIA clickable detection covers React `__reactProps$.onClick`
   and `cursor: pointer` elements (`cap = 48`) verified via
   `DOMDebugger.getEventListeners` (with `Runtime.releaseObjectGroup` cleanup).
+- **Coordinate mouse input:** `browser_mouse` drives the
+  pointer at viewport CSS pixels (`click`, `double_click`, `right_click`,
+  `move`, `down`, `up`, `drag`, `wheel`), for canvas, maps and custom
+  drag handles that carry no action id.
 - **Console, network, headers & route mocking:** `browser_console`,
   `browser_network` (request/response logs, failed-only filter, response body
   inspection up to 64 KiB, persistent `set_headers`), and lazy `browser_route`
@@ -150,6 +154,42 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   (viewport/mobile/DPR, timezone, locale, geolocation, permissions, full
   `reset`), `browser_screenshot` with `action_id` bounding-box clipping, and
   `browser_pdf` confined under `--file-root/pdfs/`.
+
+## Coordinate mouse input
+
+`browser_mouse` drives the pointer at viewport coordinates, for the things
+an action id cannot reach: a canvas, a map, a custom drag handle, or anything
+a screenshot shows but the accessibility tree does not expose.
+
+| Action | What it does |
+|---|---|
+| `click` | Presses and releases at `(x, y)`. |
+| `double_click` | Does it twice, so the page sees a double click. |
+| `right_click` | Uses the secondary button. |
+| `move` | Moves the pointer without pressing. |
+| `down` | Presses a button and keeps it held. |
+| `up` | Releases a held button. |
+| `drag` | Presses at `(x, y)`, moves to `(to_x, to_y)`, releases there. |
+| `wheel` | Turns the wheel at `(x, y)` by `delta_x`/`delta_y`. |
+
+The `button` argument (`left`, `middle`, `right`) chooses the button for
+`click`, `down` and `up`; it defaults to `left`. A `down` in one call
+stays held for the next call, so `down`, `move` and `up` in three calls is
+a drag.
+
+**Coordinates are viewport CSS pixels.** The origin `(0, 0)` is the top left
+of the visible viewport, and one unit is one CSS pixel, the same space
+`getBoundingClientRect` reports. This holds on Chrome and Firefox alike, and
+a device pixel ratio never changes it.
+
+A screenshot PNG is a different space: it is rendered at the device pixel
+ratio, so a coordinate read off an image has to be divided by that ratio
+first. The set-of-marks capture avoids the conversion entirely, because it
+returns action ids instead of pixels.
+
+Both engines are covered by a live test that clicks a known button, checks
+that the coordinates follow a scrolled viewport, and checks that a pressed
+button is still held in the next call.
 
 ## Tabs, forms, and accessibility trees
 

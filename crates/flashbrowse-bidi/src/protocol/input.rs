@@ -155,6 +155,60 @@ pub async fn click_at(
     .await
 }
 
+/// Press a mouse button at a viewport point and keep it held.
+///
+/// The press is a `pointerMove` followed by a `pointerDown`, so the button
+/// lands exactly where the pointer is.
+pub async fn pointer_down(
+    client: &BidiClient,
+    context: &str,
+    x: i64,
+    y: i64,
+    button: u32,
+) -> Result<(), BidiError> {
+    perform_actions(
+        client,
+        context,
+        vec![json!({
+            "type": "pointer",
+            "id": "mouse",
+            "parameters": { "pointerType": "mouse" },
+            "actions": [
+                { "type": "pointerMove", "x": x, "y": y, "origin": "viewport" },
+                { "type": "pointerDown", "button": button },
+            ],
+        })],
+    )
+    .await
+}
+
+/// Release a held mouse button at a viewport point.
+///
+/// The pointer is moved to the point first so the release happens where the
+/// caller asked, not where the pointer was left by an earlier action.
+pub async fn pointer_up(
+    client: &BidiClient,
+    context: &str,
+    x: i64,
+    y: i64,
+    button: u32,
+) -> Result<(), BidiError> {
+    perform_actions(
+        client,
+        context,
+        vec![json!({
+            "type": "pointer",
+            "id": "mouse",
+            "parameters": { "pointerType": "mouse" },
+            "actions": [
+                { "type": "pointerMove", "x": x, "y": y, "origin": "viewport" },
+                { "type": "pointerUp", "button": button },
+            ],
+        })],
+    )
+    .await
+}
+
 pub async fn move_to(client: &BidiClient, context: &str, x: i64, y: i64) -> Result<(), BidiError> {
     perform_actions(
         client,

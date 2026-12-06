@@ -41,6 +41,7 @@ use super::{
 mod actions;
 mod capture;
 mod lifecycle;
+mod mouse;
 mod navigation;
 mod observability;
 mod select;

@@ -1,7 +1,7 @@
 //! Dispatch layer routing [`EngineSession`] API calls to Chrome CDP or Firefox BiDi.
 
 use super::*;
-use crate::actions::ScrollDirection;
+use crate::actions::{MouseCommand, ScrollDirection};
 use flashbrowse_cdp::protocol::accessibility::AXNode;
 use flashbrowse_cdp::protocol::target::TargetInfo;
 
@@ -379,6 +379,14 @@ impl EngineSession {
         match &mut self.backend {
             SessionBackend::Cdp(s) => s.drag_and_drop(source_id, target_id).await,
             SessionBackend::Bidi(s) => s.drag_and_drop(source_id, target_id).await,
+        }
+    }
+
+    /// Run one coordinate mouse command and return the refreshed tree.
+    pub async fn mouse(&mut self, command: &MouseCommand) -> Result<String, CoreError> {
+        match &mut self.backend {
+            SessionBackend::Cdp(s) => s.mouse(command).await,
+            SessionBackend::Bidi(s) => s.mouse(command).await,
         }
     }
 

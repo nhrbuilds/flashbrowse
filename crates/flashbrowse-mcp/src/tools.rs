@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crate::protocol::{McpError, ToolResult};
-use flashbrowse_core::actions::ScrollDirection;
+use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDirection};
 use flashbrowse_core::{
     normalize_url, EmulationOptions, EngineSession, EngineSessionConfig, GeolocationOptions,
     PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions, SessionConfig, ViewportOptions,
@@ -76,6 +76,26 @@ pub fn tool_definitions() -> Vec<Value> {
                     "prompt_text": {"type": "string", "description": "Text supplied only when dialog_action is accept and a prompt opens"}
                 },
                 "required": ["action"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_mouse",
+            "description": "Drives the mouse at viewport coordinates, for the things no action ID can reach: canvas, maps, custom drag handles, and anything a screenshot shows but the accessibility tree does not. Coordinates are CSS pixels in the visible viewport, with the origin at its top left, the same space getBoundingClientRect reports. A screenshot PNG is rendered at the device pixel ratio, so divide image pixels by that ratio before using them. Use browser_act for anything the action tree already exposes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "move", "down", "up", "drag", "wheel"], "description": "click presses and releases at (x, y); double_click does it twice; right_click uses the secondary button; move only moves the pointer; down presses and holds; up releases a held button; drag presses at (x, y), moves to (to_x, to_y) and releases there; wheel turns the wheel at (x, y)."},
+                    "x": {"type": "number", "description": "X coordinate in viewport CSS pixels."},
+                    "y": {"type": "number", "description": "Y coordinate in viewport CSS pixels."},
+                    "to_x": {"type": "number", "description": "X coordinate of the drag destination. Required for drag."},
+                    "to_y": {"type": "number", "description": "Y coordinate of the drag destination. Required for drag."},
+                    "delta_x": {"type": "number", "description": "Horizontal wheel delta in pixels. Negative scrolls left. Optional, defaults to 0."},
+                    "delta_y": {"type": "number", "description": "Vertical wheel delta in pixels. Negative scrolls up. Optional, defaults to 0."},
+                    "button": {"type": "string", "enum": ["left", "middle", "right"], "description": "Which button to press for click, down and up. Defaults to left."},
+                    "dialog_action": {"type": "string", "enum": ["accept", "dismiss"], "description": "How to handle the next JavaScript dialog the click raises. Defaults to the session policy."},
+                    "prompt_text": {"type": "string", "description": "Text to type into a prompt. Only valid with dialog_action=accept."}
+                },
+                "required": ["action", "x", "y"]
             }
         }),
         serde_json::json!({
@@ -548,6 +568,7 @@ async fn call_tool_inner(
     let result = match name {
         "browser_open" => navigation::call_open(arguments, handle, default_config).await,
         "browser_act" => actions::call_act(arguments, handle, default_config).await,
+        "browser_mouse" => actions::call_mouse(arguments, handle, default_config).await,
         "browser_extract_markdown" => actions::call_markdown(handle).await,
         "browser_evaluate" => actions::call_evaluate(arguments, handle).await,
         "browser_screenshot" => actions::call_screenshot(arguments, handle).await,

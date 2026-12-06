@@ -34,6 +34,7 @@ mod bidi;
 mod capture;
 mod dispatch;
 mod lifecycle;
+mod mouse;
 mod navigation;
 mod observability;
 mod select;

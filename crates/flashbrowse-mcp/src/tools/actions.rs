@@ -313,3 +313,174 @@ pub(super) async fn call_screenshot(
         },
     }
 }
+
+/// Parse a required finite number arg, or `InvalidParams`.
+fn arg_number(args: &Value, key: &str) -> Result<f64, McpError> {
+    let raw = args
+        .get(key)
+        .ok_or_else(|| McpError::InvalidParams(format!("missing required '{key}'")))?;
+    parse_number(raw, key)
+}
+
+/// Parse an optional finite number arg.
+///
+/// A missing key is `None`. A key that is present but not a usable number is
+/// an error, so a typo is never quietly read as zero.
+fn arg_opt_number(args: &Value, key: &str) -> Result<Option<f64>, McpError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(raw) => parse_number(raw, key).map(Some),
+    }
+}
+
+/// A JSON value that must be a finite number.
+fn parse_number(raw: &Value, key: &str) -> Result<f64, McpError> {
+    let value = raw
+        .as_f64()
+        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be a number")))?;
+    if !value.is_finite() {
+        return Err(McpError::InvalidParams(format!(
+            "'{key}' must be a finite number"
+        )));
+    }
+    Ok(value)
+}
+
+pub(super) async fn call_mouse(
+    arguments: &Value,
+    handle: &SessionHandle,
+    default_config: &EngineSessionConfig,
+) -> Result<ToolResult, McpError> {
+    let action_name = arg_string(arguments, "action")?;
+    let Some(action) = MouseAction::parse(&action_name) else {
+        return Ok(ToolResult::error(format!(
+            "unknown mouse action '{action_name}' (expected click|double_click|right_click|move|down|up|drag|wheel)"
+        )));
+    };
+    let x = arg_number(arguments, "x")?;
+    let y = arg_number(arguments, "y")?;
+    let button = match arg_opt_string(arguments, "button") {
+        Some(name) => match MouseButton::parse(&name) {
+            Some(button) => button,
+            None => {
+                return Ok(ToolResult::error(format!(
+                    "unknown mouse button '{name}' (expected left|middle|right)"
+                )))
+            }
+        },
+        None => MouseButton::Left,
+    };
+    let delta_x = arg_opt_number(arguments, "delta_x")?.unwrap_or(0.0);
+    let delta_y = arg_opt_number(arguments, "delta_y")?.unwrap_or(0.0);
+
+    let command = match action {
+        MouseAction::Click => MouseCommand::Click {
+            x,
+            y,
+            button,
+            click_count: 1,
+        },
+        MouseAction::DoubleClick => MouseCommand::Click {
+            x,
+            y,
+            button: MouseButton::Left,
+            click_count: 2,
+        },
+        MouseAction::RightClick => MouseCommand::Click {
+            x,
+            y,
+            button: MouseButton::Right,
+            click_count: 1,
+        },
+        MouseAction::Move => MouseCommand::Move { x, y },
+        MouseAction::Down => MouseCommand::Down { x, y, button },
+        MouseAction::Up => MouseCommand::Up { x, y, button },
+        MouseAction::Drag => {
+            let to_x = arg_number(arguments, "to_x")?;
+            let to_y = arg_number(arguments, "to_y")?;
+            MouseCommand::Drag {
+                from_x: x,
+                from_y: y,
+                to_x,
+                to_y,
+            }
+        }
+        MouseAction::Wheel => MouseCommand::Wheel {
+            x,
+            y,
+            delta_x,
+            delta_y,
+        },
+    };
+
+    let mut guard = handle.lock().await;
+    let Some(session) = guard.as_mut() else {
+        return Ok(ToolResult::error(
+            "no browser session: call browser_open first".to_string(),
+        ));
+    };
+
+    // A coordinate click can open a popup or raise a dialog, exactly like a
+    // click on an action id. The opener and the tabs that existed before the
+    // click are what tell the popup apart from the page it came from.
+    let opener = session.target_id().to_string();
+    let existing: std::collections::HashSet<String> = session
+        .list_tabs()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.target_id)
+        .collect();
+
+    let prompt_text = arg_opt_string(arguments, "prompt_text");
+    if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action") {
+        match dialog_action.as_str() {
+            "accept" => session.set_dialog_override(true, prompt_text),
+            "dismiss" if prompt_text.is_none() => session.set_dialog_override(false, None),
+            "dismiss" => {
+                return Ok(ToolResult::error(
+                    "prompt_text requires dialog_action=accept".into(),
+                ))
+            }
+            _ => {
+                return Ok(ToolResult::error(
+                    "dialog_action must be accept or dismiss".into(),
+                ))
+            }
+        }
+    } else if prompt_text.is_some() {
+        return Ok(ToolResult::error(
+            "prompt_text requires dialog_action=accept".into(),
+        ));
+    }
+
+    let result = session.mouse(&command).await;
+    session.clear_dialog_override();
+    let dialog = session.take_dialog_info();
+    match result {
+        Ok(tree) => {
+            let tree = if let Some(dialog) = dialog {
+                format!(
+                    "{tree}\n\n[handled JavaScript {} dialog: {} ({})]",
+                    dialog.dialog_type,
+                    if dialog.accepted {
+                        "accepted"
+                    } else {
+                        "dismissed"
+                    },
+                    dialog.message
+                )
+            } else {
+                tree
+            };
+            let mut config = default_config.clone();
+            config.resource_policy = session.resource_policy();
+            match focus_new_popup(session, &opener, &existing, &config).await {
+                Ok(Some(popup_tree)) => Ok(ToolResult::text(popup_tree)),
+                Ok(None) => Ok(ToolResult::text(tree)),
+                Err(e) => Ok(ToolResult::error(e.to_string())),
+            }
+        }
+        Err(e) => Ok(ToolResult::error(e.to_string())),
+    }
+}

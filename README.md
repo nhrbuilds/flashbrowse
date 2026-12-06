@@ -313,9 +313,10 @@ release that carries the change.
   `chrome-headless-shell` cannot put a cross-site frame in another process and
   the feature would otherwise be reachable only in CI.
 - **Coordinate mouse input.** Canvas, WebGL, video players and custom-drawn
-  widgets have no accessibility node, so there is nothing to act on. A mouse
-  tool with click, double click, right click, move, down, up, drag and wheel
-  at viewport coordinates lets an agent act on what a marked screenshot shows.
+  widgets have no accessibility node, so there is nothing to act on. The
+  `browser_mouse` tool arrives in 1.8.0 with click, double click, right
+  click, move, down, up, drag and wheel at viewport coordinates, so an agent
+  can act on what a marked screenshot shows.
 - **Stable targeting.** Accept a CSS selector or a role and name as a target
   alongside action ids, generate a locator for an element, and search the
   current tree for text or a pattern so locating an element does not need the
