@@ -102,6 +102,18 @@ impl BidiSession {
         self.rebuild_tree().await
     }
 
+    /// `tap(action_id)`: a touch at the element center -> rebuild.
+    ///
+    /// Firefox only fires a touch event when the profile sets
+    /// `dom.w3c_touch_events.enabled=1`. flashbrowse does not own the
+    /// caller's profile, so a tap here would silently do nothing. It fails
+    /// instead.
+    pub(in crate::session) async fn tap(&mut self, _action_id: u32) -> Result<String, CoreError> {
+        Err(CoreError::UnsupportedOnEngine {
+            feature: "tap".to_string(),
+        })
+    }
+
     pub(in crate::session) async fn hover(&mut self, action_id: u32) -> Result<String, CoreError> {
         let (context_id, x, y) = self.resolve_action_center(action_id).await?;
         input::move_to(&self.client, &context_id, x, y).await?;

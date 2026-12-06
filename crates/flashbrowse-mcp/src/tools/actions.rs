@@ -91,7 +91,14 @@ pub(super) async fn call_act(
     let target = arg_target(arguments, action_id_opt)?;
     let needs_target = matches!(
         action.as_str(),
-        "click" | "double_click" | "right_click" | "drag_and_drop" | "fill" | "hover" | "select"
+        "click"
+            | "tap"
+            | "double_click"
+            | "right_click"
+            | "drag_and_drop"
+            | "fill"
+            | "hover"
+            | "select"
     );
     if needs_target && target.is_none() {
         return Ok(ToolResult::error(
@@ -198,6 +205,7 @@ pub(super) async fn call_act(
 
     let result = match action.as_str() {
         "click" => session.click(require_action_id()?).await,
+        "tap" => session.tap(require_action_id()?).await,
         "double_click" => session.double_click(require_action_id()?).await,
         "right_click" => session.right_click(require_action_id()?).await,
         "drag_and_drop" => {
@@ -219,7 +227,7 @@ pub(super) async fn call_act(
         }
         other => {
             return Ok(ToolResult::error(format!(
-                "unknown action '{other}' (expected click|double_click|right_click|drag_and_drop|fill|hover|press_key|scroll|select)"
+                "unknown action '{other}' (expected click|tap|double_click|right_click|drag_and_drop|fill|hover|press_key|scroll|select)"
             )))
         }
     };
@@ -407,7 +415,7 @@ pub(super) async fn call_mouse(
     let options = arg_snapshot_options(arguments);
     let Some(action) = MouseAction::parse(&action_name) else {
         return Ok(ToolResult::error(format!(
-            "unknown mouse action '{action_name}' (expected click|double_click|right_click|move|down|up|drag|wheel)"
+            "unknown mouse action '{action_name}' (expected click|double_click|right_click|move|down|up|drag|wheel|tap)"
         )));
     };
     let x = arg_number(arguments, "x")?;
@@ -464,6 +472,7 @@ pub(super) async fn call_mouse(
             delta_x,
             delta_y,
         },
+        MouseAction::Tap => MouseCommand::Tap { x, y },
     };
 
     let mut guard = handle.lock().await;

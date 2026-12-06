@@ -189,6 +189,29 @@ pub async fn clear_browser_cookies(client: &CdpClient, session_id: &str) -> Resu
         .await?;
     Ok(())
 }
+
+/// Params for `Network.emulateNetworkConditions`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkConditionsParams {
+    pub offline: bool,
+    pub latency: f64,
+    pub download_throughput: f64,
+    pub upload_throughput: f64,
+}
+
+/// `Network.emulateNetworkConditions` - change the network conditions of
+/// the session. An offline session fails every request.
+pub async fn emulate_network_conditions(
+    client: &CdpClient,
+    session_id: &str,
+    params: &NetworkConditionsParams,
+) -> Result<(), CdpError> {
+    let _: serde_json::Value = client
+        .send_typed(Some(session_id), "Network.emulateNetworkConditions", params)
+        .await?;
+    Ok(())
+}
 // Response of `Network.getResponseBody`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

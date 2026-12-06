@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::{record_attach, warn_insecure_tls};
+use crate::session::{record_attach, warn_insecure_tls, MediaEmulation};
 use url::Url;
 
 /// Join the WebDriver BiDi session path onto an endpoint.
@@ -348,7 +348,7 @@ impl BidiSession {
 
         let driver = BiDiDriver::new(client.clone(), context_id.clone(), intercept.clone());
 
-        Ok(Self {
+        let sess = Self {
             firefox,
             ws_url,
             client,
@@ -376,9 +376,18 @@ impl BidiSession {
             console_entries,
             network_entries,
             extra_headers: HashMap::new(),
+            media_emulation: MediaEmulation::default(),
             _blocked_request_observer: blocked_request_observer,
             _stop_tx: stop_tx,
-        })
+        };
+        // The media, offline and touch overrides are per-session state, so
+        // they are applied on every launch and every attach. Firefox has no
+        // command for them, so a session that asks for one fails here with
+        // an explicit error rather than carrying a state the engine ignores.
+        let mut sess = sess;
+        let media = config.media_emulation.clone();
+        sess.apply_media_emulation(&media).await?;
+        Ok(sess)
     }
 
     pub(in crate::session) fn pid(&self) -> Option<u32> {

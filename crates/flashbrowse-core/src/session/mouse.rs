@@ -100,6 +100,9 @@ impl CdpSession {
                 )
                 .await?;
             }
+            MouseCommand::Tap { x, y } => {
+                self.touch_tap(*x, *y).await?;
+            }
             MouseCommand::Wheel {
                 x,
                 y,
@@ -164,6 +167,33 @@ impl CdpSession {
             None,
         )
         .await
+    }
+
+    /// One tap: a touch that starts at a point and ends there.
+    ///
+    /// The `touchEnd` event carries no touch point, because the point is
+    /// gone: CDP expects the points that are still down, and a released
+    /// point is not one of them.
+    pub(super) async fn touch_tap(&self, x: f64, y: f64) -> Result<(), CoreError> {
+        input::dispatch_touch_event(
+            &self.client,
+            &self.session_id,
+            &input::DispatchTouchEventParams {
+                type_: "touchStart".to_string(),
+                touch_points: vec![input::TouchPoint { x, y }],
+            },
+        )
+        .await?;
+        input::dispatch_touch_event(
+            &self.client,
+            &self.session_id,
+            &input::DispatchTouchEventParams {
+                type_: "touchEnd".to_string(),
+                touch_points: Vec::new(),
+            },
+        )
+        .await?;
+        Ok(())
     }
 
     /// `Input.dispatchMouseEvent` with the fields that are always present.

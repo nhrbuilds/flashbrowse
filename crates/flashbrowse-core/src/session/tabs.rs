@@ -44,8 +44,12 @@ impl CdpSession {
         )
         .await
         {
-            Ok(sess) => {
+            Ok(mut sess) => {
                 cleanup.browser_context_id = None;
+                // The overrides belong to the browser session, so the new
+                // context starts with them applied.
+                let media = self.media_emulation.clone();
+                sess.apply_media_emulation(&media).await?;
                 Ok(sess)
             }
             Err(err) => {
@@ -165,6 +169,11 @@ impl CdpSession {
             for rule in self.routes.list_rules() {
                 replacement.add_route(rule).await?;
             }
+            // The media, offline and touch overrides belong to the browser
+            // session, not to the page, so the new session has to carry
+            // them again.
+            let media = self.media_emulation.clone();
+            replacement.apply_media_emulation(&media).await?;
             Ok::<(), CoreError>(())
         }
         .await;

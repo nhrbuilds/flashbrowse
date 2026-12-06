@@ -101,7 +101,7 @@ impl CdpSession {
         let routes = RouteInterceptor::install(&client, &session_id, stop_rx);
         let driver: Box<dyn BrowserDriver> =
             Box::new(CdpDriver::new(client.clone(), session_id.clone()));
-        Ok(Self {
+        let mut sess = Self {
             chrome: Some(chrome),
             browser_ws_url,
             client,
@@ -130,10 +130,16 @@ impl CdpSession {
             extra_headers: HashMap::new(),
             target_context_id,
             browser_context_id: None,
+            media_emulation: MediaEmulation::default(),
             #[cfg(test)]
             restore_fails_for_tests: false,
             _stop_tx: stop_tx,
-        })
+        };
+        // The media, offline and touch overrides are per-session CDP state,
+        // so they are applied on every launch and every attach.
+        let media = config.media_emulation.clone();
+        sess.apply_media_emulation(&media).await?;
+        Ok(sess)
     }
 
     /// Attach to an already-running Chromium (session-file persistence).
@@ -296,10 +302,16 @@ impl CdpSession {
             extra_headers: HashMap::new(),
             target_context_id,
             browser_context_id: None,
+            media_emulation: MediaEmulation::default(),
             #[cfg(test)]
             restore_fails_for_tests: false,
             _stop_tx: stop_tx,
         };
+        // The media, offline and touch overrides are per-session CDP state,
+        // so they are applied on every attach, like the stealth script and
+        // the blocked URL list.
+        let media = config.media_emulation.clone();
+        sess.apply_media_emulation(&media).await?;
         // Wait for the popup document to finish loading and remain quiet long
         // enough for post-load hydration before creating its first action map.
         sess.wait_for_popup_settle().await?;

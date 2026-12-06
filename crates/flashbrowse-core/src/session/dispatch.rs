@@ -616,6 +616,15 @@ impl EngineSession {
         self.finish_tree(tree).await
     }
 
+    /// Tap an element by action id.
+    pub async fn tap(&mut self, action_id: u32) -> Result<String, CoreError> {
+        let tree = match &mut self.backend {
+            SessionBackend::Cdp(s) => s.tap(action_id).await,
+            SessionBackend::Bidi(s) => s.tap(action_id).await,
+        }?;
+        self.finish_tree(tree).await
+    }
+
     pub async fn hover(&mut self, action_id: u32) -> Result<String, CoreError> {
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.hover(action_id).await,

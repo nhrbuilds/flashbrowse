@@ -27,6 +27,7 @@ use crate::interceptor::{blocked_patterns, blocked_patterns_for_screenshot};
 use crate::markdown::{Coverage, ExtractionStats, MarkdownDocument, EXTRACT_SCRIPT};
 use crate::observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 use crate::resource_policy::ResourcePolicy;
+use crate::session::MediaEmulation;
 use crate::stealth::{stealth_script, StealthProfile, SETTLE_DIAGNOSTICS_SCRIPT};
 use crate::tree::{compress, render_nested, ActionMap, SemanticNode};
 
@@ -309,6 +310,11 @@ pub(super) struct BidiSession {
     pub(super) console_entries: Arc<Mutex<VecDeque<ConsoleEntry>>>,
     pub(super) network_entries: Arc<Mutex<VecDeque<NetworkEntry>>>,
     pub(super) extra_headers: HashMap<String, String>,
+    /// The media, offline and touch overrides the session carries.
+    ///
+    /// They belong to the browser session, not to the page, so a tab switch
+    /// applies them again on the new session.
+    pub(super) media_emulation: MediaEmulation,
     /// Inline observer that answers every blocked request. It must stay alive
     /// for the life of the session: the emitter only holds a weak reference.
     pub(super) _blocked_request_observer: Arc<BidiEventObserver>,

@@ -91,6 +91,8 @@ pub enum MouseCommand {
         delta_x: f64,
         delta_y: f64,
     },
+    /// Touch the screen at a point.
+    Tap { x: f64, y: f64 },
 }
 
 /// The named mouse operations the tools expose.
@@ -104,6 +106,7 @@ pub enum MouseAction {
     Up,
     Drag,
     Wheel,
+    Tap,
 }
 
 impl MouseAction {
@@ -121,6 +124,7 @@ impl MouseAction {
             "up" => Some(Self::Up),
             "drag" => Some(Self::Drag),
             "wheel" => Some(Self::Wheel),
+            "tap" => Some(Self::Tap),
             _ => None,
         }
     }
@@ -136,6 +140,7 @@ impl MouseAction {
             Self::Up => "up",
             Self::Drag => "drag",
             Self::Wheel => "wheel",
+            Self::Tap => "tap",
         }
     }
 
@@ -151,6 +156,7 @@ impl MouseAction {
             Self::Up,
             Self::Drag,
             Self::Wheel,
+            Self::Tap,
         ]
     }
 }
@@ -195,7 +201,7 @@ mod tests {
         // either, so the two stay the same set.
         assert_eq!(MouseAction::parse("double-click"), None);
         assert_eq!(MouseAction::parse("scroll"), None);
-        assert_eq!(MouseAction::all().len(), 8);
+        assert_eq!(MouseAction::all().len(), 9);
         for action in MouseAction::all() {
             assert_eq!(
                 MouseAction::parse(action.name()),

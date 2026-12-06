@@ -66,6 +66,33 @@ pub async fn dispatch_mouse_event(
     Ok(())
 }
 
+/// One touch point of a touch event.
+#[derive(Debug, Clone, Serialize)]
+pub struct TouchPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Params for `Input.dispatchTouchEvent`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchTouchEventParams {
+    #[serde(rename = "type")]
+    pub type_: String,
+    pub touch_points: Vec<TouchPoint>,
+}
+
+/// `Input.dispatchTouchEvent` - a touch start, move, end or cancel.
+pub async fn dispatch_touch_event(
+    client: &CdpClient,
+    session_id: &str,
+    params: &DispatchTouchEventParams,
+) -> Result<(), CdpError> {
+    let _: serde_json::Value = client
+        .send_typed(Some(session_id), "Input.dispatchTouchEvent", params)
+        .await?;
+    Ok(())
+}
 /// `Input.insertText` - synthetic text entry (fill).
 pub async fn insert_text(client: &CdpClient, session_id: &str, text: &str) -> Result<(), CdpError> {
     let _: serde_json::Value = client

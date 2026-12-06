@@ -344,9 +344,20 @@ release that carries the change.
   every call, so a tree from an earlier moment cannot make a check pass, and
   it returns one verdict per check and no tree. A wrong or ambiguous target is
   an error, never a silent false.
-- **Media, offline and touch emulation.** Color scheme, reduced motion and
-  forced colors, an offline network state, and touch emulation with a tap
-  action for mobile sites.
+- **Media, offline and touch emulation.** `browser_emulate` gains
+  `color_scheme`, `reduced_motion`, `forced_colors`, `offline` and `touch`
+  with `max_touch_points`, and `tap` arrives on `browser_act` (target) and
+  `browser_mouse` (coordinates) as a real touch event. Each call changes only
+  the knobs it mentions, `reset` clears all of them, and the overrides are
+  re-applied on a tab switch because they belong to the browser session. An
+  offline session reports `navigator.onLine` as false, fails its requests and
+  fails a navigation with the network reason instead of waiting for the settle
+  deadline. Chrome carries every knob; Firefox has no WebDriver BiDi command
+  for them, so each one and `tap` return an explicit "not supported on this
+  engine" error there. Chrome answers the touch knob with `(pointer: coarse)`
+  and delivers touch events; `navigator.maxTouchPoints` stays 0 in the managed
+  headless Chrome, so `browser_emulate` reports the count the page actually
+  sees instead of claiming the requested one.
 - **Encrypted WebSocket endpoints.** `--cdp-url` and `--bidi-url` speak
   plain `ws://` only, so a browser on another machine whose host supplies
   `wss://` cannot be attached at all. A certificate validating TLS backend for

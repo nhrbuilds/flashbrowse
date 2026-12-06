@@ -185,6 +185,7 @@ a screenshot shows but the accessibility tree does not expose.
 | `up` | Releases a held button. |
 | `drag` | Presses at `(x, y)`, moves to `(to_x, to_y)`, releases there. |
 | `wheel` | Turns the wheel at `(x, y)` by `delta_x`/`delta_y`. |
+| `tap` | Sends a touch start and a touch end at `(x, y)`. |
 
 The `button` argument (`left`, `middle`, `right`) chooses the button for
 `click`, `down` and `up`; it defaults to `left`. A `down` in one call
@@ -376,6 +377,64 @@ carries the action, not the value.
 **The whole state keeps its own tool.** `browser_storage_state` still
 imports and exports the entire cookie and `localStorage` state of a
 session, and it is unchanged.
+## Media, offline and touch emulation
+
+`browser_emulate` configures what the page believes about the device it runs
+on, next to the viewport, timezone, locale, geolocation and permission
+arguments it already took.
+
+| Argument | Values | What the page sees |
+|---|---|---|
+| `color_scheme` | `light`, `dark`, `no-preference` | `(prefers-color-scheme: dark)` or `(prefers-color-scheme: light)`. |
+| `reduced_motion` | `reduce`, `no-preference` | `(prefers-reduced-motion: reduce)`. |
+| `forced_colors` | `active`, `none` | `(forced-colors: active)`. |
+| `offline` | boolean | `navigator.onLine` is `false` and every request fails. |
+| `touch` | boolean | The page runs on a touch device: `(pointer: coarse)` matches and touch events are delivered. |
+| `max_touch_points` | integer, minimum 1 | The number of touch points the page reports. |
+
+**Each call changes the knobs it mentions.** A knob the call does not mention
+keeps the value it had, so setting the color scheme and then the touch
+support does not undo the first call. `no-preference` and `none` clear that
+one override, and `reset: true` clears all of them, the media, offline and
+touch overrides included, alongside the device metrics, geolocation and
+permission overrides.
+
+**`tap`** sends a real touch: a `touchstart` at the point and the matching
+`touchend`. Use it for a page that listens for touch instead of click.
+`browser_act` takes `tap` with a target (`action_id`, `selector`, or `role`
+with `name`) and taps the center of that element; `browser_mouse` takes
+`tap` with `x` and `y` and taps that point of the viewport.
+
+**An offline session fails fast.** `navigator.onLine` reads `false`, a
+`fetch` rejects, and a navigation returns the network reason straight away
+instead of waiting for the settle deadline. An offline session and the
+resource policy or a route mock still compose: a blocked URL and a mocked
+route are answered by flashbrowse, everything else fails at the network
+layer.
+
+**The overrides belong to the browser session, not to the page.** They are
+re-applied when the session switches tabs or opens an isolated context,
+exactly like the stealth script and the blocked URL list. A session that is
+attached to a running browser starts from its configuration.
+
+**Engine support.** Chrome carries every knob and `tap`. Firefox 161 answers
+no WebDriver BiDi command for them: `emulation.setEmulatedMedia`,
+`emulation.setReducedMotion`, `emulation.setOffline`,
+`emulation.setTouchEmulation` and `network.setCacheDisabled` are all
+`unknown command`, and a BiDi touch pointer action fires `pointerdown` and
+`click` but no touch event unless the profile sets
+`dom.w3c_touch_events.enabled=1`, which flashbrowse does not own. So on
+Firefox each knob and `tap` return an explicit "not supported on this
+engine" error instead of doing nothing.
+
+**The touch point count is the one knob Chrome does not always answer.** The
+managed headless Chrome reports `navigator.maxTouchPoints` as 0 with touch
+emulation on, with mobile device metrics and with the `--touch-events`
+launch flag. `browser_emulate` reads the page back and says what it reports,
+so a caller is never told a count the page does not see. The touch support
+itself is real: `(pointer: coarse)` matches and a `tap` delivers touch
+events.
+
 ## Tabs, forms, and accessibility trees
 
 - **Multi-tab & popup lifecycle:** `browser_tabs` lists, selects, and closes

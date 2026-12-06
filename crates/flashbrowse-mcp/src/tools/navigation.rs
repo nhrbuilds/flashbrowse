@@ -349,6 +349,64 @@ pub(super) async fn call_contexts(
     }
 }
 
+/// The media feature values the tool accepts.
+fn arg_color_scheme(arguments: &Value) -> Result<Option<ColorScheme>, McpError> {
+    let Some(raw) = arguments.get("color_scheme").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "light" => Ok(Some(ColorScheme::Light)),
+        "dark" => Ok(Some(ColorScheme::Dark)),
+        "no-preference" => Ok(Some(ColorScheme::NoPreference)),
+        other => Err(McpError::InvalidParams(format!(
+            "'color_scheme' must be light, dark or no-preference, not {other:?}"
+        ))),
+    }
+}
+
+/// The reduced motion values the tool accepts.
+fn arg_reduced_motion(arguments: &Value) -> Result<Option<ReducedMotion>, McpError> {
+    let Some(raw) = arguments.get("reduced_motion").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "reduce" => Ok(Some(ReducedMotion::Reduce)),
+        "no-preference" => Ok(Some(ReducedMotion::NoPreference)),
+        other => Err(McpError::InvalidParams(format!(
+            "'reduced_motion' must be reduce or no-preference, not {other:?}"
+        ))),
+    }
+}
+
+/// The forced colors values the tool accepts.
+fn arg_forced_colors(arguments: &Value) -> Result<Option<ForcedColors>, McpError> {
+    let Some(raw) = arguments.get("forced_colors").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "active" => Ok(Some(ForcedColors::Active)),
+        "none" => Ok(Some(ForcedColors::None)),
+        other => Err(McpError::InvalidParams(format!(
+            "'forced_colors' must be active or none, not {other:?}"
+        ))),
+    }
+}
+
+/// The touch support the tool accepts.
+fn arg_touch(arguments: &Value) -> Result<Option<TouchEmulation>, McpError> {
+    let Some(enabled) = arguments.get("touch").and_then(Value::as_bool) else {
+        return Ok(None);
+    };
+    let max_touch_points = arguments
+        .get("max_touch_points")
+        .and_then(Value::as_u64)
+        .map(|value| u32::try_from(value).unwrap_or(1))
+        .unwrap_or(1);
+    Ok(Some(TouchEmulation {
+        enabled,
+        max_touch_points: max_touch_points.max(1),
+    }))
+}
 pub(super) async fn call_emulate(
     arguments: &Value,
     handle: &SessionHandle,
@@ -453,16 +511,80 @@ pub(super) async fn call_emulate(
         if let Err(e) = session.reset_emulation().await {
             return Ok(ToolResult::error(e.to_string()));
         }
+        if let Err(e) = session.reset_media_emulation().await {
+            return Ok(ToolResult::error(e.to_string()));
+        }
     }
     if let Err(e) = session.emulate(opts).await {
         return Ok(ToolResult::error(e.to_string()));
+    }
+    // Each knob the call mentions changes; a knob it does not mention keeps
+    // the value it had. `no-preference` and `none` clear that one override,
+    // and `reset` clears all of them.
+    let mut media = session.media_emulation().clone();
+    if let Some(scheme) = arg_color_scheme(arguments)? {
+        media.color_scheme = match scheme {
+            ColorScheme::Light => Some(ColorScheme::Light),
+            ColorScheme::Dark => Some(ColorScheme::Dark),
+            ColorScheme::NoPreference => None,
+        };
+    }
+    if let Some(motion) = arg_reduced_motion(arguments)? {
+        media.reduced_motion = match motion {
+            ReducedMotion::Reduce => Some(ReducedMotion::Reduce),
+            ReducedMotion::NoPreference => None,
+        };
+    }
+    if let Some(colors) = arg_forced_colors(arguments)? {
+        media.forced_colors = match colors {
+            ForcedColors::Active => Some(ForcedColors::Active),
+            ForcedColors::None => None,
+        };
+    }
+    if arguments.get("offline").is_some() {
+        media.offline = arg_bool(arguments, "offline");
+    }
+    if let Some(touch) = arg_touch(arguments)? {
+        media.touch = Some(touch);
+    }
+    // The state is applied whenever it differs from what the session
+    // carries, so clearing the last knob reaches the browser too.
+    let touch_requested = media.touch;
+    if media != *session.media_emulation() {
+        if let Err(e) = session.set_media_emulation(media).await {
+            return Ok(ToolResult::error(e.to_string()));
+        }
+    }
+    // The number of touch points is the one knob Chrome does not always
+    // answer: the managed headless Chrome reports `navigator.maxTouchPoints`
+    // as 0 even with touch emulation on. A caller that asked for a number
+    // the page does not see is told so instead of being told it worked.
+    let mut note = String::new();
+    if let Some(touch) = touch_requested.filter(|touch| touch.enabled) {
+        match session.evaluate("navigator.maxTouchPoints").await {
+            Ok(value) => {
+                let reported = value.as_f64().unwrap_or(0.0);
+                if reported != f64::from(touch.max_touch_points) {
+                    note = format!(
+                        "\n\nnote: the page reports navigator.maxTouchPoints = {reported}, not the requested {}; touch emulation is on (pointer: coarse) but Chrome does not report the count in this build",
+                        touch.max_touch_points
+                    );
+                }
+            }
+            Err(error) => {
+                note = format!(
+                    "\n\nnote: the page could not be asked how many touch points it reports ({error}), so the requested {} is unconfirmed",
+                    touch.max_touch_points
+                );
+            }
+        }
     }
     if let Some((origin, grants)) = permissions {
         if let Err(e) = session.grant_permissions(origin.as_deref(), &grants).await {
             return Ok(ToolResult::error(e.to_string()));
         }
     }
-    Ok(ToolResult::text("emulation updated".to_string()))
+    Ok(ToolResult::text(format!("emulation updated{note}")))
 }
 
 /// MCP URL allowlist (H4 fix): agent boundary must not read local files.

@@ -66,6 +66,21 @@ impl CdpSession {
         let mut lifecycle_rx = self.client.events().subscribe("Page.lifecycleEvent");
         let t_nav = std::time::Instant::now();
         let nav = page::navigate(&self.client, &self.session_id, url).await?;
+        // A navigation that failed at the network layer reports the reason
+        // here. Reporting it now is what keeps an offline session from
+        // waiting for the settle deadline on a page that will never load.
+        //
+        // `net::ERR_ABORTED` is the one error that is not a failure of the
+        // navigation itself: the page cancelled it, usually with a client
+        // side redirect, and the next navigation takes over.
+        if let Some(reason) = nav.error_text.as_deref() {
+            if !reason.is_empty() && reason != "net::ERR_ABORTED" {
+                self.invalidate_tree();
+                return Err(CoreError::NavigationFailed(format!(
+                    "navigation failed: {reason}"
+                )));
+            }
+        }
         let nav_ms = t_nav.elapsed().as_millis() as u64;
         let nav_loader = nav.loader_id.clone();
         // NOTE: we deliberately do NOT wait for the `load` event - it waits

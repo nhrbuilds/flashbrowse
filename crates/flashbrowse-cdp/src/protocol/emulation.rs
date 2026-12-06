@@ -47,6 +47,67 @@ pub async fn clear_device_metrics_override(
     Ok(())
 }
 
+/// One CSS media feature to emulate.
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaFeature {
+    pub name: String,
+    pub value: String,
+}
+
+/// `Emulation.setEmulatedMedia` - emulate the CSS media features of the page.
+///
+/// An empty feature list clears every emulated media feature.
+pub async fn set_emulated_media(
+    client: &CdpClient,
+    session_id: &str,
+    features: &[MediaFeature],
+) -> Result<(), CdpError> {
+    let _: Value = client
+        .send_typed(
+            Some(session_id),
+            "Emulation.setEmulatedMedia",
+            &serde_json::json!({ "media": "", "features": features }),
+        )
+        .await?;
+    Ok(())
+}
+
+/// `Emulation.setTouchEmulationEnabled` - report touch support to the page.
+pub async fn set_touch_emulation_enabled(
+    client: &CdpClient,
+    session_id: &str,
+    enabled: bool,
+    max_touch_points: u32,
+) -> Result<(), CdpError> {
+    let _: Value = client
+        .send_typed(
+            Some(session_id),
+            "Emulation.setTouchEmulationEnabled",
+            &serde_json::json!({
+                "enabled": enabled,
+                "maxTouchPoints": max_touch_points
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
+/// `Emulation.setEmitTouchEventsForMouse` - let mouse input reach the page
+/// as touch events as well.
+pub async fn set_emit_touch_events_for_mouse(
+    client: &CdpClient,
+    session_id: &str,
+    enabled: bool,
+) -> Result<(), CdpError> {
+    let _: Value = client
+        .send_typed(
+            Some(session_id),
+            "Emulation.setEmitTouchEventsForMouse",
+            &serde_json::json!({ "enabled": enabled }),
+        )
+        .await?;
+    Ok(())
+}
 /// `Emulation.setTimezoneOverride`.
 pub async fn set_timezone_override(
     client: &CdpClient,

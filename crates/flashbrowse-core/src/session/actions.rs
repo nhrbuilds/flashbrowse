@@ -92,6 +92,27 @@ impl CdpSession {
         self.rebuild_tree().await
     }
 
+    /// `tap(action_id)`: a touch at the element center -> rebuild.
+    ///
+    /// The touch is a real touch event, so a page that listens for
+    /// `touchstart` sees it and a page that only listens for `click` does
+    /// not.
+    pub async fn tap(&mut self, action_id: u32) -> Result<String, CoreError> {
+        let backend = *self
+            .action_map
+            .get(&action_id)
+            .ok_or(CoreError::ActionNotFound(action_id))?;
+        let (dom_sid, owner, out_of_process) = self.frame_for_action(action_id);
+        let _ = dom::scroll_into_view_if_needed(&self.client, &dom_sid, backend).await;
+        let resp = dom::get_box_model(&self.client, &dom_sid, backend).await?;
+        let (cx, cy) = box_center(&resp.model).ok_or(CoreError::NoBoxModel(action_id))?;
+        let (ox, oy) = self.box_model_offset(owner, out_of_process).await;
+        self.touch_tap(cx + ox, cy + oy).await?;
+        self.post_action_settle(Duration::from_millis(300)).await?;
+        self.refresh_title_url().await;
+        self.rebuild_tree().await
+    }
+
     /// `hover(action_id)`: move mouse to element center without clicking → rebuild.
     pub async fn hover(&mut self, action_id: u32) -> Result<String, CoreError> {
         let backend = *self

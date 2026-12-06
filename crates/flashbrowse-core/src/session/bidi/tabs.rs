@@ -25,6 +25,10 @@ impl BidiSession {
             set_default_viewport: true,
         })
         .await?;
+        // The overrides belong to the browser session, so the new context
+        // starts with them applied.
+        let media = self.media_emulation.clone();
+        sess.apply_media_emulation(&media).await?;
         sess.refresh_title_url().await;
         sess.rebuild_tree().await?;
         cleanup.user_context = None;
@@ -139,6 +143,11 @@ impl BidiSession {
             for rule in self.intercept.list_routes() {
                 replacement.add_route(rule).await?;
             }
+            // The media, offline and touch overrides belong to the browser
+            // session, not to the page, so the new session has to carry
+            // them again.
+            let media = self.media_emulation.clone();
+            replacement.apply_media_emulation(&media).await?;
             replacement.wait_for_popup_settle().await?;
             replacement.refresh_title_url().await;
             replacement.rebuild_tree().await?;

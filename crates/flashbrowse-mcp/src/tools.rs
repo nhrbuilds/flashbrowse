@@ -26,11 +26,11 @@ use std::sync::OnceLock;
 use crate::protocol::{McpError, ToolResult};
 use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDirection};
 use flashbrowse_core::{
-    normalize_url, CookieInfo, CookieSpec, EmulationOptions, EngineSession, EngineSessionConfig,
-    GeolocationOptions, PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions,
-    SearchOptions, SessionConfig, SnapshotMeta, SnapshotOptions, StorageArea, Target, ValueExpect,
-    VerifyCheck, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
-    SCREENSHOT_PREPARE_MS_MAX,
+    normalize_url, ColorScheme, CookieInfo, CookieSpec, EmulationOptions, EngineSession,
+    EngineSessionConfig, ForcedColors, GeolocationOptions, PdfExportOptions, ReducedMotion,
+    ResourcePolicy, RouteRule, ScreenshotOptions, SearchOptions, SessionConfig, SnapshotMeta,
+    SnapshotOptions, StorageArea, Target, TouchEmulation, ValueExpect, VerifyCheck,
+    ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -70,13 +70,13 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "browser_act",
-            "description": "Executes an interaction (click, double_click, right_click, drag_and_drop, fill, hover, press_key, scroll, select) against a numbered action element ID.",
+            "description": "Executes an interaction (click, tap, double_click, right_click, drag_and_drop, fill, hover, press_key, scroll, select) against a numbered action element ID. tap sends a real touch event at the element center, for a page that listens for touch instead of click.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID number from the action tree (optional for press_key and viewport scroll)"},
                     "target_action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Destination element ID for drag_and_drop"},
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag_and_drop", "fill", "hover", "press_key", "scroll", "select"], "description": "Interaction to perform"},
+                    "action": {"type": "string", "enum": ["click", "tap", "double_click", "right_click", "drag_and_drop", "fill", "hover", "press_key", "scroll", "select"], "description": "Interaction to perform"},
                     "value": {"type": "string", "description": "Text payload for 'fill', key or chord (e.g. Control+K) for 'press_key', direction for 'scroll', or option label for 'select'"},
                     "amount": {"type": "number", "description": "Pixel distance for 'scroll' (default 300)"},
                     "dialog_action": {"type": "string", "enum": ["accept", "dismiss"], "description": "Optional disposition for a native JavaScript dialog opened by this action"},
@@ -97,7 +97,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "move", "down", "up", "drag", "wheel"], "description": "click presses and releases at (x, y); double_click does it twice; right_click uses the secondary button; move only moves the pointer; down presses and holds; up releases a held button; drag presses at (x, y), moves to (to_x, to_y) and releases there; wheel turns the wheel at (x, y)."},
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "move", "down", "up", "drag", "wheel", "tap"], "description": "click presses and releases at (x, y); double_click does it twice; right_click uses the secondary button; move only moves the pointer; down presses and holds; up releases a held button; drag presses at (x, y), moves to (to_x, to_y) and releases there; wheel turns the wheel at (x, y); tap sends a touch start and touch end at (x, y)."},
                     "x": {"type": "number", "description": "X coordinate in viewport CSS pixels."},
                     "y": {"type": "number", "description": "Y coordinate in viewport CSS pixels."},
                     "to_x": {"type": "number", "description": "X coordinate of the drag destination. Required for drag."},
@@ -429,7 +429,13 @@ pub fn tool_definitions() -> Vec<Value> {
                         },
                         "required": ["grants"]
                     },
-                    "reset": {"type": "boolean", "default": false, "description": "Clear device metrics, geolocation, and permission overrides"}
+                    "color_scheme": {"type": "string", "enum": ["light", "dark", "no-preference"], "description": "The color scheme the page sees."},
+                    "reduced_motion": {"type": "string", "enum": ["reduce", "no-preference"], "description": "The reduced motion preference the page sees."},
+                    "forced_colors": {"type": "string", "enum": ["active", "none"], "description": "The forced colors preference the page sees."},
+                    "offline": {"type": "boolean", "default": false, "description": "Make the session fail every network request."},
+                    "touch": {"type": "boolean", "default": false, "description": "Tell the page it runs on a touch device."},
+                    "max_touch_points": {"type": "integer", "minimum": 1, "default": 1, "description": "The number of touch points the page reports when touch is enabled."},
+                    "reset": {"type": "boolean", "default": false, "description": "Clear device metrics, geolocation, permission, media, offline and touch overrides"}
                 }
             }
         }),

@@ -38,6 +38,7 @@ mod cookies;
 mod dispatch;
 mod geometry;
 mod lifecycle;
+mod media_emulation;
 mod mouse;
 mod navigation;
 mod observability;
@@ -53,6 +54,9 @@ use bidi::BidiSession;
 use settling::NetActivity;
 
 pub use cookies::{CookieAction, CookieInfo, CookieSpec, StorageAction, StorageArea};
+pub use media_emulation::{
+    ColorScheme, ForcedColors, MediaEmulation, ReducedMotion, TouchEmulation,
+};
 pub use targeting::{LocatorInfo, ResolvedTarget, Target};
 pub use verify::{CheckOutcome, ValueExpect, VerifyCheck, VerifyKind, VerifyReport};
 
@@ -275,6 +279,12 @@ pub enum CoreError {
         wanted: String,
         available: String,
     },
+    /// The engine cannot carry the feature.
+    ///
+    /// A feature that the engine does not support fails with this error, so a
+    /// caller never sees a silent no-op.
+    #[error("{feature} is not supported on this engine")]
+    UnsupportedOnEngine { feature: String },
     /// `select` could not complete for a reason other than a missing option.
     #[error("select failed: {0}")]
     SelectFailed(String),
@@ -317,6 +327,12 @@ pub struct SessionConfig {
     pub mcp_file_root: Option<PathBuf>,
     /// Stealth User-Agent/platform/Client-Hints profile (`host-native` default).
     pub stealth_profile: StealthProfile,
+    /// Media, offline and touch overrides to apply to the session.
+    ///
+    /// They belong to the browser session, not to the page, so they are
+    /// applied again on every attach, exactly like the stealth script and
+    /// the blocked URL list.
+    pub media_emulation: MediaEmulation,
 }
 
 impl SessionConfig {
@@ -987,6 +1003,11 @@ pub struct CdpSession {
     target_context_id: Option<String>,
     /// Isolated context created and owned by this session, if any.
     browser_context_id: Option<String>,
+    /// The media, offline and touch overrides the session carries.
+    ///
+    /// They belong to the browser session, not to the page, so a tab switch
+    /// applies them again on the new session.
+    media_emulation: MediaEmulation,
     /// Test-only: make this session's `select_tab` state restore fail.
     ///
     /// The fault is per session on purpose. A process-wide flag would be seen
