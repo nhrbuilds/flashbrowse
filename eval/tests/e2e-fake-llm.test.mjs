@@ -251,9 +251,9 @@ test("e2e fake LLM server drives Arm A multi-tool turn and Arm E Playwright base
     `expected 2 LLM requests, stdout=${armARun.stdout}, run=${JSON.stringify(reportA.runs[0])}`,
   );
 
-  // Request 1 verifies 17 MCP tools exposed (browser_evaluate excluded).
+  // Request 1 verifies every MCP tool exposed (browser_evaluate excluded).
   const toolsA = requests[0].tools.map((tool) => tool.function.name);
-  assert.equal(toolsA.length, 17);
+  assert.equal(toolsA.length, 23);
   assert.equal(toolsA.includes("browser_evaluate"), false);
 
   // Request 2 verifies assistant pushed ONCE + two tool results in order + live state.
@@ -276,7 +276,7 @@ test("e2e fake LLM server drives Arm A multi-tool turn and Arm E Playwright base
   assert.equal(reportA.runs[0].tool_calls, 2);
   assert.ok(reportA.runs[0].observation_chars > 0);
   assert.match(reportA.metadata.binary_sha256, /^[0-9a-f]{64}$/);
-  assert.equal(reportA.metadata.exposed_tools.length, 17);
+  assert.equal(reportA.metadata.exposed_tools.length, 23);
   assert.ok(reportA.metadata.tool_schema_chars > 0);
 
   // 2. Arm E end-to-end against real Playwright baseline

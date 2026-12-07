@@ -1,4 +1,8 @@
 use super::*;
+use flashbrowse_core::observability_session::{
+    body_fetch_refusal, refused_browser_owned_header, refused_header_message,
+};
+use flashbrowse_core::url_norm::ALLOW_FILE_ENV;
 
 pub(super) async fn call_navigate(
     arguments: &Value,
@@ -6,8 +10,10 @@ pub(super) async fn call_navigate(
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
     let ignore_cache = arg_bool(arguments, "ignore_cache");
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
+    session.set_snapshot_options(options);
     let res = match action.as_str() {
         "back" => session.back().await,
         "forward" => session.forward().await,
@@ -19,7 +25,10 @@ pub(super) async fn call_navigate(
         }
     };
     match res {
-        Ok(tree) => Ok(ToolResult::text(tree)),
+        Ok(tree) => {
+            let meta = session.snapshot_meta();
+            Ok(tree_result(tree, meta, options))
+        }
         Err(e) => Ok(ToolResult::error(e.to_string())),
     }
 }
@@ -64,10 +73,14 @@ pub(super) async fn call_wait_for(
         }
     };
 
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
-    match session.wait_for(condition, timeout_ms).await {
-        Ok(tree) => Ok(ToolResult::text(tree)),
+    session.set_snapshot_options(options);
+    let waited = session.wait_for(condition, timeout_ms).await;
+    let meta = session.snapshot_meta();
+    match waited {
+        Ok(tree) => Ok(tree_result(tree, meta, options)),
         Err(e) => Ok(ToolResult::error(e.to_string())),
     }
 }
@@ -114,6 +127,13 @@ pub(super) async fn call_network(
         }
         "body" => {
             let request_id = arg_string(arguments, "request_id")?;
+            // The network log decides whether the body can be fetched at all,
+            // so an id that is unknown or that carries no body fails with an
+            // error that names the id instead of a raw protocol error.
+            let entries = session.network_entries(false);
+            if let Some(refusal) = body_fetch_refusal(&entries, &request_id) {
+                return Ok(ToolResult::error(refusal));
+            }
             match session.network_response_body(&request_id).await {
                 Ok(body) => Ok(ToolResult::text(body)),
                 Err(e) => Ok(ToolResult::error(e.to_string())),
@@ -147,6 +167,12 @@ pub(super) async fn call_network(
                     return Err(McpError::InvalidParams(format!(
                         "header '{k}' value must be ASCII without control characters"
                     )));
+                }
+                // A header the browser owns is refused before it is sent, so
+                // the caller learns that the header cannot be set instead of
+                // seeing a request that never carried it.
+                if let Some(canonical) = refused_browser_owned_header(k) {
+                    return Ok(ToolResult::error(refused_header_message(canonical)));
                 }
                 map.insert(k.clone(), s.to_string());
             }
@@ -340,6 +366,64 @@ pub(super) async fn call_contexts(
     }
 }
 
+/// The media feature values the tool accepts.
+fn arg_color_scheme(arguments: &Value) -> Result<Option<ColorScheme>, McpError> {
+    let Some(raw) = arguments.get("color_scheme").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "light" => Ok(Some(ColorScheme::Light)),
+        "dark" => Ok(Some(ColorScheme::Dark)),
+        "no-preference" => Ok(Some(ColorScheme::NoPreference)),
+        other => Err(McpError::InvalidParams(format!(
+            "'color_scheme' must be light, dark or no-preference, not {other:?}"
+        ))),
+    }
+}
+
+/// The reduced motion values the tool accepts.
+fn arg_reduced_motion(arguments: &Value) -> Result<Option<ReducedMotion>, McpError> {
+    let Some(raw) = arguments.get("reduced_motion").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "reduce" => Ok(Some(ReducedMotion::Reduce)),
+        "no-preference" => Ok(Some(ReducedMotion::NoPreference)),
+        other => Err(McpError::InvalidParams(format!(
+            "'reduced_motion' must be reduce or no-preference, not {other:?}"
+        ))),
+    }
+}
+
+/// The forced colors values the tool accepts.
+fn arg_forced_colors(arguments: &Value) -> Result<Option<ForcedColors>, McpError> {
+    let Some(raw) = arguments.get("forced_colors").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "active" => Ok(Some(ForcedColors::Active)),
+        "none" => Ok(Some(ForcedColors::None)),
+        other => Err(McpError::InvalidParams(format!(
+            "'forced_colors' must be active or none, not {other:?}"
+        ))),
+    }
+}
+
+/// The touch support the tool accepts.
+fn arg_touch(arguments: &Value) -> Result<Option<TouchEmulation>, McpError> {
+    let Some(enabled) = arguments.get("touch").and_then(Value::as_bool) else {
+        return Ok(None);
+    };
+    let max_touch_points = arguments
+        .get("max_touch_points")
+        .and_then(Value::as_u64)
+        .map(|value| u32::try_from(value).unwrap_or(1))
+        .unwrap_or(1);
+    Ok(Some(TouchEmulation {
+        enabled,
+        max_touch_points: max_touch_points.max(1),
+    }))
+}
 pub(super) async fn call_emulate(
     arguments: &Value,
     handle: &SessionHandle,
@@ -416,8 +500,8 @@ pub(super) async fn call_emulate(
     };
     let opts = EmulationOptions {
         viewport,
-        timezone: arg_opt_string(arguments, "timezone"),
-        locale: arg_opt_string(arguments, "locale"),
+        timezone: arg_timezone(arguments, "timezone")?,
+        locale: arg_locale(arguments, "locale")?,
         geolocation,
     };
     let permissions = if let Some(perms) = arguments.get("permissions").and_then(Value::as_object) {
@@ -434,6 +518,11 @@ pub(super) async fn call_emulate(
             let perm = entry.as_str().ok_or_else(|| {
                 McpError::InvalidParams("each permissions.grants entry must be a string".into())
             })?;
+            if !is_known_permission(perm) {
+                return Err(McpError::InvalidParams(format!(
+                    "'{perm}' is not a permission the browser knows"
+                )));
+            }
             grants.push(perm.to_string());
         }
         Some((origin, grants))
@@ -444,31 +533,112 @@ pub(super) async fn call_emulate(
         if let Err(e) = session.reset_emulation().await {
             return Ok(ToolResult::error(e.to_string()));
         }
+        if let Err(e) = session.reset_media_emulation().await {
+            return Ok(ToolResult::error(e.to_string()));
+        }
     }
     if let Err(e) = session.emulate(opts).await {
         return Ok(ToolResult::error(e.to_string()));
+    }
+    // Each knob the call mentions changes; a knob it does not mention keeps
+    // the value it had. `no-preference` and `none` clear that one override,
+    // and `reset` clears all of them.
+    let mut media = session.media_emulation().clone();
+    if let Some(scheme) = arg_color_scheme(arguments)? {
+        media.color_scheme = match scheme {
+            ColorScheme::Light => Some(ColorScheme::Light),
+            ColorScheme::Dark => Some(ColorScheme::Dark),
+            ColorScheme::NoPreference => None,
+        };
+    }
+    if let Some(motion) = arg_reduced_motion(arguments)? {
+        media.reduced_motion = match motion {
+            ReducedMotion::Reduce => Some(ReducedMotion::Reduce),
+            ReducedMotion::NoPreference => None,
+        };
+    }
+    if let Some(colors) = arg_forced_colors(arguments)? {
+        media.forced_colors = match colors {
+            ForcedColors::Active => Some(ForcedColors::Active),
+            ForcedColors::None => None,
+        };
+    }
+    if arguments.get("offline").is_some() {
+        media.offline = arg_bool(arguments, "offline");
+    }
+    if let Some(touch) = arg_touch(arguments)? {
+        media.touch = Some(touch);
+    }
+    // The state is applied whenever it differs from what the session
+    // carries, so clearing the last knob reaches the browser too.
+    let touch_requested = media.touch;
+    if media != *session.media_emulation() {
+        if let Err(e) = session.set_media_emulation(media).await {
+            return Ok(ToolResult::error(e.to_string()));
+        }
+    }
+    // The number of touch points is the one knob Chrome does not always
+    // answer: the managed headless Chrome reports `navigator.maxTouchPoints`
+    // as 0 even with touch emulation on. A caller that asked for a number
+    // the page does not see is told so instead of being told it worked.
+    let mut note = String::new();
+    if let Some(touch) = touch_requested.filter(|touch| touch.enabled) {
+        match session.evaluate("navigator.maxTouchPoints").await {
+            Ok(value) => {
+                let reported = value.as_f64().unwrap_or(0.0);
+                if reported != f64::from(touch.max_touch_points) {
+                    note = format!(
+                        "\n\nnote: the page reports navigator.maxTouchPoints = {reported}, not the requested {}; touch emulation is on (pointer: coarse) but Chrome does not report the count in this build",
+                        touch.max_touch_points
+                    );
+                }
+            }
+            Err(error) => {
+                note = format!(
+                    "\n\nnote: the page could not be asked how many touch points it reports ({error}), so the requested {} is unconfirmed",
+                    touch.max_touch_points
+                );
+            }
+        }
     }
     if let Some((origin, grants)) = permissions {
         if let Err(e) = session.grant_permissions(origin.as_deref(), &grants).await {
             return Ok(ToolResult::error(e.to_string()));
         }
     }
-    Ok(ToolResult::text("emulation updated".to_string()))
+    Ok(ToolResult::text(format!("emulation updated{note}")))
 }
 
-/// MCP URL allowlist (H4 fix): agent boundary must not read local files.
+/// MCP URL allowlist.
+///
 /// Only `http(s)://`, `data:`, and `about:blank` are navigable via MCP.
-/// CLI commands keep full `file://` support (local-user trust boundary).
+/// A `file://` URL is refused here too, because the local-file policy is the
+/// same on every surface: the CLI, this server and the library all refuse
+/// local files unless the caller opted in with `--allow-file` or
+/// `FLASHBROWSE_ALLOW_FILE=1`.
+///
+/// What this allowlist is not: a promise that the MCP server cannot read
+/// local files. It does read local files, for the browser profile and for
+/// the storage-state directory. What it prevents is a `file://` URL being
+/// used to read an arbitrary path through the browser.
 ///
 /// Expects an already-normalized URL: `resolve_mcp_url` adds the scheme for a
 /// bare host first, so the shorthand `example.com` is judged as the
 /// `https://example.com` it becomes rather than rejected for having no scheme.
-pub(super) fn validate_mcp_url(url: &str) -> Result<(), McpError> {
+pub(super) fn validate_mcp_url(url: &str, allow_file: bool) -> Result<(), McpError> {
     let t = url.trim();
     if t.is_empty() {
         return Err(McpError::InvalidParams("url must not be empty".to_string()));
     }
     let lower = t.to_ascii_lowercase();
+    if lower.starts_with("file:") {
+        if allow_file {
+            return Ok(());
+        }
+        return Err(McpError::InvalidParams(format!(
+            "local files are closed by default: '{t}' is a file:// URL; start the server with --allow-file or {ALLOW_FILE_ENV}=1 to open it"
+        )));
+    }
     if lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("data:")
@@ -492,9 +662,9 @@ pub(super) fn validate_mcp_url(url: &str) -> Result<(), McpError> {
 /// Order matters: normalizing first means `example.com` is checked as
 /// `https://example.com`, while `file:///etc/passwd` keeps its scheme and is
 /// still rejected by the allowlist.
-pub(super) fn resolve_mcp_url(raw: &str) -> Result<String, McpError> {
+pub(super) fn resolve_mcp_url(raw: &str, allow_file: bool) -> Result<String, McpError> {
     let url = normalize_url(raw).map_err(|e| McpError::InvalidParams(e.to_string()))?;
-    validate_mcp_url(&url)?;
+    validate_mcp_url(&url, allow_file)?;
     Ok(url)
 }
 
@@ -504,10 +674,12 @@ pub(super) async fn call_open(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let raw = arg_string(arguments, "url")?;
-    let url = resolve_mcp_url(&raw)?;
+    let url = resolve_mcp_url(&raw, default_config.base.allow_file)?;
     let policy = arg_resource_policy(arguments, default_config)?;
+    let options = arg_snapshot_options(arguments);
     let mut guard = ensure_session(handle, default_config, policy).await?;
     let session = require_session(&mut guard)?;
+    session.set_snapshot_options(options);
     let mut cfg = default_config.clone();
     cfg.resource_policy = session.resource_policy();
     let existing_tabs = match session.recover_closed_active_tab(&cfg).await {
@@ -517,10 +689,12 @@ pub(super) async fn call_open(
     let opener = session.target_id().to_string();
     let existing: std::collections::HashSet<String> =
         existing_tabs.into_iter().map(|t| t.target_id).collect();
-    match session.open(&url).await {
+    let opened = session.open(&url).await;
+    let meta = session.snapshot_meta();
+    match opened {
         Ok(tree) => match focus_new_popup(session, &opener, &existing, &cfg).await {
-            Ok(Some(popup_tree)) => Ok(ToolResult::text(popup_tree)),
-            Ok(None) => Ok(ToolResult::text(tree)),
+            Ok(Some(popup_tree)) => Ok(tree_result(popup_tree, meta, options)),
+            Ok(None) => Ok(tree_result(tree, meta, options)),
             Err(e) => Ok(ToolResult::error(e.to_string())),
         },
         Err(e) => Ok(ToolResult::error(e.to_string())),
@@ -556,8 +730,10 @@ pub(super) async fn call_tabs(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
+    session.set_snapshot_options(options);
     let mut config = default_config.clone();
     config.resource_policy = session.resource_policy();
     session
@@ -588,22 +764,26 @@ pub(super) async fn call_tabs(
         }
         "select" => {
             let id = arg_string(arguments, "target_id")?;
-            session
-                .select_tab(&id, &config)
-                .await
-                .map(ToolResult::text)
-                .map_err(|e| McpError::InvalidParams(e.to_string()))
+            let selected = session.select_tab(&id, &config).await;
+            match selected {
+                Ok(tree) => {
+                    let meta = session.snapshot_meta();
+                    Ok(tree_result(tree, meta, options))
+                }
+                Err(e) => Err(McpError::InvalidParams(e.to_string())),
+            }
         }
         "close" => {
             let id = arg_string(arguments, "target_id")?;
-            session
-                .close_tab(&id, &config)
-                .await
-                .map(|tree| {
-                    tree.map(ToolResult::text)
-                        .unwrap_or_else(|| ToolResult::text("Tab closed".to_string()))
-                })
-                .map_err(|e| McpError::InvalidParams(e.to_string()))
+            let closed = session.close_tab(&id, &config).await;
+            match closed {
+                Ok(Some(tree)) => {
+                    let meta = session.snapshot_meta();
+                    Ok(tree_result(tree, meta, options))
+                }
+                Ok(None) => Ok(ToolResult::text("Tab closed".to_string())),
+                Err(e) => Err(McpError::InvalidParams(e.to_string())),
+            }
         }
         _ => Err(McpError::InvalidParams(
             "action must be list, select, or close".into(),

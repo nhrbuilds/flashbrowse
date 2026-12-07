@@ -1,0 +1,793 @@
+//! Media, offline and touch emulation on Chrome (CDP) and Firefox (BiDi).
+//!
+//! The page reports what it sees, so the test asserts what the browser
+//! actually told the page and not what the code intended to set.
+//!
+//! Firefox 161 has no WebDriver BiDi command for the media, offline and
+//! touch knobs, and no touch event without a profile pref flashbrowse does
+//! not own. Those paths must fail with an explicit error, never with a
+//! silent no-op, so the Firefox test asserts the error.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use flashbrowse_core::actions::mouse::MouseCommand;
+use flashbrowse_core::{
+    BrowserEngine, ColorScheme, CoreError, EngineSession, EngineSessionConfig, ForcedColors,
+    MediaEmulation, ReducedMotion, ResourcePolicy, RouteRule, SessionConfig, TouchEmulation,
+};
+
+/// A page that reports the media features, the touch support and the
+/// network state it sees, records the touch events it receives, and probes
+/// a fetch on request.
+const PAGE: &str = r##"<!doctype html>
+<html><body style="margin:0">
+<button id="target" style="position:absolute;left:40px;top:60px;width:200px;height:60px">Tap me</button>
+<a id="popup" href="/other.html" target="_blank" style="position:absolute;left:40px;top:200px">Open other tab</a>
+<script>
+window.__events = [];
+window.__fetch = 'pending';
+window.probeFetch = function () {
+  window.__fetch = 'pending';
+  fetch('/never').then(
+    function (r) { r.text().then(function (t) { window.__fetch = 'resolved:' + t; }); },
+    function () { window.__fetch = 'rejected'; }
+  );
+};
+for (const type of ['touchstart','touchend','click','mousedown','mouseup']) {
+  document.addEventListener(type, function (e) {
+    window.__events.push({
+      type: type,
+      x: e.clientX,
+      y: e.clientY,
+      target: e.target && e.target.id
+    });
+  }, true);
+}
+</script>
+</body></html>"##;
+
+/// The page a second tab shows, so a tab switch lands on a page that can
+/// report what it sees.
+const OTHER: &str = r##"<!doctype html>
+<html><body><p>Other tab</p></body></html>"##;
+
+fn start_server() -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("addr").port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    std::thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    std::thread::spawn(move || serve(stream));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (format!("http://127.0.0.1:{port}/"), stop)
+}
+
+fn serve(mut stream: std::net::TcpStream) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut buf = [0u8; 4096];
+    let mut req = String::new();
+    loop {
+        let n = match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        req.push_str(&String::from_utf8_lossy(&buf[..n]));
+        if req.contains("\r\n\r\n") || req.contains("\n\n") {
+            break;
+        }
+    }
+    if req.is_empty() {
+        return;
+    }
+    let body = if req.contains("/other.html") {
+        OTHER
+    } else {
+        PAGE
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+}
+
+fn chrome_available() -> bool {
+    !flashbrowse_cdp::test_support::skip_no_chrome()
+}
+
+fn firefox_available() -> bool {
+    let available = flashbrowse_bidi::find_firefox(None).is_ok();
+    if !available
+        && matches!(
+            std::env::var("FLASHBROWSE_REQUIRE_FIREFOX").as_deref(),
+            Ok("1")
+        )
+    {
+        panic!("FLASHBROWSE_REQUIRE_FIREFOX=1 but Firefox could not be discovered");
+    }
+    available
+}
+
+/// Firefox launches a full browser plus the BiDi handshake, so only one
+/// Firefox session runs at a time.
+static FIREFOX_SESSION_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+async fn launch(engine: BrowserEngine) -> EngineSession {
+    let config = EngineSessionConfig {
+        base: SessionConfig {
+            engine,
+            resource_policy: ResourcePolicy::FullRender,
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    };
+    EngineSession::launch(config).await.expect("launch")
+}
+
+/// Read a boolean the page computed.
+async fn page_bool(session: &EngineSession, expression: &str) -> bool {
+    let value = session.evaluate(expression).await.expect("evaluate");
+    value.as_bool().unwrap_or(false)
+}
+
+/// Read a string the page computed.
+async fn page_text(session: &EngineSession, expression: &str) -> String {
+    let value = session.evaluate(expression).await.expect("evaluate");
+    value.as_str().unwrap_or_default().to_string()
+}
+
+async fn events(session: &EngineSession) -> Vec<serde_json::Value> {
+    let text = page_text(session, "JSON.stringify(window.__events || [])").await;
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// The dark color scheme flips the media query the page sees.
+///
+/// The baseline is read first, because headless Chrome follows the host
+/// theme: the point of the test is that the override decides, not that the
+/// host happens to be light.
+#[tokio::test]
+async fn chrome_color_scheme_flips_the_media_query() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    let query = "window.matchMedia('(prefers-color-scheme: dark)').matches";
+    let baseline = page_bool(&session, query).await;
+
+    session
+        .set_media_emulation(MediaEmulation {
+            color_scheme: Some(ColorScheme::Dark),
+            ..MediaEmulation::default()
+        })
+        .await
+        .expect("set dark");
+    assert!(
+        page_bool(&session, query).await,
+        "the page must see the dark color scheme"
+    );
+
+    session
+        .set_media_emulation(MediaEmulation {
+            color_scheme: Some(ColorScheme::Light),
+            ..MediaEmulation::default()
+        })
+        .await
+        .expect("set light");
+    assert!(
+        !page_bool(&session, query).await,
+        "the page must see the light color scheme"
+    );
+
+    session
+        .set_media_emulation(MediaEmulation::default())
+        .await
+        .expect("clear");
+    assert_eq!(
+        page_bool(&session, query).await,
+        baseline,
+        "clearing the override must give the page its own preference back"
+    );
+
+    session.shutdown().await;
+}
+
+/// The reduced motion and forced colors preferences flip too.
+#[tokio::test]
+async fn chrome_reduced_motion_and_forced_colors_flip() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    let motion = "window.matchMedia('(prefers-reduced-motion: reduce)').matches";
+    let colors = "window.matchMedia('(forced-colors: active)').matches";
+    assert!(
+        !page_bool(&session, motion).await,
+        "the page starts without the reduced motion preference"
+    );
+    assert!(
+        !page_bool(&session, colors).await,
+        "the page starts without forced colors"
+    );
+
+    session
+        .set_media_emulation(MediaEmulation {
+            reduced_motion: Some(ReducedMotion::Reduce),
+            forced_colors: Some(ForcedColors::Active),
+            ..MediaEmulation::default()
+        })
+        .await
+        .expect("set the preferences");
+
+    assert!(
+        page_bool(&session, motion).await,
+        "the page must see the reduced motion preference"
+    );
+    assert!(
+        page_bool(&session, colors).await,
+        "the page must see the forced colors preference"
+    );
+
+    session.shutdown().await;
+}
+
+/// An offline session reports itself offline and fails its requests.
+#[tokio::test]
+async fn chrome_offline_makes_the_page_offline_and_its_fetch_fail() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    assert!(
+        page_bool(&session, "navigator.onLine").await,
+        "the page starts online"
+    );
+
+    session
+        .set_media_emulation(MediaEmulation {
+            offline: true,
+            ..MediaEmulation::default()
+        })
+        .await
+        .expect("go offline");
+
+    assert!(
+        !page_bool(&session, "navigator.onLine").await,
+        "an offline session must report navigator.onLine as false"
+    );
+
+    // The fetch is started in the page and polled: evaluate does not
+    // resolve a promise, so the outcome is read from the flag it sets.
+    session
+        .evaluate("window.probeFetch()")
+        .await
+        .expect("start fetch");
+    let mut outcome = String::from("pending");
+    for _ in 0..100 {
+        outcome = page_text(&session, "window.__fetch").await;
+        if outcome != "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        outcome, "rejected",
+        "a fetch in an offline session must fail"
+    );
+
+    session.shutdown().await;
+}
+
+/// A navigation in an offline session fails fast, with the reason.
+#[tokio::test]
+async fn chrome_offline_navigation_fails_fast() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    session
+        .set_media_emulation(MediaEmulation {
+            offline: true,
+            ..MediaEmulation::default()
+        })
+        .await
+        .expect("go offline");
+
+    let started = std::time::Instant::now();
+    let result = session.open(&url).await;
+    let elapsed = started.elapsed();
+
+    let error = result.expect_err("an offline navigation must fail");
+    assert!(
+        error.to_string().contains("navigation failed"),
+        "the error must name the failure: {error}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "an offline navigation must fail before the settle deadline, took {elapsed:?}"
+    );
+
+    session.shutdown().await;
+}
+
+/// The touch knob tells the page it runs on a touch device.
+///
+/// Chrome answers the touch knob with the pointer media features. The
+/// number of touch points is not observable here: the managed headless
+/// Chrome reports navigator.maxTouchPoints as 0 with touch emulation, with
+/// mobile device metrics and with the touch events launch flag, so the test
+/// asserts what the page can actually see.
+#[tokio::test]
+async fn chrome_touch_tells_the_page_it_is_a_touch_device() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    let coarse = "window.matchMedia('(pointer: coarse)').matches";
+    assert!(
+        !page_bool(&session, coarse).await,
+        "the page starts with a fine pointer"
+    );
+
+    session
+        .set_media_emulation(MediaEmulation {
+            touch: Some(TouchEmulation {
+                enabled: true,
+                max_touch_points: 5,
+            }),
+            ..MediaEmulation::default()
+        })
+        .await
+        .expect("enable touch");
+
+    assert!(
+        page_bool(&session, coarse).await,
+        "the page must see a coarse pointer once touch is enabled"
+    );
+    assert!(
+        page_bool(
+            &session,
+            "window.matchMedia('(any-pointer: coarse)').matches"
+        )
+        .await,
+        "the page must see a coarse pointer in any-pointer too"
+    );
+
+    session.shutdown().await;
+}
+
+/// A tap at coordinates sends touch events to the page.
+#[tokio::test]
+async fn chrome_tap_sends_touch_events() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    // The button occupies x 40..240, y 60..120 of the viewport.
+    session
+        .mouse(&MouseCommand::Tap { x: 100.0, y: 90.0 })
+        .await
+        .expect("tap");
+
+    let events = events(&session).await;
+    for kind in ["touchstart", "touchend"] {
+        let event = events
+            .iter()
+            .find(|e| e.get("type").and_then(|t| t.as_str()) == Some(kind))
+            .unwrap_or_else(|| panic!("a {kind} must be recorded: {events:?}"));
+        assert_eq!(
+            event.get("target").and_then(|t| t.as_str()),
+            Some("target"),
+            "the {kind} must land on the button: {events:?}"
+        );
+    }
+
+    session.shutdown().await;
+}
+
+/// A tap on an action id sends touch events to that element.
+#[tokio::test]
+async fn chrome_tap_on_an_action_id_sends_touch_events() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    let tree = session.open(&url).await.expect("open");
+
+    let action_id = tree
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with('[') {
+                return None;
+            }
+            let end = trimmed.find(']')?;
+            let id: u32 = trimmed.get(1..end)?.parse().ok()?;
+            if trimmed.contains("Tap me") {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("the tree must expose the button: {tree}"));
+
+    session.tap(action_id).await.expect("tap by action id");
+
+    let events = events(&session).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.get("type").and_then(|t| t.as_str()) == Some("touchstart")),
+        "the tap by action id must send a touchstart: {events:?}"
+    );
+
+    session.shutdown().await;
+}
+
+/// The reset clears every override, and the page sees the defaults again.
+#[tokio::test]
+async fn chrome_reset_restores_the_defaults() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    let dark = "window.matchMedia('(prefers-color-scheme: dark)').matches";
+    let baseline = page_bool(&session, dark).await;
+
+    session
+        .set_media_emulation(MediaEmulation {
+            color_scheme: Some(ColorScheme::Dark),
+            reduced_motion: Some(ReducedMotion::Reduce),
+            forced_colors: Some(ForcedColors::Active),
+            offline: true,
+            touch: Some(TouchEmulation {
+                enabled: true,
+                max_touch_points: 3,
+            }),
+        })
+        .await
+        .expect("set every override");
+
+    session.reset_media_emulation().await.expect("reset");
+
+    assert!(
+        session.media_emulation().is_default(),
+        "the reset must leave no override behind"
+    );
+    assert_eq!(
+        page_bool(&session, dark).await,
+        baseline,
+        "the reset must clear the color scheme"
+    );
+    assert!(
+        !page_bool(
+            &session,
+            "window.matchMedia('(prefers-reduced-motion: reduce)').matches"
+        )
+        .await,
+        "the reset must clear the reduced motion preference"
+    );
+    assert!(
+        !page_bool(
+            &session,
+            "window.matchMedia('(forced-colors: active)').matches"
+        )
+        .await,
+        "the reset must clear the forced colors preference"
+    );
+    assert!(
+        !page_bool(&session, "window.matchMedia('(pointer: coarse)').matches").await,
+        "the reset must clear the touch support"
+    );
+
+    session.shutdown().await;
+}
+
+/// A mocked route is still answered while the session is offline: the route
+/// is fulfilled by flashbrowse, everything else fails at the network layer.
+#[tokio::test]
+async fn chrome_offline_still_answers_a_mocked_route() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    session
+        .add_route(RouteRule {
+            url_pattern: "*/never".to_string(),
+            status: 200,
+            content_type: "text/plain".to_string(),
+            body: "MOCKED".to_string(),
+            abort: false,
+        })
+        .await
+        .expect("add route");
+
+    session
+        .set_media_emulation(MediaEmulation {
+            offline: true,
+            ..MediaEmulation::default()
+        })
+        .await
+        .expect("go offline");
+
+    session
+        .evaluate("window.probeFetch()")
+        .await
+        .expect("start fetch");
+    let mut outcome = String::from("pending");
+    for _ in 0..100 {
+        outcome = page_text(&session, "window.__fetch").await;
+        if outcome != "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        outcome, "resolved:MOCKED",
+        "a mocked route must still be answered while offline"
+    );
+
+    session.shutdown().await;
+}
+
+/// The overrides are per-session state, so an attach applies the ones its
+/// configuration carries.
+#[tokio::test]
+async fn chrome_attach_applies_the_configured_overrides() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let profile = std::env::temp_dir().join(format!(
+        "flashbrowse-emulation-attach-{}",
+        std::process::id()
+    ));
+    let mut chrome = flashbrowse_cdp::launch_chrome(flashbrowse_cdp::LaunchOptions {
+        user_data_dir: Some(profile.clone()),
+        no_sandbox: Some(true),
+        persistent: true,
+        ..Default::default()
+    })
+    .await
+    .expect("launch a browser to attach to");
+    let ws_url = chrome.browser_ws_url().to_string();
+    let http_endpoint = ws_url
+        .split("/devtools/browser/")
+        .next()
+        .expect("browser endpoint")
+        .replacen("ws://", "http://", 1);
+
+    let config = EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Chrome,
+            resource_policy: ResourcePolicy::FullRender,
+            cdp_url: Some(http_endpoint),
+            no_sandbox: Some(true),
+            media_emulation: MediaEmulation {
+                color_scheme: Some(ColorScheme::Dark),
+                ..MediaEmulation::default()
+            },
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    };
+    let mut session = EngineSession::launch(config).await.expect("attach");
+    session.open(&url).await.expect("open");
+
+    assert!(
+        page_bool(
+            &session,
+            "window.matchMedia('(prefers-color-scheme: dark)').matches"
+        )
+        .await,
+        "an attached session must apply the configured overrides"
+    );
+    assert_eq!(
+        session.media_emulation().color_scheme,
+        Some(ColorScheme::Dark),
+        "the attached session must remember the override"
+    );
+
+    session.shutdown().await;
+    chrome.shutdown().await;
+    let _ = std::fs::remove_dir_all(profile);
+}
+
+/// Firefox has no command for the media, offline and touch knobs, so each
+/// one fails with an explicit error instead of doing nothing quietly.
+#[tokio::test]
+async fn firefox_media_and_offline_and_touch_fail_explicitly() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Firefox).await;
+    session.open(&url).await.expect("open");
+
+    for state in [
+        MediaEmulation {
+            color_scheme: Some(ColorScheme::Dark),
+            ..MediaEmulation::default()
+        },
+        MediaEmulation {
+            reduced_motion: Some(ReducedMotion::Reduce),
+            ..MediaEmulation::default()
+        },
+        MediaEmulation {
+            forced_colors: Some(ForcedColors::Active),
+            ..MediaEmulation::default()
+        },
+        MediaEmulation {
+            offline: true,
+            ..MediaEmulation::default()
+        },
+        MediaEmulation {
+            touch: Some(TouchEmulation {
+                enabled: true,
+                max_touch_points: 1,
+            }),
+            ..MediaEmulation::default()
+        },
+    ] {
+        let error = session
+            .set_media_emulation(state.clone())
+            .await
+            .expect_err("Firefox must reject the knob");
+        assert!(
+            matches!(error, CoreError::UnsupportedOnEngine { .. }),
+            "the error must say the engine cannot carry the knob: {error}"
+        );
+        assert!(
+            error.to_string().contains("not supported on this engine"),
+            "the message must be readable: {error}"
+        );
+    }
+
+    // A tap fails too: Firefox only fires a touch event with a profile pref
+    // flashbrowse does not own.
+    let error = session
+        .mouse(&MouseCommand::Tap { x: 100.0, y: 90.0 })
+        .await
+        .expect_err("Firefox must reject a tap");
+    assert!(
+        matches!(error, CoreError::UnsupportedOnEngine { .. }),
+        "the error must say the engine cannot carry a tap: {error}"
+    );
+
+    // Nothing was applied, so the session remembers no override.
+    assert!(
+        session.media_emulation().is_default(),
+        "a rejected knob must not be remembered"
+    );
+
+    session.shutdown().await;
+}
+
+/// The overrides belong to the browser session, so a tab switch carries them
+/// onto the new session.
+#[tokio::test]
+async fn chrome_overrides_survive_a_tab_switch() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    let tree = session.open(&url).await.expect("open");
+
+    let link_id = tree
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with('[') {
+                return None;
+            }
+            let end = trimmed.find(']')?;
+            let id: u32 = trimmed.get(1..end)?.parse().ok()?;
+            if trimmed.contains("Open other tab") {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("the tree must expose the link: {tree}"));
+
+    session
+        .set_media_emulation(MediaEmulation {
+            color_scheme: Some(ColorScheme::Dark),
+            ..MediaEmulation::default()
+        })
+        .await
+        .expect("set dark");
+
+    let opener = session.target_id().to_string();
+    session.click(link_id).await.expect("open the other tab");
+
+    let config = EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Chrome,
+            resource_policy: ResourcePolicy::FullRender,
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    };
+
+    // The new tab appears asynchronously; wait for it instead of guessing.
+    let mut other = None;
+    for _ in 0..100 {
+        let tabs = session.list_tabs().await.expect("list tabs");
+        other = tabs
+            .into_iter()
+            .find(|t| t.target_id != opener && t.kind == "page");
+        if other.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let other = other.expect("the link must open a second tab");
+
+    session
+        .select_tab(&other.target_id, &config)
+        .await
+        .expect("switch tab");
+
+    assert_eq!(
+        session.media_emulation().color_scheme,
+        Some(ColorScheme::Dark),
+        "the override must survive the tab switch"
+    );
+    assert!(
+        page_bool(
+            &session,
+            "window.matchMedia('(prefers-color-scheme: dark)').matches"
+        )
+        .await,
+        "the page of the new tab must see the override too"
+    );
+
+    session.shutdown().await;
+}

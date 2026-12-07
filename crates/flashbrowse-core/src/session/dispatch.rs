@@ -1,9 +1,15 @@
 //! Dispatch layer routing [`EngineSession`] API calls to Chrome CDP or Firefox BiDi.
 
 use super::*;
-use crate::actions::ScrollDirection;
+use crate::actions::{MouseCommand, ScrollDirection};
 use flashbrowse_cdp::protocol::accessibility::AXNode;
 use flashbrowse_cdp::protocol::target::TargetInfo;
+
+use crate::session::targeting::{
+    choose_locator, first_verified, node_for_action, resolve_role_name, resolve_selector_matches,
+    LocatorInfo, ResolvedTarget, Target,
+};
+use crate::tree::search::{search_tree, SearchOptions, SearchResults};
 
 impl BidiSession {
     pub(super) fn invalidate_tree(&mut self) {
@@ -26,9 +32,13 @@ impl EngineSession {
         match config.engine {
             BrowserEngine::Chrome => Ok(Self {
                 backend: SessionBackend::Cdp(Box::new(CdpSession::launch(config.base).await?)),
+                snapshot_options: SnapshotOptions::default(),
+                snapshot_meta: SnapshotMeta::default(),
             }),
             BrowserEngine::Firefox => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(BidiSession::launch(config).await?)),
+                snapshot_options: SnapshotOptions::default(),
+                snapshot_meta: SnapshotMeta::default(),
             }),
         }
     }
@@ -55,12 +65,16 @@ impl EngineSession {
                 backend: SessionBackend::Cdp(Box::new(
                     CdpSession::attach(ws_url, target_id, &config.base).await?,
                 )),
+                snapshot_options: SnapshotOptions::default(),
+                snapshot_meta: SnapshotMeta::default(),
             }),
             BrowserEngine::Firefox => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(
                     BidiSession::attach_with_target_url(ws_url, target_id, expected_url, config)
                         .await?,
                 )),
+                snapshot_options: SnapshotOptions::default(),
+                snapshot_meta: SnapshotMeta::default(),
             }),
         }
     }
@@ -76,6 +90,8 @@ impl EngineSession {
                 CdpSession::new_in_context(client, browser_ws_url, browser_context_id, config)
                     .await?,
             )),
+            snapshot_options: SnapshotOptions::default(),
+            snapshot_meta: SnapshotMeta::default(),
         })
     }
 
@@ -88,9 +104,13 @@ impl EngineSession {
                 backend: SessionBackend::Cdp(Box::new(
                     s.create_isolated_context(&config.base).await?,
                 )),
+                snapshot_options: self.snapshot_options,
+                snapshot_meta: SnapshotMeta::default(),
             }),
             SessionBackend::Bidi(s) => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(s.create_isolated_context(config).await?)),
+                snapshot_options: self.snapshot_options,
+                snapshot_meta: SnapshotMeta::default(),
             }),
         }
     }
@@ -145,6 +165,261 @@ impl EngineSession {
             SessionBackend::Cdp(s) => s.last_tree(),
             SessionBackend::Bidi(s) => &s.last_tree,
         }
+    }
+
+    /// Snapshot options applied to the next tree-returning operation.
+    ///
+    /// Both options are off by default: the tree and the latency of a
+    /// default call stay exactly what they were. The options stay in force
+    /// until they are changed, so a caller sets them once per call.
+    pub fn set_snapshot_options(&mut self, options: SnapshotOptions) {
+        self.snapshot_options = options;
+    }
+
+    /// The snapshot options currently in force.
+    pub fn snapshot_options(&self) -> SnapshotOptions {
+        self.snapshot_options
+    }
+
+    /// The compressed nodes of the current tree.
+    pub fn last_nodes(&self) -> &[SemanticNode] {
+        match &self.backend {
+            SessionBackend::Cdp(s) => &s.last_nodes,
+            SessionBackend::Bidi(s) => &s.last_nodes,
+        }
+    }
+
+    /// Resolve a target to exactly one element of the current tree.
+    ///
+    /// A selector and a role and a name are resolved against a fresh tree,
+    /// so an answer can never come from a tree the page has moved on from.
+    /// A failed resolution invalidates the tree: the ids of a tree that no
+    /// longer describes the page must stop working at once.
+    pub async fn resolve_target(&mut self, target: &Target) -> Result<ResolvedTarget, CoreError> {
+        match target {
+            Target::ActionId(action_id) => {
+                if !self.action_map().contains_key(action_id) {
+                    return Err(CoreError::ActionNotFound(*action_id));
+                }
+                let node = node_for_action(self.last_nodes(), *action_id);
+                Ok(ResolvedTarget {
+                    action_id: *action_id,
+                    role: node.map(|node| node.role.clone()).unwrap_or_default(),
+                    name: node.map(|node| node.name.clone()).unwrap_or_default(),
+                    frame: None,
+                })
+            }
+            Target::Selector(selector) => {
+                self.validate_selector(selector).await?;
+                self.prepare_selector(selector).await?;
+                let rebuilt = self.rebuild_tree().await;
+                self.clear_prepared_selector().await;
+                rebuilt?;
+                let matches = self.selector_matches(selector).await?;
+                let resolved = resolve_selector_matches(
+                    &matches,
+                    self.action_map(),
+                    self.last_nodes(),
+                    self.action_sessions(),
+                    self.main_session_id(),
+                    selector,
+                );
+                match resolved {
+                    Ok(resolved) => Ok(resolved),
+                    Err(error) => {
+                        self.invalidate_tree();
+                        Err(error)
+                    }
+                }
+            }
+            Target::RoleName { role, name, exact } => {
+                self.rebuild_tree().await?;
+                let resolved = resolve_role_name(self.last_nodes(), role, name, *exact);
+                match resolved {
+                    Ok(resolved) => Ok(resolved),
+                    Err(error) => {
+                        self.invalidate_tree();
+                        Err(error)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A locator for an element, verified against the page.
+    ///
+    /// A locator is only handed out as unique when the page confirmed that
+    /// it matches exactly the element it was made for.
+    pub async fn locator_for(&mut self, action_id: u32) -> Result<LocatorInfo, CoreError> {
+        if !self.action_map().contains_key(&action_id) {
+            return Err(CoreError::ActionNotFound(action_id));
+        }
+        let candidates = match &self.backend {
+            SessionBackend::Cdp(s) => s.locator_candidates(action_id).await?,
+            SessionBackend::Bidi(s) => s.locator_candidates(action_id).await?,
+        };
+        let structural_at = candidates.len().saturating_sub(1);
+        let (simple, structural) = candidates.split_at(structural_at);
+        if let Some(candidate) = first_verified(simple) {
+            return Ok(LocatorInfo {
+                locator: candidate.locator.clone(),
+                unique: true,
+                match_count: 1,
+            });
+        }
+        if let Some(node) = node_for_action(self.last_nodes(), action_id) {
+            let pair = format!("role={}[name={:?}]", node.role, node.name);
+            if let Ok(resolved) = resolve_role_name(self.last_nodes(), &node.role, &node.name, true)
+            {
+                if resolved.action_id == action_id {
+                    return Ok(LocatorInfo {
+                        locator: pair,
+                        unique: true,
+                        match_count: 1,
+                    });
+                }
+            }
+        }
+        if let Some(candidate) = first_verified(structural) {
+            return Ok(LocatorInfo {
+                locator: candidate.locator.clone(),
+                unique: true,
+                match_count: 1,
+            });
+        }
+        Ok(choose_locator(&candidates).unwrap_or(LocatorInfo {
+            locator: String::new(),
+            unique: false,
+            match_count: 0,
+        }))
+    }
+
+    /// A locator for an element that has to identify exactly one element.
+    ///
+    /// A locator that the page did not confirm is an error, not a locator
+    /// the caller has to check.
+    pub async fn locator_for_unique(&mut self, action_id: u32) -> Result<LocatorInfo, CoreError> {
+        let locator = self.locator_for(action_id).await?;
+        if !locator.unique {
+            return Err(CoreError::LocatorNotUnique {
+                locator: locator.locator,
+                count: locator.match_count,
+            });
+        }
+        Ok(locator)
+    }
+
+    /// Search the current tree for text or a pattern.
+    pub fn find_in_tree(&self, options: &SearchOptions) -> Result<SearchResults, CoreError> {
+        search_tree(self.last_nodes(), options).map_err(|error| CoreError::InvalidPattern {
+            pattern: error.pattern,
+            reason: error.reason,
+        })
+    }
+
+    /// The frame session of every actionable node, when the engine has one.
+    fn action_sessions(&self) -> Option<&HashMap<u32, FrameSession>> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => Some(&s.action_sessions),
+            SessionBackend::Bidi(_) => None,
+        }
+    }
+
+    /// The session id of the main frame.
+    fn main_session_id(&self) -> &str {
+        match &self.backend {
+            SessionBackend::Cdp(s) => &s.session_id,
+            SessionBackend::Bidi(s) => &s.context_id,
+        }
+    }
+
+    /// Ask the page whether a selector is valid.
+    async fn validate_selector(&self, selector: &str) -> Result<(), CoreError> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.validate_selector(selector).await,
+            SessionBackend::Bidi(s) => s.validate_selector(selector).await,
+        }
+    }
+
+    /// Tell the engine that the next tree walk reports the matches of a
+    /// selector.
+    async fn prepare_selector(&mut self, selector: &str) -> Result<(), CoreError> {
+        match &mut self.backend {
+            SessionBackend::Cdp(_) => Ok(()),
+            SessionBackend::Bidi(s) => {
+                s.driver
+                    .set_pending_selector(Some(selector.to_string()))
+                    .await;
+                Ok(())
+            }
+        }
+    }
+
+    /// Forget the prepared selector.
+    async fn clear_prepared_selector(&mut self) {
+        if let SessionBackend::Bidi(s) = &mut self.backend {
+            s.driver.set_pending_selector(None).await;
+        }
+    }
+
+    /// The elements of the page that match a selector.
+    async fn selector_matches(
+        &self,
+        selector: &str,
+    ) -> Result<crate::driver::SelectorMatches, CoreError> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.selector_matches(selector).await,
+            SessionBackend::Bidi(s) => s.selector_matches(selector).await,
+        }
+    }
+
+    /// What the last tree-returning operation measured and left out.
+    pub fn snapshot_meta(&self) -> SnapshotMeta {
+        self.snapshot_meta
+    }
+
+    /// Render a tree that the caller compressed itself, with the snapshot
+    /// options. Used by the CLI dump path, which compresses its own nodes.
+    pub async fn render_nodes_with_options(
+        &self,
+        nodes: &[SemanticNode],
+        map: &ActionMap,
+        options: &SnapshotOptions,
+        nested: bool,
+    ) -> (String, SnapshotMeta) {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.render_snapshot(nodes, map, options, nested).await,
+            SessionBackend::Bidi(s) => s.render_snapshot(nodes, map, options, nested).await,
+        }
+    }
+
+    /// Apply the snapshot options to a rendered tree.
+    ///
+    /// With the default options the tree is returned unchanged, byte for
+    /// byte, so a caller that asks for nothing extra pays nothing and sees
+    /// nothing different.
+    async fn finish_tree(&mut self, tree: String) -> Result<String, CoreError> {
+        let options = self.snapshot_options;
+        if options.is_default() {
+            self.snapshot_meta = SnapshotMeta::default();
+            return Ok(tree);
+        }
+        let (text, meta) = match &self.backend {
+            SessionBackend::Cdp(s) => {
+                s.render_snapshot(&s.last_nodes, &s.action_map, &options, true)
+                    .await
+            }
+            SessionBackend::Bidi(s) => {
+                s.render_snapshot(&s.last_nodes, &s.action_map, &options, true)
+                    .await
+            }
+        };
+        self.snapshot_meta = meta;
+        match &mut self.backend {
+            SessionBackend::Cdp(s) => s.last_tree = text.clone(),
+            SessionBackend::Bidi(s) => s.last_tree = text.clone(),
+        }
+        Ok(text)
     }
 
     pub fn last_settle(&self) -> Option<&crate::observability::SettleBreakdown> {
@@ -250,41 +525,46 @@ impl EngineSession {
     }
 
     pub async fn open(&mut self, url: &str) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.open(url).await,
             SessionBackend::Bidi(s) => s.open(url).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn open_with_raw_snapshot(
         &mut self,
         url: &str,
     ) -> Result<(String, Vec<AXNode>), CoreError> {
-        match &mut self.backend {
+        let (tree, raw) = match &mut self.backend {
             SessionBackend::Cdp(s) => s.open_with_raw_snapshot(url).await,
             SessionBackend::Bidi(s) => s.open_with_raw_snapshot(url).await,
-        }
+        }?;
+        Ok((self.finish_tree(tree).await?, raw))
     }
 
     pub async fn back(&mut self) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.back().await,
             SessionBackend::Bidi(s) => s.back().await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn forward(&mut self) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.forward().await,
             SessionBackend::Bidi(s) => s.forward().await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn reload(&mut self, ignore_cache: bool) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.reload(ignore_cache).await,
             SessionBackend::Bidi(s) => s.reload(ignore_cache).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn wait_for(
@@ -292,10 +572,11 @@ impl EngineSession {
         condition: WaitCondition,
         timeout_ms: u64,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.wait_for(condition, timeout_ms).await,
             SessionBackend::Bidi(s) => s.wait_for(condition, timeout_ms).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn raw_ax_nodes(&self) -> Result<Vec<AXNode>, CoreError> {
@@ -306,9 +587,24 @@ impl EngineSession {
     }
 
     pub async fn evaluate(&self, expression: &str) -> Result<Value, CoreError> {
+        limits::check_request_size("evaluate expression", expression.len())?;
         match &self.backend {
             SessionBackend::Cdp(s) => s.evaluate(expression).await,
             SessionBackend::Bidi(s) => s.evaluate(expression).await,
+        }
+    }
+
+    /// Evaluate an expression in the page and resolve a promise it returns.
+    ///
+    /// The engine-neutral primitive resolves the promise before the value is
+    /// read, so a caller that evaluates an async expression gets the
+    /// resolved value instead of a pending promise object. A rejected
+    /// promise is an error, never an empty result.
+    pub async fn evaluate_awaiting_promise(&self, expression: &str) -> Result<Value, CoreError> {
+        limits::check_request_size("evaluate expression", expression.len())?;
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.driver.evaluate_awaiting_promise(expression).await,
+            SessionBackend::Bidi(s) => s.driver.evaluate_awaiting_promise(expression).await,
         }
     }
 
@@ -320,55 +616,113 @@ impl EngineSession {
     }
 
     pub async fn rebuild_tree(&mut self) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.rebuild_tree().await,
             SessionBackend::Bidi(s) => s.rebuild_tree().await,
+        }?;
+        self.finish_tree(tree).await
+    }
+
+    /// The action ID space of the session, as it has to survive a process
+    /// boundary.
+    ///
+    /// The CLI detaches the browser after open and re-attaches it in a later
+    /// process for act. The action IDs the first process printed have to
+    /// resolve in the second one, so the space and the document identity
+    /// have to be remembered.
+    pub fn action_space_snapshot(&self) -> ActionSpaceSnapshot {
+        match &self.backend {
+            SessionBackend::Cdp(s) => ActionSpaceSnapshot {
+                space: s.action_space.state(),
+                keyer: s.document_keyer.state(),
+            },
+            SessionBackend::Bidi(s) => ActionSpaceSnapshot {
+                space: s.action_space.state(),
+                keyer: s.document_keyer.state(),
+            },
+        }
+    }
+
+    /// Restore the action ID space of a session that was detached earlier.
+    ///
+    /// The tree has to be rebuilt afterwards, so the printed IDs match the
+    /// block the earlier process used.
+    pub fn restore_action_space(&mut self, snapshot: ActionSpaceSnapshot) {
+        match &mut self.backend {
+            SessionBackend::Cdp(s) => {
+                s.action_space = ActionIdSpace::from_state(snapshot.space);
+                s.document_keyer = DocumentKeyer::from_state(snapshot.keyer);
+            }
+            SessionBackend::Bidi(s) => {
+                s.action_space = ActionIdSpace::from_state(snapshot.space);
+                s.document_keyer = DocumentKeyer::from_state(snapshot.keyer);
+            }
         }
     }
 
     pub async fn click(&mut self, action_id: u32) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.click(action_id).await,
             SessionBackend::Bidi(s) => s.click(action_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
+    }
+
+    /// Tap an element by action id.
+    pub async fn tap(&mut self, action_id: u32) -> Result<String, CoreError> {
+        let tree = match &mut self.backend {
+            SessionBackend::Cdp(s) => s.tap(action_id).await,
+            SessionBackend::Bidi(s) => s.tap(action_id).await,
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn hover(&mut self, action_id: u32) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.hover(action_id).await,
             SessionBackend::Bidi(s) => s.hover(action_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn fill(&mut self, action_id: u32, text: &str) -> Result<String, CoreError> {
-        match &mut self.backend {
+        limits::check_request_size("fill text", text.len())?;
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.fill(action_id, text).await,
             SessionBackend::Bidi(s) => s.fill(action_id, text).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn fill_form(
         &mut self,
         fields: &[(u32, String)],
     ) -> Result<FillFormOutcome, CoreError> {
-        match &mut self.backend {
+        for (_, text) in fields {
+            limits::check_request_size("fill text", text.len())?;
+        }
+        let mut outcome = match &mut self.backend {
             SessionBackend::Cdp(s) => s.fill_form(fields).await,
             SessionBackend::Bidi(s) => s.fill_form(fields).await,
-        }
+        }?;
+        outcome.tree = self.finish_tree(outcome.tree).await?;
+        Ok(outcome)
     }
 
     pub async fn double_click(&mut self, action_id: u32) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.double_click(action_id).await,
             SessionBackend::Bidi(s) => s.double_click(action_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn right_click(&mut self, action_id: u32) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.right_click(action_id).await,
             SessionBackend::Bidi(s) => s.right_click(action_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn drag_and_drop(
@@ -376,10 +730,20 @@ impl EngineSession {
         source_id: u32,
         target_id: u32,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.drag_and_drop(source_id, target_id).await,
             SessionBackend::Bidi(s) => s.drag_and_drop(source_id, target_id).await,
-        }
+        }?;
+        self.finish_tree(tree).await
+    }
+
+    /// Run one coordinate mouse command and return the refreshed tree.
+    pub async fn mouse(&mut self, command: &MouseCommand) -> Result<String, CoreError> {
+        let tree = match &mut self.backend {
+            SessionBackend::Cdp(s) => s.mouse(command).await,
+            SessionBackend::Bidi(s) => s.mouse(command).await,
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn scroll(
@@ -387,10 +751,11 @@ impl EngineSession {
         direction: ScrollDirection,
         amount: f64,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.scroll(direction, amount).await,
             SessionBackend::Bidi(s) => s.scroll(direction, amount).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn scroll_at(
@@ -399,24 +764,27 @@ impl EngineSession {
         direction: ScrollDirection,
         amount: f64,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.scroll_at(action_id, direction, amount).await,
             SessionBackend::Bidi(s) => s.scroll_at(action_id, direction, amount).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn select(&mut self, action_id: u32, text: &str) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.select(action_id, text).await,
             SessionBackend::Bidi(s) => s.select(action_id, text).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn press_key(&mut self, key: &str) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.press_key(key).await,
             SessionBackend::Bidi(s) => s.press_key(key).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn extract_markdown(&self) -> Result<String, CoreError> {
@@ -539,10 +907,11 @@ impl EngineSession {
         target_id: &str,
         config: &EngineSessionConfig,
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.select_tab(target_id, &config.base).await,
             SessionBackend::Bidi(s) => s.select_tab(target_id, config).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn close_tab(
@@ -550,9 +919,13 @@ impl EngineSession {
         target_id: &str,
         config: &EngineSessionConfig,
     ) -> Result<Option<String>, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.close_tab(target_id, &config.base).await,
             SessionBackend::Bidi(s) => s.close_tab(target_id, config).await,
+        }?;
+        match tree {
+            Some(tree) => Ok(Some(self.finish_tree(tree).await?)),
+            None => Ok(None),
         }
     }
 
@@ -620,6 +993,7 @@ impl EngineSession {
     }
 
     pub async fn add_route(&self, rule: RouteRule) -> Result<(), CoreError> {
+        limits::check_request_size("route body", rule.body.len())?;
         match &self.backend {
             SessionBackend::Cdp(s) => s.add_route(rule).await,
             SessionBackend::Bidi(s) => s.add_route(rule).await,
@@ -648,10 +1022,11 @@ impl EngineSession {
     }
 
     pub async fn import_storage_state(&mut self, state: &Value) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.import_storage_state(state).await,
             SessionBackend::Bidi(s) => s.import_storage_state(state).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub async fn upload_files(
@@ -659,10 +1034,11 @@ impl EngineSession {
         action_id: u32,
         files: &[PathBuf],
     ) -> Result<String, CoreError> {
-        match &mut self.backend {
+        let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.upload_files(action_id, files).await,
             SessionBackend::Bidi(s) => s.upload_files(action_id, files).await,
-        }
+        }?;
+        self.finish_tree(tree).await
     }
 
     pub fn downloads(&self) -> Vec<DownloadInfo> {

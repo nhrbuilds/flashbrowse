@@ -4,6 +4,222 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-07
+
+### Added
+- **Cross-site iframes are addressable.** A cross-site iframe runs in its own
+  renderer process, so the parent page session does not list it:
+  `Page.getFrameTree` reports zero child frames for it, so the content of
+  such a frame was missing from the tree and nothing inside it had an action
+  id. The frames of a page are now found through the four ways the page
+  reports them (the frame tree, the frame events, the target list and the
+  accessibility tree), and every candidate has to prove it belongs to the
+  page before it is read. Each frame is read from its own session and
+  spliced under the owner element in document order, so a click, a fill or
+  a select inside it reaches the element it names. Nothing is dropped in
+  silence: a frame the walk could not read, a frame beyond the 32 frame cap,
+  a frame that is still loading and a frame that never loaded are all
+  counted in the tree.
+- **Managed full Chrome.** `flashbrowse setup --chrome full` downloads the
+  full Chrome for Testing build into `~/.cache/flashbrowse/chrome-full/`,
+  next to the headless shell in `~/.cache/flashbrowse/chrome/`, so the two
+  installs never overwrite each other. The build is selected with
+  `--chrome-variant shell|full` or `FLASHBROWSE_CHROME_VARIANT`, which the
+  library and the MCP server read too; an explicit `--chrome-path` or
+  `CHROME_PATH` still wins. The full variant never falls back to the headless
+  shell, because that build cannot separate a cross-site frame.
+- **Coordinate mouse input.** The new `browser_mouse` tool clicks, double
+  clicks, right clicks, moves, presses, releases, drags and wheels at
+  viewport coordinates, so an agent can act on what a marked screenshot
+  shows. A canvas, a video player or a custom widget has no accessibility
+  node, so there was nothing to act on before.
+- **Stable targeting.** `browser_act` and `browser_fill_form` take a CSS
+  `selector` or a `role` with a `name` alongside the action id. The new
+  `browser_locator` returns a verified locator for an element, and the new
+  `browser_find` searches the current tree for text or a regular
+  expression. Ambiguity is always an error, never a silent first pick, and
+  a locator is only reported as unique when the page confirmed that it
+  matches exactly that element.
+- **Opt-in geometry and depth.** Every tree-returning tool accepts a
+  `geometry` flag for per-node bounding boxes and a `max_depth` limit, and
+  `flashbrowse open` and `flashbrowse dump` take `--geometry` and
+  `--max-depth N`. Both are off by default, so tree size and latency stay
+  as they are. A box is in viewport CSS pixels, the same space
+  `browser_mouse` uses, and a depth-limited tree states how many nodes it
+  left out.
+- **Cookie and web storage operations.** The new `browser_cookies` tool
+  lists, reads, writes, deletes and clears the cookies of the browser
+  context, and the new `browser_web_storage` tool does the same for
+  `localStorage` and `sessionStorage` of the current origin. A clear of
+  cookies covers the whole browser context, and a cookie value never
+  reaches the metrics trail.
+- **Verification tools.** The new `browser_verify` tool runs read-only
+  checks: `visible` for an element, `text_visible` for the visible text of
+  the page, and `value` for the live value of a field. It re-reads the page
+  for every call, so a tree from an earlier moment cannot make a check
+  pass, and it returns one verdict per check and no tree.
+- **Media, offline and touch emulation.** `browser_emulate` gains
+  `color_scheme`, `reduced_motion`, `forced_colors`, `offline` and `touch`
+  with `max_touch_points`, and `tap` arrives on `browser_act` (target) and
+  `browser_mouse` (coordinates) as a real touch event. Each call changes
+  only the knobs it mentions, `reset` clears all of them, and the overrides
+  are re-applied on a tab switch because they belong to the browser session.
+- **Encrypted WebSocket endpoints.** `--cdp-url` and `--bidi-url` accept a
+  `wss://` endpoint now, with a certificate validating TLS backend. The
+  scheme is never downgraded, so a failed handshake stays a failure.
+  `--wss-insecure` accepts any certificate for a self-signed development
+  endpoint, `--wss-ca-file` adds a certificate authority, and the choice is
+  recorded in the metrics trail.
+
+### Changed
+- **Local files are closed by default on every surface.** A `file://` URL reads
+  a file on the machine the browser runs on. The CLI opened one while the MCP
+  server refused it, and that difference protected nothing: an agent with a
+  shell on the same machine can read the file anyway. The policy is now one
+  rule with one opt-in. `--allow-file`, or `FLASHBROWSE_ALLOW_FILE=1`, opens
+  local files on the CLI, on the MCP server and in the library; the flag wins
+  over the variable; the refusal happens before the browser launches and
+  names the opt-in. A CLI or agent workflow that opened a local file now needs
+  the flag.
+- The evaluation harness tracks the tools v1.8.0 ships. It expected the
+  eighteen-tool set of v1.7.2, so its end-to-end run failed on a count
+  while the tools it used were correct. It now expects the full set.
+- `flashbrowse doctor` reports which Chrome build is in use and measures
+  whether it separates a cross-site frame, by loading a page whose frame
+  comes from another site and asking the browser for its target list.
+- The managed Chrome install is now a choice of two builds in two
+  directories. `flashbrowse setup` still installs the headless shell, and
+  `flashbrowse setup --chrome full` installs the full build.
+
+### Fixed
+- **A navigation that never left the page is refused.** A server that answers
+  `204 No Content`, or a body that is not a document, leaves the browser on
+  the page it was already showing, and Chrome reports that as
+  `net::ERR_ABORTED`, which is also what a client side redirect looks like.
+  The tree that came back belonged to the previous page, and reporting it
+  as the result of the new navigation sent the agent to the old page. The
+  session now compares the identity of the document before and after the
+  navigation and refuses the navigation with an error that names the
+  requested URL and the URL the browser is still showing. A redirect, a
+  reload, a fragment navigation, `about:blank` and a `data:` URL all reach
+  a new document or the requested one, so they are not refused.
+- **An action id belongs to its document for as long as the session lives.**
+  Every document gets its own block of action ids, and a document that is
+  left and opened again keeps the block it had. A tab switch carries the
+  id space and the document identity over, so the ids printed for a page
+  still resolve when the agent comes back to it.
+- **An impossible action is refused instead of reported as a success.** A
+  fill on a disabled, a readonly or a `fieldset[disabled]` control, and a
+  click on a disabled button, return an error that names the control and
+  the reason, through `browser_act` and `browser_fill_form` as well.
+- **Every popup of one click is tracked.** Chrome blocked the second and the
+  later `window.open` of one click, so a page that opened five windows kept
+  one. The session now starts Chrome with the popup blocker off, and the
+  tracker hands out every popup of the click on its own.
+- **An oversized request is answered instead of hanging.** A value larger
+  than a megabyte was dropped by the transport without an answer, so the
+  call never returned. The session refuses such a value with an error that
+  names the limit and the refused size, and a frame that is too large for
+  the transport is answered on the request the caller sent, so the reply
+  carries its id.
+- **The Markdown keeps the structure of the page.** The emphasis and the
+  strong text keep their markers, a horizontal rule stays a rule, a quote
+  keeps its markers, an ordered list keeps its numbering and its start, a
+  table is a Markdown table with a separator row and rows of equal width,
+  an image keeps its alt text, the ruby text and its annotation are apart,
+  and a form label is apart from its field.
+- **The coverage report names the right words.** The Markdown and the page
+  text can draw the word boundaries in different places: the browser reads
+  a ruby annotation as one word and the Markdown carries it as two, and a
+  label is one word to the browser and two to the Markdown. A page word
+  that the Markdown carries as a run of neighbouring words is carried, so
+  it is no longer reported as missing. Two runs cannot claim the same
+  words, and a run never joins two lines, so a run cannot carry a word
+  that the Markdown does not have.
+- **A label is a word of its own.** The text of a label used to run into
+  the text around it, so `<p>Prefix<label>Tag</label></p>` came out as
+  `PrefixTag`. A label is now separated from the text around it by
+  exactly one space, on both sides.
+- **A run of words stays where it belongs.** A page word that the Markdown
+  carries as a run of neighbouring words is carried, because the browser
+  glues words that the Markdown keeps apart. The run stays inside one line
+  and inside one table cell, so it cannot join two unrelated blocks or two
+  cells of a row, and two runs never claim the same words.
+- **The stealth script does not fight the browser.** `navigator.plugins` and
+  `navigator.mimeTypes` carry the `PluginArray` and `MimeTypeArray` tags
+  instead of being plain arrays, the `webdriver` property is removed from
+  `Navigator.prototype` and not only from the navigator, and the locale and
+  the touch points are no longer overwritten with fixed values, so a
+  session that emulates a locale or a touch device keeps that emulation.
+- **A URL with credentials never reaches the network log.** The user name
+  is kept, the password is replaced with `[redacted]`.
+- **The exported storage state is private.** The file is created with mode
+  `0600`, like the session files and the exported PDF.
+- **The capture budget is checked before the browser is asked.** A clip
+  above the pixel limit is refused with an error, and the session survives
+  it.
+- **The MCP layer refuses what it cannot carry.** A batch request, a request
+  without `jsonrpc`, a protocol version that is not a version, an unknown
+  timezone or locale and a permission the browser does not know are all
+  refused with an explicit error.
+- An offline session failed its navigation only after the settle deadline
+  expired. It now fails fast with the network reason.
+- **Action ids are never reused inside a session.** The compressor numbered
+  every tree from 1, so an id an agent kept from an earlier page could point
+  at a different element after a navigation, and acting on it wrote into
+  that element. Ids now come from a session-scoped counter and are bound to
+  one element of one document, so an id from an earlier document returns
+  `action id [N] not in current action map` instead of acting on the wrong
+  element.
+- **The tree no longer truncates a name at 120 characters.** Long text is
+  emitted in full across continuation lines, and any omission states how
+  much was left out.
+- **Headers Chrome cannot honor are refused before they are sent.**
+  `Host`, `Content-Length`, `Connection`, `Transfer-Encoding` and `Upgrade`
+  are rejected with an explicit error instead of being dropped silently by
+  the browser. An empty tree is now always an explicit error on every
+  tree-returning path.
+- **A screenshot viewport is validated and read back.** A viewport the
+  browser cannot honor is refused, a capture above the stated pixel limit
+  is refused, and the effective viewport is read back after
+  `Emulation.setDeviceMetricsOverride` so the caller learns what the page
+  actually got.
+- **The accessibility walk is depth bounded.** The Firefox in-page walk
+  stopped at a depth limit and reported how many nodes it left out, instead
+  of running unbounded.
+- `browser_evaluate` resolves a returned promise, so an expression that
+  awaits something reports its settled value instead of a `Promise` object.
+- `drag_and_drop` on Firefox either delivers the drop or reports an
+  explicit error; it no longer claims success for a drop that never
+  happened.
+- `about:blank` on Chrome settles as an empty tree with a note instead of
+  failing as a page that produced no content.
+- `browser_tabs` reports the real title of a Firefox tab instead of an
+  empty string.
+- A stale network `request_id` returns a clear error, and a network entry
+  states whether its body is available.
+- A new `--no-sandbox` flag applies to every launch,
+  `FLASHBROWSE_NO_SANDBOX` is documented, and `flashbrowse doctor` names
+  the sandbox as the cause when it is.
+- The compression claims on the site and in the README state the advantage
+  as actionable tokens for the agent, not a uniform token-count win.
+- The `--strict` 30-word floor is documented, and a run that the floor
+  exempts says so on stderr.
+- The usage guide no longer carries the stale cross-site iframe limitation
+  bullet.
+
+### Known gaps
+- Every issue the four-round audit of v1.7.2 listed is checked against this
+  tree in `docs/verification-v1.8.0.md`, with the code path and the test as
+  the evidence. The issues that are still open are listed there in one place.
+- Firefox answers no WebDriver BiDi command for touch emulation, so
+  `browser_emulate` refuses it there with an explicit error instead of
+  pretending the page runs on a touch device. The touch support itself is
+  real on Chrome: `(pointer: coarse)` matches, a `tap` delivers touch events
+  and the page reports the number of touch points the caller asked for.
+- A closed shadow root still hides its options from the combobox search,
+  which is locked by `crates/flashbrowse-core/tests/select_limitations.rs`.
+
 ## [1.7.2] - 2026-12-05
 
 ### Added

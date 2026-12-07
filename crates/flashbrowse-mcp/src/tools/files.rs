@@ -114,6 +114,16 @@ pub(super) async fn call_pdf(
     let margin_right = arg_non_negative_f64(arguments, "margin_right", defaults.margin_right)?;
     let margin_bottom = arg_non_negative_f64(arguments, "margin_bottom", defaults.margin_bottom)?;
     let margin_left = arg_non_negative_f64(arguments, "margin_left", defaults.margin_left)?;
+    // The margins have to fit on the paper. A margin set wider than the
+    // sheet is refused here, with the numbers, rather than reaching the
+    // browser as a request it answers with an error of its own.
+    let margin_width = margin_left + margin_right;
+    let margin_height = margin_top + margin_bottom;
+    if margin_width >= paper_width || margin_height >= paper_height {
+        return Err(McpError::InvalidParams(format!(
+            "the margins ({margin_width} x {margin_height} inches) do not fit on the paper ({paper_width} x {paper_height} inches)"
+        )));
+    }
     let opts = PdfExportOptions {
         landscape: arg_bool(arguments, "landscape"),
         print_background: arguments
@@ -249,6 +259,52 @@ pub(super) fn resolve_upload_files(
         .collect()
 }
 
+/// Write a file that only the owner can read.
+///
+/// The file is created with mode 0600 from birth, so there is no moment in
+/// which it exists with a wider mode, and it is written through a temporary
+/// file in the same directory so a reader never sees a half-written file.
+async fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), McpError> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| McpError::Internal(format!("{} has no parent directory", path.display())))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| McpError::Internal(format!("{} has no file name", path.display())))?;
+    let temporary = directory.join(format!(".{name}.tmp"));
+
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temporary)
+            .map_err(|error| {
+                McpError::Internal(format!("cannot write {}: {error}", temporary.display()))
+            })?;
+        file.write_all(bytes).map_err(|error| {
+            McpError::Internal(format!("cannot write {}: {error}", temporary.display()))
+        })?;
+        file.sync_all().map_err(|error| {
+            McpError::Internal(format!("cannot write {}: {error}", temporary.display()))
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::fs::write(&temporary, bytes).await.map_err(|error| {
+            McpError::Internal(format!("cannot write {}: {error}", temporary.display()))
+        })?;
+    }
+    tokio::fs::rename(&temporary, path)
+        .await
+        .map_err(|error| McpError::Internal(format!("cannot write {}: {error}", path.display())))?;
+    Ok(())
+}
 pub(super) async fn call_storage_state(
     arguments: &Value,
     handle: &SessionHandle,
@@ -267,9 +323,11 @@ pub(super) async fn call_storage_state(
                 .map_err(|error| McpError::Internal(error.to_string()))?;
             let encoded = serde_json::to_vec_pretty(&state)
                 .map_err(|error| McpError::Internal(error.to_string()))?;
-            tokio::fs::write(&path, encoded)
-                .await
-                .map_err(|error| McpError::Internal(error.to_string()))?;
+            // The file carries plaintext cookies, so it is created 0600
+            // from birth: there must be no window in which another user on the
+            // machine can read it. The write goes to a temporary file in the
+            // same directory and is renamed over the final path.
+            write_private_file(&path, &encoded).await?;
             Ok(ToolResult::text(format!(
                 "Storage state exported as {name}"
             )))
@@ -304,13 +362,18 @@ pub(super) async fn call_upload(
         .and_then(Value::as_array)
         .ok_or_else(|| McpError::InvalidParams("files must be an array of paths".into()))?;
     let files = resolve_upload_files(config, values)?;
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
-    session
-        .upload_files(action_id, &files)
-        .await
-        .map(ToolResult::text)
-        .map_err(|error| McpError::InvalidParams(error.to_string()))
+    session.set_snapshot_options(options);
+    let uploaded = session.upload_files(action_id, &files).await;
+    match uploaded {
+        Ok(tree) => {
+            let meta = session.snapshot_meta();
+            Ok(tree_result(tree, meta, options))
+        }
+        Err(error) => Err(McpError::InvalidParams(error.to_string())),
+    }
 }
 
 pub(super) async fn call_downloads(

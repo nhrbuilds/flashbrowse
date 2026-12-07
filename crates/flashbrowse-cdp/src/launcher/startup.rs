@@ -1,4 +1,4 @@
-use super::discovery::find_chrome;
+use super::discovery::find_chrome_for;
 use super::process::remove_profile;
 use super::profile::{
     cleanup_stale_profiles, fresh_user_data_dir, hardened_args, resolve_no_sandbox,
@@ -40,7 +40,7 @@ async fn launch_chrome_inner(opts: LaunchOptions) -> Result<ChromeProcess, CdpEr
 
 #[cfg(unix)]
 async fn launch_chrome_pipe(opts: &LaunchOptions) -> Result<ChromeProcess, CdpError> {
-    let chrome_path = find_chrome(opts.chrome_path.as_ref())?;
+    let chrome_path = find_chrome_for(opts.chrome_path.as_ref(), opts.chrome_variant)?;
     let (user_data_dir, owned_dir) = match &opts.user_data_dir {
         Some(d) => {
             create_dir_all(d)?;

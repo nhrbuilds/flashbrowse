@@ -1,4 +1,8 @@
 use super::*;
+use crate::session::navigation_identity::{
+    check_navigation_reached_new_document, DocumentIdentity, NavigationOutcome,
+};
+use crate::session::{document_block, shift_tree_into_block};
 
 impl BidiSession {
     pub(super) async fn refresh_title_url(&mut self) {
@@ -71,9 +75,17 @@ impl BidiSession {
         &mut self,
         url: &str,
     ) -> Result<(String, Vec<AXNode>), CoreError> {
+        // A local file is refused unless the caller opted in. The refusal
+        // happens before the navigation, so nothing is opened and nothing
+        // is left half-loaded.
+        crate::url_norm::check_file_url(url, self.allow_file)?;
         let _capture_lock = self.lock_faithful_render().await?;
         let t_open = std::time::Instant::now();
         let shadow_enabled = settle_shadow_enabled();
+        // The identity of the document the page is showing now. A navigation
+        // that leaves it unchanged never reached a new document, and the
+        // tree it produces belongs to the page that was already open.
+        let before_identity = DocumentIdentity::read(&self.driver).await;
 
         self.net.reset();
         let t_nav = std::time::Instant::now();
@@ -233,8 +245,13 @@ impl BidiSession {
 
             let net_idle = self.net.idle(250);
             let first_fetch = raw_before == 0;
+            // An empty document settles: `about:blank` has no content by
+            // definition, so its empty tree is the truth and not a broken
+            // extraction.
+            let empty_document =
+                nodes.is_empty() && page_complete && crate::session::is_about_blank(url);
             let stable = same
-                && !nodes.is_empty()
+                && (!nodes.is_empty() || empty_document)
                 && (page_complete || net_idle)
                 && (!first_fetch || !saw_change)
                 && quiet_enough
@@ -283,7 +300,7 @@ impl BidiSession {
             )));
         }
 
-        if nodes.is_empty() {
+        if nodes.is_empty() && !crate::session::is_about_blank(url) {
             self.invalidate_tree();
             return Err(CoreError::NavigationFailed(format!(
                 "page produced no accessibility content: {}",
@@ -294,8 +311,60 @@ impl BidiSession {
         let t_titles_final = std::time::Instant::now();
         self.refresh_title_url().await;
         title_url_ms = title_url_ms.saturating_add(t_titles_final.elapsed().as_millis() as u64);
+        // The navigation must have reached the document that was asked for.
+        // A server that answers `204 No Content`, or a body that is not a
+        // document, leaves the browser on the page it was already showing:
+        // the tree below belongs to the PREVIOUS page, and reporting it as
+        // the result of this navigation would send an agent to act on the
+        // old page.
+        let after_identity = DocumentIdentity::read(&self.driver).await;
+        let outcome = check_navigation_reached_new_document(
+            &before_identity,
+            &after_identity,
+            url,
+            &self.url,
+        );
+        if outcome == NavigationOutcome::Unknown {
+            // The browser could not be asked which document it is showing.
+            // That is not proof that the navigation failed, and it is not
+            // proof that it succeeded either, so the navigation continues
+            // and the gap is recorded.
+            tracing::warn!(target: "flashbrowse_core::session", url, "the document identity could not be read, so the navigation could not be confirmed");
+        }
+        if outcome.is_stale() {
+            self.invalidate_tree();
+            return Err(CoreError::NavigationStale {
+                requested: url.to_string(),
+                shown: self.url.clone(),
+                reason: outcome.message(url),
+            });
+        }
+        // Every document has its own block of action IDs. An ID printed for
+        // an earlier document is not in this map any more, so a stale ID
+        // fails with ActionNotFound instead of writing into another element.
+        let (_, offset) = document_block(
+            &mut self.action_space,
+            &mut self.document_keyer,
+            &self.driver,
+            &self.url,
+        )
+        .await?;
+        shift_tree_into_block(
+            &mut self.action_space,
+            offset,
+            &mut nodes,
+            &mut map,
+            &mut HashMap::new(),
+        )?;
         let t_render = std::time::Instant::now();
-        let rendered = render_nested(&self.title, &self.url, &nodes);
+        let mut rendered = render_nested(&self.title, &self.url, &nodes);
+        if nodes.is_empty() {
+            // The document is empty on purpose. The tree says so, so an
+            // agent does not read the empty tree as a broken extraction.
+            rendered.push_str(
+                "\nnote: the document has no accessible content (about:blank is empty by definition)\n",
+            );
+        }
         let render_ms = t_render.elapsed().as_millis() as u64;
         let tree_hash = if shadow_enabled {
             Some(sha256_hex(rendered.as_bytes()))
@@ -328,6 +397,7 @@ impl BidiSession {
         self.action_labels = build_action_labels(&nodes);
         self.action_map = map;
         self.last_tree = rendered.clone();
+        self.last_nodes = nodes;
         Ok((rendered, last_raw_nodes))
     }
 

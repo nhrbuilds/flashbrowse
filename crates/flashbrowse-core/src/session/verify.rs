@@ -1,0 +1,921 @@
+//! Read-only verification of what a page currently shows.
+//!
+//! A verification call answers questions about the page without touching it:
+//! no focus, no typing, no scrolling, and no tree in the answer. It re-reads
+//! the page first, so a tree the caller holds from an earlier moment cannot
+//! produce a pass that the page no longer supports.
+//!
+//! Three checks are supported:
+//!
+//! * `visible` resolves a target to exactly one element and reports whether
+//!   that element is rendered. An ambiguous target is an error, never a
+//!   silent "no".
+//! * `text_visible` searches the visible text of a freshly read tree and
+//!   reports the match count and the first matching line. Text the page hides
+//!   is not in the tree, so it never counts.
+//! * `value` resolves a target and reads the live value of the element,
+//!   then compares it with the expectation.
+//!
+//! The scope of a selector is the top-level document of the page, the same
+//! scope on both engines. A selector that matches more than one element is an
+//! error; a selector that matches none is a failed check, not an error.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::driver::{BrowserDriver, FrameSession};
+use crate::tree::{compress, ActionMap, SemanticNode};
+
+use super::targeting::{role_name_candidates, Target};
+use super::{BidiSession, CdpSession, CoreError, EngineSession, SessionBackend};
+
+/// What a check asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyKind {
+    /// Is the target element rendered?
+    Visible,
+    /// Does the visible text contain the given text or pattern?
+    TextVisible,
+    /// Does the target element hold the expected value?
+    Value,
+}
+
+impl VerifyKind {
+    /// The name of the kind, as it appears in a report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VerifyKind::Visible => "visible",
+            VerifyKind::TextVisible => "text_visible",
+            VerifyKind::Value => "value",
+        }
+    }
+}
+
+/// What a value check expects of the live value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueExpect {
+    /// The value is exactly this text.
+    Equals(String),
+    /// The value contains this text.
+    Contains(String),
+    /// The value is not empty.
+    NonEmpty,
+    /// The value matches this regular expression.
+    Regex(String),
+}
+
+/// One check.
+#[derive(Debug, Clone)]
+pub struct VerifyCheck {
+    /// What the check asks about.
+    pub kind: VerifyKind,
+    /// The element the check is about, for the kinds that need one.
+    pub target: Option<Target>,
+    /// The text or pattern to look for, for `text_visible`.
+    pub text: Option<String>,
+    /// True when `text` is a regular expression.
+    pub regex: bool,
+    /// The expectation, for `value`.
+    pub expect: Option<ValueExpect>,
+}
+
+impl VerifyCheck {
+    /// A check about a rendered element.
+    pub fn visible(target: Target) -> Self {
+        Self {
+            kind: VerifyKind::Visible,
+            target: Some(target),
+            text: None,
+            regex: false,
+            expect: None,
+        }
+    }
+
+    /// A check about the visible text of the page.
+    pub fn text_visible(text: impl Into<String>, regex: bool) -> Self {
+        Self {
+            kind: VerifyKind::TextVisible,
+            target: None,
+            text: Some(text.into()),
+            regex,
+            expect: None,
+        }
+    }
+
+    /// A check about the live value of an element.
+    pub fn value(target: Target, expect: ValueExpect) -> Self {
+        Self {
+            kind: VerifyKind::Value,
+            target: Some(target),
+            text: None,
+            regex: false,
+            expect: Some(expect),
+        }
+    }
+}
+
+/// The verdict of one check.
+#[derive(Debug, Clone)]
+pub struct CheckOutcome {
+    /// What the check asked about.
+    pub kind: VerifyKind,
+    /// True when the check passed.
+    pub ok: bool,
+    /// A readable explanation of the verdict.
+    pub detail: String,
+    /// Whether the element is inside the visible viewport, when known.
+    pub in_viewport: Option<bool>,
+    /// How many lines matched, for `text_visible`.
+    pub match_count: Option<usize>,
+    /// The value that was read, for `value`.
+    pub value: Option<String>,
+}
+
+impl CheckOutcome {
+    fn new(kind: VerifyKind, ok: bool, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            ok,
+            detail: detail.into(),
+            in_viewport: None,
+            match_count: None,
+            value: None,
+        }
+    }
+}
+
+/// The verdicts of every check of one call.
+#[derive(Debug, Clone)]
+pub struct VerifyReport {
+    /// One verdict per check, in the order the checks were given.
+    pub checks: Vec<CheckOutcome>,
+    /// True when every check passed.
+    pub all_ok: bool,
+}
+
+/// The page state a verification call reads.
+struct Snapshot {
+    /// The compressed nodes of a freshly read tree.
+    nodes: Vec<SemanticNode>,
+    /// Action id to backend node id of that tree.
+    map: ActionMap,
+    /// Accessibility node id to backend node id.
+    backend_by_node: HashMap<String, i64>,
+    /// Accessibility node id to the frame session that owns it.
+    sessions: HashMap<String, FrameSession>,
+}
+
+/// What an in-page probe found about one element.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Probe {
+    #[serde(default)]
+    found: bool,
+    #[serde(default)]
+    connected: bool,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    area: f64,
+    #[serde(default)]
+    in_viewport: bool,
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    value_kind: String,
+    #[serde(default)]
+    selected_text: Option<String>,
+}
+
+/// What a selector probe found.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectorProbe {
+    #[serde(default)]
+    invalid: bool,
+    #[serde(default)]
+    count: usize,
+    #[serde(default)]
+    found: bool,
+    #[serde(default)]
+    connected: bool,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    area: f64,
+    #[serde(default)]
+    in_viewport: bool,
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    value_kind: String,
+    #[serde(default)]
+    selected_text: Option<String>,
+}
+
+/// The statements every in-page probe shares.
+const FIELDS_JS: &str = r#"
+  const view = el.ownerDocument.defaultView;
+  const rect = el.getBoundingClientRect();
+  const style = view.getComputedStyle(el);
+  const hidden = style.display === 'none' || style.visibility === 'hidden' ||
+    style.visibility === 'collapse' || el.hasAttribute('hidden') ||
+    el.getAttribute('aria-hidden') === 'true';
+  const width = rect.width;
+  const height = rect.height;
+  const area = width > 0 && height > 0 ? width * height : 0;
+  const connected = !!el.isConnected;
+  const inViewport = connected && rect.bottom > 0 && rect.right > 0 &&
+    rect.top < view.innerHeight && rect.left < view.innerWidth;
+  let value = null;
+  let valueKind = 'text';
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+    valueKind = 'field';
+    value = el.value === undefined || el.value === null ? '' : String(el.value);
+  } else {
+    value = (el.textContent || '').trim();
+  }
+  let selectedText = null;
+  if (el.tagName === 'SELECT') {
+    const option = el.options[el.selectedIndex];
+    selectedText = option ? (option.textContent || '').trim() : null;
+  }
+"#;
+
+/// The probe for an element the caller already holds a handle for.
+fn probe_element_script() -> String {
+    let mut script = String::from(
+        "function(a) { const el = (this && this.tagName) ? this : a; if (!el) return JSON.stringify({found:false, connected:false});",
+    );
+    script.push_str(FIELDS_JS);
+    script.push_str(
+        " return JSON.stringify({found:true, connected:connected, hidden:hidden, area:area, inViewport:inViewport, value:value, valueKind:valueKind, selectedText:selectedText}); }",
+    );
+    script
+}
+
+/// The probe for a selector: how many elements match, and the state of the
+/// single match when there is exactly one.
+fn probe_selector_script(selector: &str) -> Result<String, CoreError> {
+    let encoded = serde_json::to_string(selector).unwrap_or_default();
+    let mut script = String::from("(() => { const sel = ");
+    script.push_str(&encoded);
+    script.push_str("; let list; try { list = document.querySelectorAll(sel); } catch (error) { return JSON.stringify({invalid:true, count:0}); } if (list.length !== 1) return JSON.stringify({count:list.length}); const el = list[0];");
+    script.push_str(FIELDS_JS);
+    script.push_str(
+        " return JSON.stringify({count:1, found:true, connected:connected, hidden:hidden, area:area, inViewport:inViewport, value:value, valueKind:valueKind, selectedText:selectedText}); })()",
+    );
+    Ok(script)
+}
+
+/// Read a fresh tree from Chrome, without touching the state of the session.
+async fn snapshot_cdp(session: &CdpSession) -> Result<Snapshot, CoreError> {
+    let tree = session.driver.get_full_ax_tree_with_sessions().await?;
+    let raw = tree.nodes;
+    let sessions = tree.node_sessions;
+    let (nodes, map) = compress(&raw);
+    let mut backend_by_node = HashMap::new();
+    for node in &raw {
+        if let Some(backend) = node.backend_node_id {
+            backend_by_node.insert(node.node_id.clone(), backend);
+        }
+    }
+    Ok(Snapshot {
+        nodes,
+        map,
+        backend_by_node,
+        sessions,
+    })
+}
+
+/// Read a fresh tree from Firefox, without touching the state of the session.
+async fn snapshot_bidi(session: &BidiSession) -> Result<Snapshot, CoreError> {
+    let raw = session.driver.get_full_ax_tree().await?;
+    let (nodes, map) = compress(&raw);
+    let mut backend_by_node = HashMap::new();
+    for node in &raw {
+        if let Some(backend) = node.backend_node_id {
+            backend_by_node.insert(node.node_id.clone(), backend);
+        }
+    }
+    Ok(Snapshot {
+        nodes,
+        map,
+        backend_by_node,
+        sessions: HashMap::new(),
+    })
+}
+
+/// The DOM session that owns a backend node, when the tree knows one.
+fn session_for_backend(snapshot: &Snapshot, backend: i64, fallback: &str) -> String {
+    snapshot
+        .backend_by_node
+        .iter()
+        .find(|(_, value)| **value == backend)
+        .and_then(|(node_id, _)| snapshot.sessions.get(node_id))
+        .map(|frame| frame.session_id.clone())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// Probe one element in Chrome.
+async fn probe_element_cdp(
+    session: &CdpSession,
+    snapshot: &Snapshot,
+    backend: i64,
+) -> Result<Option<Probe>, CoreError> {
+    let dom_sid = session_for_backend(snapshot, backend, &session.session_id);
+    let Ok(resolved) =
+        flashbrowse_cdp::protocol::dom::resolve_node(&session.client, &dom_sid, backend).await
+    else {
+        return Ok(None);
+    };
+    let Some(object_id) = resolved.object.object_id else {
+        return Ok(None);
+    };
+    let script = probe_element_script();
+    let response = flashbrowse_cdp::protocol::runtime::call_function_on(
+        &session.client,
+        &dom_sid,
+        &object_id,
+        &script,
+        Vec::new(),
+    )
+    .await?;
+    if response.exception_details.is_some() {
+        return Ok(None);
+    }
+    let Some(text) = response.result.value.as_ref().and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_str::<Probe>(text).ok())
+}
+
+/// Probe one element in Firefox.
+async fn probe_element_bidi(
+    session: &BidiSession,
+    backend: i64,
+) -> Result<Option<Probe>, CoreError> {
+    let script = probe_element_script();
+    match session
+        .driver
+        .call_backend_function(backend, &script, Vec::new())
+        .await
+    {
+        Ok(result) => {
+            let Some(text) = result.value.as_str() else {
+                return Ok(None);
+            };
+            Ok(serde_json::from_str::<Probe>(text).ok())
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+/// Probe a selector in Chrome.
+async fn probe_selector_cdp(
+    session: &CdpSession,
+    selector: &str,
+) -> Result<SelectorProbe, CoreError> {
+    let script = probe_selector_script(selector)?;
+    let value = session.evaluate(&script).await?;
+    let Some(text) = value.as_str() else {
+        return Err(CoreError::NavigationFailed(
+            "the selector probe returned no result".to_string(),
+        ));
+    };
+    Ok(serde_json::from_str::<SelectorProbe>(text).unwrap_or_default())
+}
+
+/// Probe a selector in Firefox.
+async fn probe_selector_bidi(
+    session: &BidiSession,
+    selector: &str,
+) -> Result<SelectorProbe, CoreError> {
+    let script = probe_selector_script(selector)?;
+    let value = session.driver.evaluate(&script).await?;
+    let Some(text) = value.as_str() else {
+        return Err(CoreError::NavigationFailed(
+            "the selector probe returned no result".to_string(),
+        ));
+    };
+    Ok(serde_json::from_str::<SelectorProbe>(text).unwrap_or_default())
+}
+
+/// The name of a role, as the tree writes it.
+fn role_title(role: &str) -> String {
+    let mut chars = role.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+    }
+}
+
+/// One line of the tree, as the reader would see it.
+fn tree_line(node: &SemanticNode) -> String {
+    let title = role_title(&node.role);
+    match node.action_id {
+        Some(id) => format!("[{id}] {title}: {:?}", node.name),
+        None => format!("{title}: {:?}", node.name),
+    }
+}
+
+/// Does a name match the wanted text or pattern?
+fn name_matches(name: &str, wanted: &str, regex: bool) -> Result<bool, CoreError> {
+    if regex {
+        let pattern = regex::Regex::new(wanted).map_err(|error| CoreError::InvalidPattern {
+            pattern: wanted.to_string(),
+            reason: error.to_string(),
+        })?;
+        return Ok(pattern.is_match(name));
+    }
+    Ok(name.to_lowercase().contains(&wanted.to_lowercase()))
+}
+
+/// Compare a value with the expectation of a value check.
+fn value_matches(value: Option<&str>, expect: &ValueExpect) -> Result<bool, CoreError> {
+    match expect {
+        ValueExpect::Equals(wanted) => Ok(value == Some(wanted.as_str())),
+        ValueExpect::Contains(wanted) => Ok(value.is_some_and(|value| value.contains(wanted))),
+        ValueExpect::NonEmpty => Ok(value.is_some_and(|value| !value.trim().is_empty())),
+        ValueExpect::Regex(pattern) => {
+            let pattern =
+                regex::Regex::new(pattern).map_err(|error| CoreError::InvalidPattern {
+                    pattern: pattern.clone(),
+                    reason: error.to_string(),
+                })?;
+            Ok(value.is_some_and(|value| pattern.is_match(value)))
+        }
+    }
+}
+
+/// A readable description of the expectation.
+fn expectation_text(expect: &ValueExpect) -> String {
+    match expect {
+        ValueExpect::Equals(wanted) => format!("equals {wanted:?}"),
+        ValueExpect::Contains(wanted) => format!("contains {wanted:?}"),
+        ValueExpect::NonEmpty => "is not empty".to_string(),
+        ValueExpect::Regex(pattern) => format!("matches {pattern:?}"),
+    }
+}
+
+/// The verdict of a visibility check, from a probe.
+fn visible_outcome(probe: &Probe) -> CheckOutcome {
+    if !probe.found || !probe.connected {
+        return CheckOutcome::new(
+            VerifyKind::Visible,
+            false,
+            "the element is no longer in the page",
+        );
+    }
+    if probe.hidden {
+        return CheckOutcome::new(
+            VerifyKind::Visible,
+            false,
+            "the element is hidden by the page",
+        );
+    }
+    if probe.area <= 0.0 {
+        return CheckOutcome::new(VerifyKind::Visible, false, "the element has no layout area");
+    }
+    let mut outcome = CheckOutcome::new(VerifyKind::Visible, true, "the element is visible");
+    outcome.in_viewport = Some(probe.in_viewport);
+    outcome
+}
+
+/// The verdict of a visibility check for a target that names an element.
+async fn visible_for_target_cdp(
+    session: &CdpSession,
+    target: &Target,
+) -> Result<CheckOutcome, CoreError> {
+    match target {
+        Target::Selector(selector) => {
+            let probe = probe_selector_cdp(session, selector).await?;
+            if probe.invalid {
+                return Err(CoreError::InvalidSelector {
+                    selector: selector.clone(),
+                    reason: "the browser rejected the selector".to_string(),
+                });
+            }
+            if probe.count > 1 {
+                return Err(CoreError::AmbiguousTarget {
+                    query: format!("selector {selector:?}"),
+                    candidates: format!("{} elements match the selector", probe.count),
+                });
+            }
+            if probe.count == 0 {
+                return Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    "no element matches the selector",
+                ));
+            }
+            Ok(visible_outcome(&Probe {
+                found: probe.found,
+                connected: probe.connected,
+                hidden: probe.hidden,
+                area: probe.area,
+                in_viewport: probe.in_viewport,
+                value: probe.value,
+                value_kind: probe.value_kind,
+                selected_text: probe.selected_text,
+            }))
+        }
+        Target::RoleName { role, name, exact } => {
+            let snapshot = snapshot_cdp(session).await?;
+            let candidates = role_name_candidates(&snapshot.nodes, role, name, *exact);
+            if candidates.len() > 1 {
+                return Err(CoreError::AmbiguousTarget {
+                    query: format!("role {role:?} named {name:?}"),
+                    candidates: super::targeting::describe_candidates(&candidates),
+                });
+            }
+            let Some(node) = candidates.first() else {
+                return Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    format!("no node with role {role:?} named {name:?} is in the page"),
+                ));
+            };
+            let Some(backend) = snapshot.backend_by_node.get(&node.node_id).copied() else {
+                // The node is in the tree, but there is no element behind it
+                // to probe, so its visibility cannot be confirmed. A check
+                // that cannot confirm must not report a pass.
+                return Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    "the node is in the tree, but the page gives it no element to check",
+                ));
+            };
+            match probe_element_cdp(session, &snapshot, backend).await? {
+                Some(probe) => Ok(visible_outcome(&probe)),
+                None => Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    "the element is no longer in the page",
+                )),
+            }
+        }
+        Target::ActionId(action_id) => {
+            let Some(&backend) = session.action_map.get(action_id) else {
+                return Err(CoreError::ActionNotFound(*action_id));
+            };
+            let snapshot = snapshot_cdp(session).await?;
+            match probe_element_cdp(session, &snapshot, backend).await? {
+                Some(probe) => Ok(visible_outcome(&probe)),
+                None => Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    "the element is no longer in the page",
+                )),
+            }
+        }
+    }
+}
+
+/// The verdict of a visibility check for a target that names an element.
+async fn visible_for_target_bidi(
+    session: &BidiSession,
+    target: &Target,
+) -> Result<CheckOutcome, CoreError> {
+    match target {
+        Target::Selector(selector) => {
+            let probe = probe_selector_bidi(session, selector).await?;
+            if probe.invalid {
+                return Err(CoreError::InvalidSelector {
+                    selector: selector.clone(),
+                    reason: "the browser rejected the selector".to_string(),
+                });
+            }
+            if probe.count > 1 {
+                return Err(CoreError::AmbiguousTarget {
+                    query: format!("selector {selector:?}"),
+                    candidates: format!("{} elements match the selector", probe.count),
+                });
+            }
+            if probe.count == 0 {
+                return Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    "no element matches the selector",
+                ));
+            }
+            Ok(visible_outcome(&Probe {
+                found: probe.found,
+                connected: probe.connected,
+                hidden: probe.hidden,
+                area: probe.area,
+                in_viewport: probe.in_viewport,
+                value: probe.value,
+                value_kind: probe.value_kind,
+                selected_text: probe.selected_text,
+            }))
+        }
+        Target::RoleName { role, name, exact } => {
+            let snapshot = snapshot_bidi(session).await?;
+            let candidates = role_name_candidates(&snapshot.nodes, role, name, *exact);
+            if candidates.len() > 1 {
+                return Err(CoreError::AmbiguousTarget {
+                    query: format!("role {role:?} named {name:?}"),
+                    candidates: super::targeting::describe_candidates(&candidates),
+                });
+            }
+            let Some(node) = candidates.first() else {
+                return Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    format!("no node with role {role:?} named {name:?} is in the page"),
+                ));
+            };
+            let backend = node.action_id.and_then(|id| snapshot.map.get(&id)).copied();
+            let Some(backend) = backend else {
+                // Same rule as the Chrome path: without an element there is
+                // nothing to probe, so the check cannot pass.
+                return Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    "the node is in the tree, but the page gives it no element to check",
+                ));
+            };
+            match probe_element_bidi(session, backend).await? {
+                Some(probe) => Ok(visible_outcome(&probe)),
+                None => Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    "the element is no longer in the page",
+                )),
+            }
+        }
+        Target::ActionId(action_id) => {
+            let Some(&backend) = session.action_map.get(action_id) else {
+                return Err(CoreError::ActionNotFound(*action_id));
+            };
+            match probe_element_bidi(session, backend).await? {
+                Some(probe) => Ok(visible_outcome(&probe)),
+                None => Ok(CheckOutcome::new(
+                    VerifyKind::Visible,
+                    false,
+                    "the element is no longer in the page",
+                )),
+            }
+        }
+    }
+}
+
+/// The value of the element a target names, and whether the target resolved.
+async fn value_for_target_cdp(
+    session: &CdpSession,
+    target: &Target,
+) -> Result<(Option<String>, String), CoreError> {
+    match target {
+        Target::Selector(selector) => {
+            let probe = probe_selector_cdp(session, selector).await?;
+            if probe.invalid {
+                return Err(CoreError::InvalidSelector {
+                    selector: selector.clone(),
+                    reason: "the browser rejected the selector".to_string(),
+                });
+            }
+            if probe.count > 1 {
+                return Err(CoreError::AmbiguousTarget {
+                    query: format!("selector {selector:?}"),
+                    candidates: format!("{} elements match the selector", probe.count),
+                });
+            }
+            if probe.count == 0 {
+                return Ok((None, "no element matches the selector".to_string()));
+            }
+            Ok((
+                probe.value,
+                describe_value(&probe.value_kind, &probe.selected_text),
+            ))
+        }
+        Target::RoleName { role, name, exact } => {
+            let snapshot = snapshot_cdp(session).await?;
+            let candidates = role_name_candidates(&snapshot.nodes, role, name, *exact);
+            if candidates.len() > 1 {
+                return Err(CoreError::AmbiguousTarget {
+                    query: format!("role {role:?} named {name:?}"),
+                    candidates: super::targeting::describe_candidates(&candidates),
+                });
+            }
+            let Some(node) = candidates.first() else {
+                return Ok((
+                    None,
+                    format!("no node with role {role:?} named {name:?} is in the page"),
+                ));
+            };
+            let Some(backend) = snapshot.backend_by_node.get(&node.node_id).copied() else {
+                return Ok((None, "the node has no element handle".to_string()));
+            };
+            match probe_element_cdp(session, &snapshot, backend).await? {
+                Some(probe) => Ok((
+                    probe.value,
+                    describe_value(&probe.value_kind, &probe.selected_text),
+                )),
+                None => Ok((None, "the element is no longer in the page".to_string())),
+            }
+        }
+        Target::ActionId(action_id) => {
+            let Some(&backend) = session.action_map.get(action_id) else {
+                return Err(CoreError::ActionNotFound(*action_id));
+            };
+            let snapshot = snapshot_cdp(session).await?;
+            match probe_element_cdp(session, &snapshot, backend).await? {
+                Some(probe) => Ok((
+                    probe.value,
+                    describe_value(&probe.value_kind, &probe.selected_text),
+                )),
+                None => Ok((None, "the element is no longer in the page".to_string())),
+            }
+        }
+    }
+}
+
+/// The value of the element a target names, and whether the target resolved.
+async fn value_for_target_bidi(
+    session: &BidiSession,
+    target: &Target,
+) -> Result<(Option<String>, String), CoreError> {
+    match target {
+        Target::Selector(selector) => {
+            let probe = probe_selector_bidi(session, selector).await?;
+            if probe.invalid {
+                return Err(CoreError::InvalidSelector {
+                    selector: selector.clone(),
+                    reason: "the browser rejected the selector".to_string(),
+                });
+            }
+            if probe.count > 1 {
+                return Err(CoreError::AmbiguousTarget {
+                    query: format!("selector {selector:?}"),
+                    candidates: format!("{} elements match the selector", probe.count),
+                });
+            }
+            if probe.count == 0 {
+                return Ok((None, "no element matches the selector".to_string()));
+            }
+            Ok((
+                probe.value,
+                describe_value(&probe.value_kind, &probe.selected_text),
+            ))
+        }
+        Target::RoleName { role, name, exact } => {
+            let snapshot = snapshot_bidi(session).await?;
+            let candidates = role_name_candidates(&snapshot.nodes, role, name, *exact);
+            if candidates.len() > 1 {
+                return Err(CoreError::AmbiguousTarget {
+                    query: format!("role {role:?} named {name:?}"),
+                    candidates: super::targeting::describe_candidates(&candidates),
+                });
+            }
+            let Some(node) = candidates.first() else {
+                return Ok((
+                    None,
+                    format!("no node with role {role:?} named {name:?} is in the page"),
+                ));
+            };
+            let backend = node.action_id.and_then(|id| snapshot.map.get(&id)).copied();
+            let Some(backend) = backend else {
+                return Ok((None, "the node has no element handle".to_string()));
+            };
+            match probe_element_bidi(session, backend).await? {
+                Some(probe) => Ok((
+                    probe.value,
+                    describe_value(&probe.value_kind, &probe.selected_text),
+                )),
+                None => Ok((None, "the element is no longer in the page".to_string())),
+            }
+        }
+        Target::ActionId(action_id) => {
+            let Some(&backend) = session.action_map.get(action_id) else {
+                return Err(CoreError::ActionNotFound(*action_id));
+            };
+            match probe_element_bidi(session, backend).await? {
+                Some(probe) => Ok((
+                    probe.value,
+                    describe_value(&probe.value_kind, &probe.selected_text),
+                )),
+                None => Ok((None, "the element is no longer in the page".to_string())),
+            }
+        }
+    }
+}
+
+/// A readable description of the value that was read.
+fn describe_value(kind: &str, selected_text: &Option<String>) -> String {
+    match (kind, selected_text) {
+        ("field", Some(text)) if !text.is_empty() => {
+            format!("the field holds {text:?}")
+        }
+        ("field", _) => "the field holds a value".to_string(),
+        _ => "the element holds text".to_string(),
+    }
+}
+
+impl EngineSession {
+    /// Run every check against the page as it is right now.
+    ///
+    /// The call reads the page and never changes it: no focus, no typing and
+    /// no scrolling. It returns one verdict per check and no tree.
+    pub async fn verify(&self, checks: &[VerifyCheck]) -> Result<VerifyReport, CoreError> {
+        let mut outcomes = Vec::with_capacity(checks.len());
+        for check in checks {
+            outcomes.push(self.verify_one(check).await?);
+        }
+        let all_ok = outcomes.iter().all(|outcome| outcome.ok);
+        Ok(VerifyReport {
+            checks: outcomes,
+            all_ok,
+        })
+    }
+
+    /// Run one check.
+    async fn verify_one(&self, check: &VerifyCheck) -> Result<CheckOutcome, CoreError> {
+        match check.kind {
+            VerifyKind::TextVisible => self.verify_text(check).await,
+            VerifyKind::Visible => {
+                let Some(target) = check.target.as_ref() else {
+                    return Err(CoreError::TargetNotFound {
+                        query: "a visibility check without a target".to_string(),
+                    });
+                };
+                match &self.backend {
+                    SessionBackend::Cdp(session) => visible_for_target_cdp(session, target).await,
+                    SessionBackend::Bidi(session) => visible_for_target_bidi(session, target).await,
+                }
+            }
+            VerifyKind::Value => {
+                let Some(target) = check.target.as_ref() else {
+                    return Err(CoreError::TargetNotFound {
+                        query: "a value check without a target".to_string(),
+                    });
+                };
+                let Some(expect) = check.expect.as_ref() else {
+                    return Err(CoreError::TargetNotFound {
+                        query: "a value check without an expectation".to_string(),
+                    });
+                };
+                let (value, detail) = match &self.backend {
+                    SessionBackend::Cdp(session) => value_for_target_cdp(session, target).await?,
+                    SessionBackend::Bidi(session) => value_for_target_bidi(session, target).await?,
+                };
+                let ok = value_matches(value.as_deref(), expect)?;
+                let mut outcome = CheckOutcome::new(
+                    VerifyKind::Value,
+                    ok,
+                    format!(
+                        "{detail}, and the check wants a value that {}",
+                        expectation_text(expect)
+                    ),
+                );
+                outcome.value = value;
+                Ok(outcome)
+            }
+        }
+    }
+
+    /// Search the visible text of a freshly read tree.
+    async fn verify_text(&self, check: &VerifyCheck) -> Result<CheckOutcome, CoreError> {
+        let Some(wanted) = check.text.as_ref() else {
+            return Err(CoreError::TargetNotFound {
+                query: "a text check without text".to_string(),
+            });
+        };
+        if wanted.trim().is_empty() {
+            return Err(CoreError::TargetNotFound {
+                query: "a text check without text".to_string(),
+            });
+        }
+        let nodes = match &self.backend {
+            SessionBackend::Cdp(session) => snapshot_cdp(session).await?.nodes,
+            SessionBackend::Bidi(session) => snapshot_bidi(session).await?.nodes,
+        };
+        let mut count = 0usize;
+        let mut first: Option<String> = None;
+        for node in &nodes {
+            if !name_matches(&node.name, wanted, check.regex)? {
+                continue;
+            }
+            count = count.saturating_add(1);
+            if first.is_none() {
+                first = Some(tree_line(node));
+            }
+        }
+        let mut outcome = CheckOutcome::new(
+            VerifyKind::TextVisible,
+            count > 0,
+            if count > 0 {
+                format!("{count} lines of visible text match")
+            } else {
+                "no visible text matches".to_string()
+            },
+        );
+        outcome.match_count = Some(count);
+        if let Some(line) = first {
+            outcome.detail = format!("{count} lines of visible text match, first: {line}");
+        }
+        Ok(outcome)
+    }
+}

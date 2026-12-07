@@ -1,0 +1,326 @@
+//! Did the navigation actually reach the document that was asked for?
+//!
+//! A navigation can fail without the browser reporting a failure. The
+//! server answers `204 No Content`, or answers with a body that is not a
+//! document, and the browser stays on the page it was already showing.
+//! Chrome reports that as `net::ERR_ABORTED`, which is also what a
+//! client-side redirect looks like, so the error text alone cannot tell the
+//! two apart.
+//!
+//! The tree that comes back in that case belongs to the PREVIOUS page.
+//! Reporting it as the result of the new navigation is a lie: an agent
+//! reads the old page's buttons and clicks them on the old page.
+//!
+//! The check compares the identity of the document before and after the
+//! navigation. `performance.timeOrigin` is the time the document was
+//! created, so it changes on every document load and stays the same for
+//! the life of one document.
+//!
+//! The check is deliberately narrow so it cannot fire on a navigation that
+//! legitimately stays on the same document:
+//!
+//! - a fragment navigation (`#section`) keeps the document and changes
+//!   only the URL;
+//! - a redirect reaches a new document, so the identity changes;
+//! - a reload of the same URL creates a new document, so the identity
+//!   changes.
+//!
+//! When the browser cannot be asked for its identity, the check cannot
+//! confirm anything. It says so instead of reporting a pass.
+
+use url::Url;
+
+/// The JS that reads the identity of the current document.
+///
+/// Both values come back in one string, so a single evaluation cannot read
+/// a URL from one document and a time origin from another.
+const DOCUMENT_IDENTITY_JS: &str = concat!(
+    "(() => { const t = performance.timeOrigin; const u = location.href;",
+    " return (t === undefined ? '' : String(t)) + '\\u0000' + u; })()",
+);
+
+/// The identity of the document a page is showing.
+///
+/// The identity is the pair of `performance.timeOrigin` and the current
+/// URL. Both are needed: a fragment navigation keeps the time origin but
+/// changes the URL, and a document at the same URL can be replaced by a
+/// new one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct DocumentIdentity {
+    /// `performance.timeOrigin` of the current document.
+    pub time_origin: Option<String>,
+    /// The URL of the current document.
+    pub url: Option<String>,
+}
+
+impl DocumentIdentity {
+    /// The identity of the document the page is showing, read from the page.
+    ///
+    /// The expression returns both values in one string, so a single
+    /// evaluation cannot read a URL from one document and a time origin
+    /// from another.
+    pub(crate) async fn read(driver: &dyn crate::driver::BrowserDriver) -> Self {
+        let raw = driver
+            .evaluate(DOCUMENT_IDENTITY_JS)
+            .await
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string));
+        let Some(raw) = raw else {
+            return Self::default();
+        };
+        let Some((time_origin, url)) = raw.split_once('\u{0}') else {
+            return Self::default();
+        };
+        Self {
+            time_origin: if time_origin.is_empty() {
+                None
+            } else {
+                Some(time_origin.to_string())
+            },
+            url: if url.is_empty() {
+                None
+            } else {
+                Some(url.to_string())
+            },
+        }
+    }
+
+    /// True when this identity and `other` describe the same document.
+    ///
+    /// A URL that differs only in its fragment is the same document: the
+    /// page moved to an anchor and did not load anything new.
+    fn is_same_document(&self, other: &Self) -> bool {
+        match (&self.time_origin, &other.time_origin) {
+            (Some(a), Some(b)) if a == b => match (&self.url, &other.url) {
+                (Some(a), Some(b)) => same_document_url(a, b),
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// True when two URLs address the same document.
+///
+/// The fragment is not part of the document identity: `#a` and `#b` are
+/// two views of one page.
+fn same_document_url(a: &str, b: &str) -> bool {
+    strip_fragment(a) == strip_fragment(b)
+}
+
+/// The URL without its fragment.
+fn strip_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+/// What the identity check found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NavigationOutcome {
+    /// The page is showing the document that was asked for.
+    Reached,
+    /// The page is still showing the document it was showing before the
+    /// navigation, and it is not the one that was asked for.
+    Stale {
+        /// The URL the page is still showing.
+        url: String,
+    },
+    /// The browser could not be asked which document it is showing.
+    Unknown,
+}
+
+impl NavigationOutcome {
+    /// True when the check proved the navigation reached no new document.
+    pub(crate) fn is_stale(&self) -> bool {
+        matches!(self, Self::Stale { .. })
+    }
+
+    /// The message the caller reports when the navigation reached no new
+    /// document.
+    pub(crate) fn message(&self, requested: &str) -> String {
+        match self {
+            Self::Reached => format!("navigation to {requested} reached the requested document"),
+            Self::Stale { url } => format!(
+                "navigation to {requested} did not reach a new document: the browser is still showing {url}"
+            ),
+            Self::Unknown => format!(
+                "navigation to {requested} could not be confirmed: the browser did not report which document it is showing"
+            ),
+        }
+    }
+}
+
+/// Check that a navigation reached the document that was asked for.
+///
+/// `before` is the identity of the document the page was showing before the
+/// navigation and `after` the identity it is showing afterwards.
+/// `requested` is the URL that was asked for, and `shown` the URL the page
+/// ended up showing.
+///
+/// The navigation reached the requested document when the document itself
+/// changed, or when the page is showing the requested URL already. The
+/// second case covers a navigation that legitimately stays on one document:
+/// a fragment navigation, and a navigation to the URL the page is already
+/// showing.
+pub(crate) fn check_navigation_reached_new_document(
+    before: &DocumentIdentity,
+    after: &DocumentIdentity,
+    requested: &str,
+    shown: &str,
+) -> NavigationOutcome {
+    if after.time_origin.is_none() && after.url.is_none() {
+        // The browser could not be asked. A check that cannot confirm
+        // anything must not report a pass, and it must not report a
+        // failure it cannot prove either.
+        return NavigationOutcome::Unknown;
+    }
+    if !before.is_same_document(after) {
+        // The document changed, so a new document was loaded.
+        return NavigationOutcome::Reached;
+    }
+    if same_target(requested, shown) {
+        // The page is already showing what was asked for. Nothing was
+        // loaded, but nothing was asked for that was not there.
+        return NavigationOutcome::Reached;
+    }
+    NavigationOutcome::Stale {
+        url: shown.to_string(),
+    }
+}
+
+/// True when the requested URL and the shown URL address the same page.
+///
+/// The comparison is done on parsed URLs so that the forms a browser and
+/// a caller write for the same page match: `example.com` and
+/// `https://example.com/` are one page, and a fragment is not part of the
+/// page.
+fn same_target(requested: &str, shown: &str) -> bool {
+    match (canonical_url(requested), canonical_url(shown)) {
+        (Some(a), Some(b)) => a == b,
+        _ => requested.trim() == shown.trim(),
+    }
+}
+
+/// A URL in the form a browser and a caller both use for the same page.
+///
+/// The fragment is dropped: it selects a view inside a document, not
+/// another document.
+fn canonical_url(input: &str) -> Option<Url> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        crate::url_norm::normalize_url(trimmed).ok()?
+    };
+    let mut parsed = Url::parse(&candidate).ok()?;
+    parsed.set_fragment(None);
+    Some(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_navigation_reached_new_document, DocumentIdentity, NavigationOutcome};
+
+    fn identity(time_origin: &str, url: &str) -> DocumentIdentity {
+        DocumentIdentity {
+            time_origin: Some(time_origin.to_string()),
+            url: Some(url.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_new_document_reaches_the_target() {
+        let before = identity("1.0", "https://a.test/");
+        let after = identity("2.0", "https://b.test/");
+        assert_eq!(
+            check_navigation_reached_new_document(
+                &before,
+                &after,
+                "https://b.test/",
+                "https://b.test/"
+            ),
+            NavigationOutcome::Reached
+        );
+    }
+
+    #[test]
+    fn a_navigation_that_stays_on_the_old_page_is_stale() {
+        let before = identity("1.0", "https://a.test/");
+        let after = identity("1.0", "https://a.test/");
+        assert_eq!(
+            check_navigation_reached_new_document(
+                &before,
+                &after,
+                "https://b.test/",
+                "https://a.test/"
+            ),
+            NavigationOutcome::Stale {
+                url: "https://a.test/".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn a_fragment_navigation_reaches_the_target() {
+        let before = identity("1.0", "https://a.test/page");
+        let after = identity("1.0", "https://a.test/page#section");
+        assert_eq!(
+            check_navigation_reached_new_document(
+                &before,
+                &after,
+                "https://a.test/page#section",
+                "https://a.test/page#section"
+            ),
+            NavigationOutcome::Reached,
+            "a fragment navigation does not load a new document"
+        );
+    }
+
+    #[test]
+    fn a_reload_of_the_same_url_reaches_the_target() {
+        let before = identity("1.0", "https://a.test/");
+        let after = identity("2.0", "https://a.test/");
+        assert_eq!(
+            check_navigation_reached_new_document(
+                &before,
+                &after,
+                "https://a.test/",
+                "https://a.test/"
+            ),
+            NavigationOutcome::Reached
+        );
+    }
+
+    #[test]
+    fn an_unreadable_identity_is_not_a_verdict() {
+        let before = identity("1.0", "https://a.test/");
+        let after = DocumentIdentity::default();
+        assert_eq!(
+            check_navigation_reached_new_document(
+                &before,
+                &after,
+                "https://b.test/",
+                "https://b.test/"
+            ),
+            NavigationOutcome::Unknown
+        );
+    }
+
+    #[test]
+    fn a_scheme_less_request_matches_the_page_the_browser_shows() {
+        let before = identity("1.0", "https://a.test/");
+        let after = identity("1.0", "https://a.test/");
+        assert_eq!(
+            check_navigation_reached_new_document(
+                &before,
+                &after,
+                "example.test",
+                "https://example.test/"
+            ),
+            NavigationOutcome::Reached,
+            "a scheme-less request and the URL the browser shows are one page"
+        );
+    }
+}

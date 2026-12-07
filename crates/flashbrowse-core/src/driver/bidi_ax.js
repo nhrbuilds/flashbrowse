@@ -17,6 +17,27 @@
   const axNodes = [];
   const targetNodes = [];
 
+  // The optional selector of a targeting call. When it is set, every
+  // element the walk reaches is tested against it, including the ones the
+  // walk prunes as hidden: the caller decides what to do with a match it
+  // cannot act on, so the count has to be the count of the DOM.
+  const SELECTOR = __FLASHBROWSE_SELECTOR__;
+  const selectorMatchIndex = new Map();
+  let selectorMatchCount = 0;
+  const selectorMatchedBackendIds = [];
+
+  function countSelectorMatch(el) {
+    if (!SELECTOR || !el || el.nodeType !== 1) return false;
+    if (selectorMatchIndex.has(el)) return false;
+    let matched = false;
+    try { matched = el.matches(SELECTOR); } catch (_) { matched = false; }
+    if (matched) {
+      selectorMatchIndex.set(el, selectorMatchCount);
+      selectorMatchCount += 1;
+    }
+    return matched;
+  }
+
   function normSpace(s) {
     return (s || "").replace(/\s+/g, " ").trim();
   }
@@ -145,8 +166,50 @@
     return "generic";
   }
 
-  function textFromSubtree(node, win, skipSelfHidden) {
+  // Maximum element depth the accessibility walk descends into.
+  //
+  // A page can nest elements arbitrarily deep. Walking every level can
+  // exhaust the script stack and the settle budget, so the walk stops at
+  // this depth and states what it left out. Nothing is dropped in silence.
+  const MAX_AX_DEPTH = 100;
+
+  // Maximum depth the name-text walk descends into.
+  //
+  // The name of an element is derived from the text of its subtree. That
+  // walk has to stop somewhere too, and what it could not read is counted
+  // with the nodes the AX walk left out.
+  const MAX_NAME_TEXT_DEPTH = 200;
+
+  // Elements the AX walk did not read because it hit its depth limit.
+  let omittedNodes = 0;
+  // Elements whose derived name could not be read completely because the
+  // name-text walk hit its depth limit.
+  let omittedTextNodes = 0;
+
+  // Count the element descendants of a node without building AX nodes for
+  // them. The count is what the tree reports as left out.
+  function countSubtreeElements(el) {
+    let count = 0;
+    const stack = el && el.childNodes ? Array.prototype.slice.call(el.childNodes) : [];
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node || node.nodeType !== 1) continue;
+      count += 1;
+      const children = node.childNodes;
+      if (!children) continue;
+      for (let i = 0; i < children.length; i += 1) stack.push(children[i]);
+    }
+    return count;
+  }
+
+  function textFromSubtree(node, win, skipSelfHidden, depth) {
     if (!node) return "";
+    const level = depth || 0;
+    if (level > MAX_NAME_TEXT_DEPTH) {
+      omittedTextNodes += 1;
+      omittedNodes += countSubtreeElements(node);
+      return "";
+    }
     if (node.nodeType === 3) {
       return normSpace(node.nodeValue);
     }
@@ -172,12 +235,12 @@
     const nodeShadow = shadowRootOf(node);
     if (nodeShadow) {
       for (const child of nodeShadow.childNodes) {
-        const t = textFromSubtree(child, win, false);
+        const t = textFromSubtree(child, win, false, level + 1);
         if (t) parts.push(t);
       }
     }
     for (const child of node.childNodes) {
-      const t = textFromSubtree(child, win, false);
+      const t = textFromSubtree(child, win, false, level + 1);
       if (t) parts.push(t);
     }
     const afterText = generatedContent(node, win, "::after");
@@ -395,7 +458,7 @@
     return node;
   }
 
-  function walkChildren(parentNode, childList, doc, win, frameChain, inArticle, slottedSeen, skipText) {
+  function walkChildren(parentNode, childList, doc, win, frameChain, inArticle, slottedSeen, skipText, depth) {
     for (const child of childList) {
       if (slottedSeen && slottedSeen.has(child)) continue;
       if (child.nodeType === 3) {
@@ -414,23 +477,33 @@
           for (const a of assigned) {
             if (slottedSeen) slottedSeen.add(a);
           }
-          walkChildren(parentNode, assigned, doc, win, frameChain, inArticle, null, skipText);
+          walkChildren(parentNode, assigned, doc, win, frameChain, inArticle, null, skipText, depth);
           continue;
         }
       }
+      countSelectorMatch(child);
       if (subtreeIsHidden(child, win)) continue;
-      walkElement(parentNode, child, doc, win, frameChain, inArticle);
+      walkElement(parentNode, child, doc, win, frameChain, inArticle, depth);
     }
   }
 
-  function walkElement(parentNode, el, doc, win, frameChain, inArticle) {
+  function walkElement(parentNode, el, doc, win, frameChain, inArticle, depth) {
+    const level = depth || 0;
+    if (level > MAX_AX_DEPTH) {
+      // The page nests deeper than the walk reads. The subtree is counted
+      // as left out, and the tree says how much, so nothing is dropped in
+      // silence.
+      omittedNodes += 1 + countSubtreeElements(el);
+      return;
+    }
+    countSelectorMatch(el);
     const hiddenSelf = isElementHidden(el, win);
     if (hiddenSelf) {
       // If display:none or aria-hidden, subtreeIsHidden already pruned;
       // if visibility:hidden, descendants might override visibility:visible,
       // but text nodes directly inside inherit the hidden value and must not
       // be emitted.
-      walkChildren(parentNode, el.childNodes, doc, win, frameChain, inArticle, null, true);
+      walkChildren(parentNode, el.childNodes, doc, win, frameChain, inArticle, null, true, level + 1);
       return;
     }
 
@@ -448,6 +521,9 @@
       role === "option" ||
       (props !== null && props.some((p) => p.name === "clickable"));
     const backendId = needsBackend ? registerElement(el) : null;
+    if (backendId !== null && SELECTOR && selectorMatchIndex.has(el)) {
+      selectorMatchedBackendIds.push(backendId);
+    }
 
     const axNode = makeAxNode(role, name, val, backendId, props);
     parentNode.childIds.push(axNode.nodeId);
@@ -483,7 +559,7 @@
     // Closed <details> only renders <summary>.
     if (el.tagName === "DETAILS" && !el.open) {
       const summaries = Array.from(el.children).filter((c) => c.tagName === "SUMMARY");
-      walkChildren(axNode, summaries, doc, win, frameChain, nextInArticle, null);
+      walkChildren(axNode, summaries, doc, win, frameChain, nextInArticle, null, false, level + 1);
       finish();
       return;
     }
@@ -492,16 +568,16 @@
     const hostShadow = shadowRootOf(el);
     if (hostShadow) {
       const slottedSeen = new Set();
-      walkChildren(axNode, hostShadow.childNodes, doc, win, frameChain, nextInArticle, slottedSeen);
+      walkChildren(axNode, hostShadow.childNodes, doc, win, frameChain, nextInArticle, slottedSeen, false, level + 1);
       if (el.childNodes.length > 0) {
-        walkChildren(axNode, el.childNodes, doc, win, frameChain, nextInArticle, slottedSeen);
+        walkChildren(axNode, el.childNodes, doc, win, frameChain, nextInArticle, slottedSeen, false, level + 1);
       }
       finish();
       return;
     }
 
     if (el.childNodes && el.childNodes.length > 0) {
-      walkChildren(axNode, el.childNodes, doc, win, frameChain, nextInArticle, null);
+      walkChildren(axNode, el.childNodes, doc, win, frameChain, nextInArticle, null, false, level + 1);
     }
     finish();
   }
@@ -516,7 +592,14 @@
   );
   const startNode = document.body || document.documentElement;
   if (startNode) {
-    walkChildren(rootNode, startNode.childNodes, document, window, [], false, null);
+    walkChildren(rootNode, startNode.childNodes, document, window, [], false, null, false, 0);
   }
-  return { nodes: axNodes, targets: targetNodes };
+  return {
+    nodes: axNodes,
+    targets: targetNodes,
+    selectorMatchCount: selectorMatchCount,
+    selectorMatchedBackendIds: selectorMatchedBackendIds,
+    omittedNodes: omittedNodes,
+    omittedTextNodes: omittedTextNodes,
+  };
 })()

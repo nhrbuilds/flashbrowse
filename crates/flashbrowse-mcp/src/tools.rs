@@ -1,9 +1,12 @@
 //! MCP tool definitions and execution.
 
 mod actions;
+mod cookies;
 mod files;
 mod navigation;
 mod session;
+mod targeting;
+mod verify;
 
 #[cfg(test)]
 pub(crate) use session::{
@@ -21,11 +24,13 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crate::protocol::{McpError, ToolResult};
-use flashbrowse_core::actions::ScrollDirection;
+use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDirection};
 use flashbrowse_core::{
-    normalize_url, EmulationOptions, EngineSession, EngineSessionConfig, GeolocationOptions,
-    PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions, SessionConfig, ViewportOptions,
-    WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
+    normalize_url, ColorScheme, CookieInfo, CookieSpec, EmulationOptions, EngineSession,
+    EngineSessionConfig, ForcedColors, GeolocationOptions, PdfExportOptions, ReducedMotion,
+    ResourcePolicy, RouteRule, ScreenshotOptions, SearchOptions, SessionConfig, SnapshotMeta,
+    SnapshotOptions, StorageArea, Target, TouchEmulation, ValueExpect, VerifyCheck,
+    ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -54,28 +59,58 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Target URL. The scheme may be omitted: https is assumed, and local hosts (localhost, 127.0.0.1, LAN addresses) use http. Allowed schemes: http, https, data, about:blank"},
+                    "url": {"type": "string", "description": "Target URL. The scheme may be omitted: https is assumed, and local hosts (localhost, 127.0.0.1, LAN addresses) use http. Allowed schemes: http, https, data, about:blank. A file:// URL is refused unless the server was started with --allow-file"},
                     "text_only": {"type": "boolean", "description": "Legacy: selects text-only resource policy", "default": false},
-                    "resource_policy": {"type": "string", "enum": ["agent-default", "text-only", "full-render"], "description": "Network load policy (tree size unchanged); full-render loads images/fonts for faithful screenshots"}
+                    "resource_policy": {"type": "string", "enum": ["agent-default", "text-only", "full-render"], "description": "Network load policy (tree size unchanged); full-render loads images/fonts for faithful screenshots"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["url"]
             }
         }),
         serde_json::json!({
             "name": "browser_act",
-            "description": "Executes an interaction (click, double_click, right_click, drag_and_drop, fill, hover, press_key, scroll, select) against a numbered action element ID.",
+            "description": "Executes an interaction (click, tap, double_click, right_click, drag_and_drop, fill, hover, press_key, scroll, select) against a numbered action element ID. tap sends a real touch event at the element center, for a page that listens for touch instead of click.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID number from the action tree (optional for press_key and viewport scroll)"},
                     "target_action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Destination element ID for drag_and_drop"},
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag_and_drop", "fill", "hover", "press_key", "scroll", "select"], "description": "Interaction to perform"},
+                    "action": {"type": "string", "enum": ["click", "tap", "double_click", "right_click", "drag_and_drop", "fill", "hover", "press_key", "scroll", "select"], "description": "Interaction to perform"},
                     "value": {"type": "string", "description": "Text payload for 'fill', key or chord (e.g. Control+K) for 'press_key', direction for 'scroll', or option label for 'select'"},
                     "amount": {"type": "number", "description": "Pixel distance for 'scroll' (default 300)"},
                     "dialog_action": {"type": "string", "enum": ["accept", "dismiss"], "description": "Optional disposition for a native JavaScript dialog opened by this action"},
-                    "prompt_text": {"type": "string", "description": "Text supplied only when dialog_action is accept and a prompt opens"}
+                    "prompt_text": {"type": "string", "description": "Text supplied only when dialog_action is accept and a prompt opens"},
+                    "selector": {"type": "string", "description": "CSS selector of the element to act on, instead of action_id."},
+                    "role": {"type": "string", "description": "Role of the element to act on, instead of action_id."},
+                    "name": {"type": "string", "description": "Accessible name of the element, together with role."},
+                    "exact": {"type": "boolean", "default": true, "description": "Match the name exactly. When false the name is a case-insensitive substring."},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_mouse",
+            "description": "Drives the mouse at viewport coordinates, for the things no action ID can reach: canvas, maps, custom drag handles, and anything a screenshot shows but the accessibility tree does not. Coordinates are CSS pixels in the visible viewport, with the origin at its top left, the same space getBoundingClientRect reports. A screenshot PNG is rendered at the device pixel ratio, so divide image pixels by that ratio before using them. Use browser_act for anything the action tree already exposes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "move", "down", "up", "drag", "wheel", "tap"], "description": "click presses and releases at (x, y); double_click does it twice; right_click uses the secondary button; move only moves the pointer; down presses and holds; up releases a held button; drag presses at (x, y), moves to (to_x, to_y) and releases there; wheel turns the wheel at (x, y); tap sends a touch start and touch end at (x, y)."},
+                    "x": {"type": "number", "description": "X coordinate in viewport CSS pixels."},
+                    "y": {"type": "number", "description": "Y coordinate in viewport CSS pixels."},
+                    "to_x": {"type": "number", "description": "X coordinate of the drag destination. Required for drag."},
+                    "to_y": {"type": "number", "description": "Y coordinate of the drag destination. Required for drag."},
+                    "delta_x": {"type": "number", "description": "Horizontal wheel delta in pixels. Negative scrolls left. Optional, defaults to 0."},
+                    "delta_y": {"type": "number", "description": "Vertical wheel delta in pixels. Negative scrolls up. Optional, defaults to 0."},
+                    "button": {"type": "string", "enum": ["left", "middle", "right"], "description": "Which button to press for click, down and up. Defaults to left."},
+                    "dialog_action": {"type": "string", "enum": ["accept", "dismiss"], "description": "How to handle the next JavaScript dialog the click raises. Defaults to the session policy."},
+                    "prompt_text": {"type": "string", "description": "Text to type into a prompt. Only valid with dialog_action=accept."},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                },
+                "required": ["action", "x", "y"]
             }
         }),
         serde_json::json!({
@@ -85,11 +120,11 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "browser_evaluate",
-            "description": "Evaluate a JavaScript expression in the live page and return the JSON-serialized result. Used for task success checks and diagnostics.",
+            "description": "Evaluate a JavaScript expression in the live page and return the JSON-serialized result. A promise the expression returns is awaited, so the resolved value is returned instead of a pending promise; a rejected promise is an error that carries the rejection. Used for task success checks and diagnostics.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "expression": {"type": "string", "description": "JS expression evaluated in the page (returnByValue)"}
+                    "expression": {"type": "string", "description": "JS expression evaluated in the page (returnByValue, a returned promise is awaited)"}
                 },
                 "required": ["expression"]
             }
@@ -115,7 +150,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "select", "close"]},
-                    "target_id": {"type": "string", "description": "Page target ID returned by list"}
+                    "target_id": {"type": "string", "description": "Page target ID returned by list"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action"]
             }
@@ -139,7 +176,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Action ID of an input[type=file]"},
-                    "files": {"type": "array", "items": {"type": "string"}, "description": "File names or relative paths under the configured MCP file root"}
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "File names or relative paths under the configured MCP file root"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action_id", "files"]
             }
@@ -169,11 +208,17 @@ pub fn tool_definitions() -> Vec<Value> {
                             "type": "object",
                             "properties": {
                                 "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
+                                "selector": {"type": "string", "description": "CSS selector of the field, instead of action_id."},
+                                "role": {"type": "string", "description": "Role of the field, instead of action_id."},
+                                "name": {"type": "string", "description": "Accessible name of the field, together with role."},
+                                "exact": {"type": "boolean", "default": true, "description": "Match the name exactly. When false the name is a case-insensitive substring."},
                                 "value": {"type": "string", "description": "Text value to enter"}
                             },
-                            "required": ["action_id", "value"]
+                            "required": ["value"]
                         }
-                    }
+                    },
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["fields"]
             }
@@ -185,7 +230,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["back", "forward", "reload"]},
-                    "ignore_cache": {"type": "boolean", "default": false, "description": "Hard reload bypassing cache (only for action=reload)"}
+                    "ignore_cache": {"type": "boolean", "default": false, "description": "Hard reload bypassing cache (only for action=reload)"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 },
                 "required": ["action"]
             }
@@ -200,8 +247,101 @@ pub fn tool_definitions() -> Vec<Value> {
                     "selector": {"type": "string", "description": "Wait until this CSS selector matches"},
                     "url": {"type": "string", "description": "Wait until location.href contains this substring"},
                     "network_idle_ms": {"type": "integer", "minimum": 0, "description": "Wait until network has been idle for this many ms"},
-                    "timeout_ms": {"type": "integer", "minimum": 0, "default": 10000, "description": "Max wait duration in ms (100-30000)"}
+                    "timeout_ms": {"type": "integer", "minimum": 0, "default": 10000, "description": "Max wait duration in ms (100-30000)"},
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
                 }
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_locator",
+            "description": "Returns a locator for an element of the current tree, for example a CSS selector or a role and name pair. The locator is verified against the page: it is only reported as unique when it matches exactly that element. Use it to build a stable target for a later call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
+                    "require_unique": {"type": "boolean", "default": false, "description": "Fail instead of returning a locator that does not identify exactly one element."}
+                },
+                "required": ["action_id"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_find",
+            "description": "Searches the current tree for text or a regular expression, optionally filtered by role, and returns the matching lines with their action ids. Use it to find an element without reading the whole tree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "The text or the regular expression to look for."},
+                    "regex": {"type": "boolean", "default": false, "description": "Treat the query as a regular expression."},
+                    "role": {"type": "string", "description": "Only match nodes with this role, for example button."},
+                    "limit": {"type": "integer", "minimum": 0, "maximum": 200, "default": 20, "description": "The most hits to return. The result always states the total number of matches."}
+                },
+                "required": ["query"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_verify",
+            "description": "Checks what the page currently shows, without changing it. The page is read again for every call, so a tree from an earlier moment cannot make a check pass. Returns one verdict per check and no tree: use this to confirm an outcome in one small call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "checks": {
+                        "type": "array",
+                        "description": "The checks to run. Every check needs a 'kind'. A 'visible' or 'value' check needs a target: an action_id, a selector, or a role with a name. A 'text_visible' check needs 'text'.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "enum": ["visible", "text_visible", "value"], "description": "visible: is the element rendered? text_visible: does the visible text match? value: does the element hold the expected value?"},
+                                "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
+                                "selector": {"type": "string", "description": "CSS selector of the element, instead of action_id."},
+                                "role": {"type": "string", "description": "Role of the element, instead of action_id."},
+                                "name": {"type": "string", "description": "Accessible name of the element, together with role."},
+                                "exact": {"type": "boolean", "default": true, "description": "Match the name exactly. When false the name is a case-insensitive substring."},
+                                "text": {"type": "string", "description": "The text to look for, for a text_visible check."},
+                                "equals": {"type": "string", "description": "The value the element must hold exactly, for a value check."},
+                                "contains": {"type": "string", "description": "Text the value of the element must contain, for a value check."},
+                                "non_empty": {"type": "boolean", "default": false, "description": "The value of the element must not be empty, for a value check."},
+                                "regex": {"description": "For a text_visible check: true when 'text' is a regular expression. For a value check: the regular expression the value must match."}
+                            },
+                            "required": ["kind"]
+                        }
+                    }
+                },
+                "required": ["checks"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_cookies",
+            "description": "Lists, reads, writes, deletes and clears the cookies of the browser context. The scope is the browser context of the session, so a clear removes every cookie of that context, not only the ones of the current page. Returns the cookies as data and no tree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "get", "set", "delete", "clear"], "description": "What to do with the cookies."},
+                    "name": {"type": "string", "description": "The name of the cookie, for get, set and delete."},
+                    "value": {"type": "string", "description": "The value of the cookie, for set."},
+                    "domain": {"type": "string", "description": "The domain of the cookie. Defaults to the host of the current page."},
+                    "path": {"type": "string", "description": "The path of the cookie. Defaults to /."},
+                    "secure": {"type": "boolean", "description": "Whether the cookie is restricted to a secure scheme."},
+                    "http_only": {"type": "boolean", "description": "Whether the cookie is hidden from scripts."},
+                    "same_site": {"type": "string", "enum": ["strict", "lax", "none"], "description": "The same-site policy of the cookie."},
+                    "expires": {"type": "number", "description": "The expiry of the cookie as a Unix timestamp in seconds."},
+                    "url": {"type": "string", "description": "The URL the cookie belongs to."}
+                },
+                "required": ["action"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_web_storage",
+            "description": "Lists, reads, writes, deletes and clears the localStorage or sessionStorage of the current origin. The scope is the origin of the current document, and sessionStorage is per tab. Returns the entries as data and no tree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "area": {"type": "string", "enum": ["local", "session"], "description": "Which storage area to act on."},
+                    "action": {"type": "string", "enum": ["list", "get", "set", "delete", "clear"], "description": "What to do with the storage area."},
+                    "key": {"type": "string", "description": "The key of the entry, for get, set and delete."},
+                    "value": {"type": "string", "description": "The value of the entry, for set."}
+                },
+                "required": ["area", "action"]
             }
         }),
         serde_json::json!({
@@ -217,14 +357,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "browser_network",
-            "description": "Lists captured network requests, reads a response body by request_id, clears logs, or sets extra HTTP headers.",
+            "description": "Lists captured network requests, reads a response body by request_id, clears logs, or sets extra HTTP headers. Every listed entry carries body_available, which tells whether its response body can still be fetched. A request id that is unknown, or that carries no fetchable body, is an error that names the id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "body", "clear", "set_headers"], "default": "list"},
                     "failed_only": {"type": "boolean", "default": false, "description": "Only return failed or >=400 responses (for action=list)"},
                     "request_id": {"type": "string", "description": "Request ID from list (for action=body)"},
-                    "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Key-value map of extra HTTP headers (for action=set_headers)"}
+                    "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Key-value map of extra HTTP headers (for action=set_headers). A header the browser owns (Host, Content-Length, Connection, Transfer-Encoding, Upgrade) is refused."}
                 }
             }
         }),
@@ -289,7 +429,13 @@ pub fn tool_definitions() -> Vec<Value> {
                         },
                         "required": ["grants"]
                     },
-                    "reset": {"type": "boolean", "default": false, "description": "Clear device metrics, geolocation, and permission overrides"}
+                    "color_scheme": {"type": "string", "enum": ["light", "dark", "no-preference"], "description": "The color scheme the page sees."},
+                    "reduced_motion": {"type": "string", "enum": ["reduce", "no-preference"], "description": "The reduced motion preference the page sees."},
+                    "forced_colors": {"type": "string", "enum": ["active", "none"], "description": "The forced colors preference the page sees."},
+                    "offline": {"type": "boolean", "default": false, "description": "Make the session fail every network request."},
+                    "touch": {"type": "boolean", "default": false, "description": "Tell the page it runs on a touch device."},
+                    "max_touch_points": {"type": "integer", "minimum": 1, "default": 1, "description": "The number of touch points the page reports when touch is enabled."},
+                    "reset": {"type": "boolean", "default": false, "description": "Clear device metrics, geolocation, permission, media, offline and touch overrides"}
                 }
             }
         }),
@@ -429,6 +575,137 @@ fn arg_opt_string(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
+/// Parse an optional string arg and check that it is a usable timezone.
+///
+/// An invalid timezone is refused here, with a message that names the
+/// value. Chrome answers an unknown timezone with an error of its own, and
+/// that error does not say what the caller got wrong.
+fn arg_timezone(args: &Value, key: &str) -> Result<Option<String>, McpError> {
+    let Some(value) = arg_opt_string(args, key) else {
+        return Ok(None);
+    };
+    if !is_timezone_id(&value) {
+        return Err(McpError::InvalidParams(format!(
+            "'{key}' must be an IANA timezone ID such as Asia/Tokyo, got '{value}'"
+        )));
+    }
+    Ok(Some(value))
+}
+
+/// Whether a string has the shape of an IANA timezone ID.
+///
+/// The zones are an area and a location, where the area is a capitalised
+/// word and the location may have further slashes. That rules out the
+/// obvious mistakes without needing the zone database in the binary.
+fn is_timezone_id(value: &str) -> bool {
+    let mut parts = value.split('/');
+    let Some(area) = parts.next() else {
+        return false;
+    };
+    let area_ok = !area.is_empty()
+        && area.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && area.chars().all(|c| c.is_ascii_alphabetic());
+    if !area_ok {
+        return false;
+    }
+    let mut any = false;
+    for part in parts {
+        if part.is_empty()
+            || !part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '+')
+        {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// Parse an optional string arg and check that it is a usable locale.
+///
+/// A locale is a language tag such as en, en-US or de-CH. Chrome accepts a
+/// malformed one silently, so the check belongs here.
+fn arg_locale(args: &Value, key: &str) -> Result<Option<String>, McpError> {
+    let Some(value) = arg_opt_string(args, key) else {
+        return Ok(None);
+    };
+    if !is_locale_tag(&value) {
+        return Err(McpError::InvalidParams(format!(
+            "'{key}' must be a locale tag such as en-US, got '{value}'"
+        )));
+    }
+    Ok(Some(value))
+}
+
+/// Whether a string has the shape of a BCP 47 language tag.
+///
+/// The tag is a language, optionally a script, optionally a region and
+/// optionally a variant. The common forms are enough to catch a value that
+/// was never a locale.
+fn is_locale_tag(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let Some(language) = parts.next() else {
+        return false;
+    };
+    if language.len() < 2
+        || language.len() > 8
+        || !language.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    for part in parts {
+        if part.is_empty() || part.len() > 8 {
+            return false;
+        }
+        let all_alpha = part.chars().all(|c| c.is_ascii_alphabetic());
+        let all_digit = part.chars().all(|c| c.is_ascii_digit());
+        let script = part.len() == 4 && all_alpha;
+        let region = (part.len() == 2 && all_alpha) || (part.len() == 3 && all_digit);
+        if !script && !region && !all_digit {
+            return false;
+        }
+    }
+    true
+}
+
+/// The permission names the browser understands.
+///
+/// An unknown name is refused here: Chrome ignores a permission it does not
+/// know, so the caller would believe a grant it never got.
+const KNOWN_PERMISSIONS: &[&str] = &[
+    "accessibilityEvents",
+    "audioCapture",
+    "backgroundSync",
+    "backgroundFetch",
+    "camera",
+    "clipboardReadWrite",
+    "clipboardSanitizedWrite",
+    "displayCapture",
+    "durableStorage",
+    "geolocation",
+    "idleDetection",
+    "localFonts",
+    "midi",
+    "midiSysex",
+    "nfc",
+    "notifications",
+    "paymentHandler",
+    "periodicBackgroundSync",
+    "pointerLock",
+    "protectedMediaIdentifier",
+    "sensors",
+    "storageAccess",
+    "top-level-storage-access",
+    "videoCapture",
+    "window-management",
+];
+
+/// Whether a permission name is one the browser knows.
+fn is_known_permission(name: &str) -> bool {
+    KNOWN_PERMISSIONS.contains(&name)
+}
+
 /// Parse required integer arg (`action_id`), rejecting overflow.
 fn arg_u32(args: &Value, key: &str) -> Result<u32, McpError> {
     let raw = args
@@ -438,6 +715,100 @@ fn arg_u32(args: &Value, key: &str) -> Result<u32, McpError> {
         .as_u64()
         .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be an integer")))?;
     u32::try_from(n).map_err(|_| McpError::InvalidParams(format!("'{key}' out of range (u32 max)")))
+}
+
+/// Parse the snapshot options from the call arguments.
+///
+/// Both are off by default, so a call that asks for neither gets the tree
+/// exactly as it was, byte for byte.
+pub(super) fn arg_snapshot_options(arguments: &Value) -> SnapshotOptions {
+    let max_depth = arguments
+        .get("max_depth")
+        .and_then(Value::as_u64)
+        .and_then(|depth| u32::try_from(depth).ok());
+    SnapshotOptions {
+        geometry: arg_bool(arguments, "geometry"),
+        max_depth,
+    }
+}
+
+/// The structured snapshot report, one JSON object.
+fn snapshot_report(meta: SnapshotMeta) -> String {
+    let report = serde_json::json!({
+        "truncated": meta.truncated,
+        "omitted_nodes": meta.omitted_nodes,
+        "omitted_text_nodes": meta.omitted_text_nodes,
+        "geometry_nodes": meta.geometry_nodes,
+        "geometry_missing": meta.geometry_missing,
+    });
+    serde_json::to_string(&report).unwrap_or_default()
+}
+
+/// Wrap a tree with the structured snapshot report.
+///
+/// The report is only added when an option was requested, so a default call
+/// returns the tree unchanged.
+pub(super) fn tree_result(
+    tree: String,
+    meta: SnapshotMeta,
+    options: SnapshotOptions,
+) -> ToolResult {
+    if options.is_default() {
+        return ToolResult::text(tree);
+    }
+    let mut text = tree;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&snapshot_report(meta));
+    text.push('\n');
+    ToolResult::text(text)
+}
+
+/// The target of an action: an action id, a CSS selector, or a role and a
+/// name.
+///
+/// The three are mutually exclusive. A call that names none of them has no
+/// target, which only the actions that do not need an element allow.
+pub(super) fn arg_target(
+    arguments: &Value,
+    action_id: Option<u32>,
+) -> Result<Option<Target>, McpError> {
+    let selector = arg_opt_string(arguments, "selector");
+    let role = arg_opt_string(arguments, "role");
+    let name = arg_opt_string(arguments, "name");
+    let has_role_target = role.is_some() || name.is_some();
+    let given = [action_id.is_some(), selector.is_some(), has_role_target]
+        .into_iter()
+        .filter(|present| *present)
+        .count();
+    if given > 1 {
+        return Err(McpError::InvalidParams(
+            "action_id, selector, and role with name are mutually exclusive".to_string(),
+        ));
+    }
+    if let Some(selector) = selector {
+        if selector.trim().is_empty() {
+            return Err(McpError::InvalidParams(
+                "selector must not be empty".to_string(),
+            ));
+        }
+        return Ok(Some(Target::Selector(selector)));
+    }
+    if has_role_target {
+        let Some(role) = role else {
+            return Err(McpError::InvalidParams("role requires name".to_string()));
+        };
+        let Some(name) = name else {
+            return Err(McpError::InvalidParams("name requires role".to_string()));
+        };
+        let exact = arguments
+            .get("exact")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        return Ok(Some(Target::RoleName { role, name, exact }));
+    }
+    Ok(action_id.map(Target::ActionId))
 }
 
 /// Resolve the resource policy for a `browser_open` call.
@@ -548,6 +919,7 @@ async fn call_tool_inner(
     let result = match name {
         "browser_open" => navigation::call_open(arguments, handle, default_config).await,
         "browser_act" => actions::call_act(arguments, handle, default_config).await,
+        "browser_mouse" => actions::call_mouse(arguments, handle, default_config).await,
         "browser_extract_markdown" => actions::call_markdown(handle).await,
         "browser_evaluate" => actions::call_evaluate(arguments, handle).await,
         "browser_screenshot" => actions::call_screenshot(arguments, handle).await,
@@ -560,6 +932,11 @@ async fn call_tool_inner(
         "browser_fill_form" => actions::call_fill_form(arguments, handle).await,
         "browser_navigate" => navigation::call_navigate(arguments, handle).await,
         "browser_wait_for" => navigation::call_wait_for(arguments, handle).await,
+        "browser_locator" => targeting::call_locator(arguments, handle).await,
+        "browser_find" => targeting::call_find(arguments, handle).await,
+        "browser_verify" => verify::call_verify(arguments, handle).await,
+        "browser_cookies" => cookies::call_cookies(arguments, handle).await,
+        "browser_web_storage" => cookies::call_web_storage(arguments, handle).await,
         "browser_console" => navigation::call_console(arguments, handle).await,
         "browser_network" => navigation::call_network(arguments, handle).await,
         "browser_route" => navigation::call_route(arguments, handle).await,

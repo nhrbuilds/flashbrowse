@@ -1,0 +1,333 @@
+//! Pre-checks that refuse an action which cannot possibly have worked.
+//!
+//! An action that cannot take effect must be an explicit error, never a
+//! success. A silent success here is the worst failure mode an agent can
+//! meet: the tool says the field was filled while the page still shows the
+//! old value.
+//!
+//! The check reads the element's real state from the page, so it sees what
+//! the browser enforces, not what the accessibility tree claims:
+//!
+//! * the HTML `disabled` attribute, including the inherited state of a
+//!   control inside a `fieldset[disabled]` (a control in the first legend
+//!   of that fieldset stays enabled);
+//! * the HTML `readonly` attribute;
+//! * the input type, for the types that cannot hold free text;
+//! * an explicit `role="spinbutton"` on a control that is not a number
+//!   input.
+//!
+//! `aria-disabled="true"` is deliberately NOT a refusal. It is a hint the
+//! page may or may not honour, and a page that handles the event still gets
+//! it. The HTML `disabled` attribute is different: the control genuinely
+//! does not receive the event, so the action cannot work.
+//!
+//! The post-check compares the value before and after the fill. It only
+//! refuses when the value did not change AND the requested value was not
+//! already there, so filling a field with the value it already holds stays
+//! a success.
+
+use serde::Deserialize;
+
+/// The state of an element, read from the page.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElementState {
+    /// The element tag, lowercased.
+    #[serde(default)]
+    pub tag: String,
+    /// The `type` attribute of an `<input>`, lowercased.
+    #[serde(default, rename = "inputType")]
+    pub input_type: String,
+    /// The element is disabled: the HTML attribute, or inherited from a
+    /// disabled fieldset.
+    #[serde(default)]
+    pub disabled: bool,
+    /// The element is disabled because it sits inside a disabled fieldset.
+    #[serde(default)]
+    pub in_disabled_fieldset: bool,
+    /// The element carries the HTML `readonly` attribute.
+    #[serde(default)]
+    pub readonly: bool,
+    /// The element carries `aria-disabled="true"`. Never a refusal.
+    #[serde(default)]
+    pub aria_disabled: bool,
+    /// The explicit `role` attribute.
+    #[serde(default)]
+    pub role: String,
+    /// The type of the control that owns the element, when that is an
+    /// `<input>`. A date input keeps its parts in a shadow root, so its
+    /// spinbuttons inherit what the date input accepts.
+    #[serde(default, rename = "controlType")]
+    pub control_type: String,
+    /// The element is a text field: it holds a typed value.
+    #[serde(default)]
+    pub text_field: bool,
+    /// The current value, when the element has one.
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// The input types that cannot hold a typed text value.
+///
+/// A range input takes a number inside a bounded range, the date and time
+/// inputs take their own formats, a colour takes a hex triplet and a file
+/// input takes a file. Free text never fits into any of them, so a fill
+/// with text cannot work.
+pub const NON_TEXT_INPUT_TYPES: [&str; 8] = [
+    "range",
+    "date",
+    "datetime-local",
+    "time",
+    "month",
+    "week",
+    "color",
+    "file",
+];
+
+/// The script that reads an element's state.
+///
+/// It works with both calling conventions: Chrome binds the element to
+/// `this` and passes the remaining arguments positionally, WebDriver BiDi
+/// passes the element as the first argument. The `value` it returns is the
+/// element's current value, or `null` when the element has none.
+pub const ELEMENT_STATE_JS: &str = r#"function(a) {
+  const el = (this && this.tagName) ? this : a;
+  if (!el || !el.tagName) return JSON.stringify({ ok: false });
+  const tag = el.tagName.toLowerCase();
+  const rawType = el.getAttribute ? el.getAttribute('type') : null;
+  const type = tag === 'input' ? String(rawType || 'text').toLowerCase() : '';
+  const formControl = ['input', 'button', 'select', 'textarea', 'option', 'optgroup', 'fieldset'].indexOf(tag) >= 0;
+  // The control that owns the element. A date input keeps its parts in a
+  // shadow root, so the spinbutton a tree shows belongs to the date input
+  // and inherits what that input accepts.
+  let controlType = '';
+  let owner = el;
+  while (owner) {
+    const ownerTag = owner.tagName ? owner.tagName.toLowerCase() : '';
+    if (ownerTag === 'input') {
+      controlType = String(owner.getAttribute('type') || 'text').toLowerCase();
+      break;
+    }
+    const root = owner.getRootNode ? owner.getRootNode() : null;
+    owner = root && root.host ? root.host : null;
+  }
+  let disabled = false;
+  try { disabled = !!(el.matches && el.matches(':disabled')); } catch (e) {}
+  let inDisabledFieldset = false;
+  if (formControl) {
+    const fs = el.closest ? el.closest('fieldset[disabled]') : null;
+    if (fs) {
+      const legends = fs.querySelectorAll(':scope > legend');
+      const first = legends.length ? legends[0] : null;
+      const inFirstLegend = !!(first && (first === el || first.contains(el)));
+      if (!inFirstLegend) {
+        inDisabledFieldset = true;
+        disabled = true;
+      }
+    }
+  }
+  const readonly = el.readOnly === true;
+  const ariaDisabled = !!(el.getAttribute && el.getAttribute('aria-disabled') === 'true');
+  const role = (el.getAttribute && el.getAttribute('role')) || '';
+  const textField = tag === 'textarea'
+    || !!el.isContentEditable
+    || (tag === 'input' && ['text', 'search', 'url', 'tel', 'email', 'password', 'number'].indexOf(type) >= 0);
+  let value = null;
+  if (typeof el.value === 'string') value = el.value;
+  else if (el.isContentEditable) value = String(el.textContent || '');
+  return JSON.stringify({
+    ok: true,
+    tag: tag,
+    inputType: type,
+    disabled: disabled,
+    inDisabledFieldset: inDisabledFieldset,
+    readonly: readonly,
+    ariaDisabled: ariaDisabled,
+    role: role,
+    controlType: controlType,
+    textField: textField,
+    value: value
+  });
+}"#;
+
+/// Why a fill cannot work, in words the caller can act on.
+pub fn fill_refusal(state: &ElementState) -> Option<String> {
+    if state.disabled {
+        return Some(if state.in_disabled_fieldset {
+            "the element is inside a disabled fieldset".to_string()
+        } else {
+            "the element has the HTML disabled attribute".to_string()
+        });
+    }
+    if state.readonly {
+        return Some("the element has the HTML readonly attribute".to_string());
+    }
+    // The control that owns the element decides what it accepts. A date
+    // input keeps its spinbuttons in a shadow root, and those spinbuttons
+    // inherit what the date input accepts.
+    let control_type = if state.control_type.is_empty() {
+        state.input_type.as_str()
+    } else {
+        state.control_type.as_str()
+    };
+    if NON_TEXT_INPUT_TYPES.contains(&control_type) {
+        return Some(format!(
+            "an input[type={}] cannot hold a typed text value",
+            control_type
+        ));
+    }
+    if state.role == "spinbutton" && !(state.tag == "input" && state.input_type == "number") {
+        return Some("a spinbutton control cannot hold a typed text value".to_string());
+    }
+    None
+}
+
+/// Why a click cannot work, in words the caller can act on.
+///
+/// A readonly control still takes a click, so it is not a refusal here.
+pub fn click_refusal(state: &ElementState) -> Option<String> {
+    if state.disabled {
+        return Some(if state.in_disabled_fieldset {
+            "the element is inside a disabled fieldset".to_string()
+        } else {
+            "the element has the HTML disabled attribute".to_string()
+        });
+    }
+    None
+}
+
+/// Why a fill did not take effect, judged from the value before and after.
+///
+/// `before` and `after` are `None` when the element has no readable
+/// value, and then there is nothing to compare and nothing to refuse. A
+/// field that already holds the wanted value is a no-op, and a no-op is a
+/// success.
+pub fn fill_post_refusal(
+    before: Option<&str>,
+    after: Option<&str>,
+    wanted: &str,
+) -> Option<String> {
+    let (Some(before), Some(after)) = (before, after) else {
+        return None;
+    };
+    if after != before {
+        return None;
+    }
+    if before == wanted {
+        // The field already held the wanted value: a no-op is a success.
+        return None;
+    }
+    Some("the value did not change".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(input_type: &str) -> ElementState {
+        ElementState {
+            tag: "input".to_string(),
+            input_type: input_type.to_string(),
+            text_field: true,
+            ..ElementState::default()
+        }
+    }
+
+    #[test]
+    fn a_disabled_element_is_refused() {
+        let mut s = state("text");
+        s.disabled = true;
+        let reason = fill_refusal(&s).expect("a disabled element must be refused");
+        assert!(reason.contains("disabled attribute"), "{reason}");
+        assert!(
+            click_refusal(&s).is_some(),
+            "a disabled element refuses a click"
+        );
+    }
+
+    #[test]
+    fn a_control_in_a_disabled_fieldset_is_refused() {
+        let mut s = state("text");
+        s.disabled = true;
+        s.in_disabled_fieldset = true;
+        let reason = fill_refusal(&s).expect("a fieldset disabled element must be refused");
+        assert!(reason.contains("fieldset"), "{reason}");
+    }
+
+    #[test]
+    fn a_readonly_element_is_refused_for_fill_but_not_for_click() {
+        let mut s = state("text");
+        s.readonly = true;
+        assert!(
+            fill_refusal(&s).is_some(),
+            "a readonly element must be refused"
+        );
+        assert!(
+            click_refusal(&s).is_none(),
+            "a readonly element still takes a click"
+        );
+    }
+
+    #[test]
+    fn aria_disabled_is_never_a_refusal() {
+        let mut s = state("text");
+        s.aria_disabled = true;
+        assert!(
+            fill_refusal(&s).is_none(),
+            "aria-disabled must not refuse a fill"
+        );
+        assert!(
+            click_refusal(&s).is_none(),
+            "aria-disabled must not refuse a click"
+        );
+    }
+
+    #[test]
+    fn the_non_text_input_types_are_refused() {
+        for input_type in NON_TEXT_INPUT_TYPES {
+            let s = state(input_type);
+            let reason = fill_refusal(&s).unwrap_or_else(|| panic!("{input_type} must be refused"));
+            assert!(reason.contains(input_type), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_spinbutton_that_is_not_a_number_input_is_refused() {
+        let s = ElementState {
+            tag: "div".to_string(),
+            role: "spinbutton".to_string(),
+            ..ElementState::default()
+        };
+        assert!(fill_refusal(&s).is_some(), "a spinbutton must be refused");
+        let number = ElementState {
+            tag: "input".to_string(),
+            input_type: "number".to_string(),
+            role: "spinbutton".to_string(),
+            ..ElementState::default()
+        };
+        assert!(
+            fill_refusal(&number).is_none(),
+            "a number input takes a number"
+        );
+    }
+
+    #[test]
+    fn a_plain_text_input_is_never_refused() {
+        assert!(fill_refusal(&state("text")).is_none());
+        assert!(fill_refusal(&state("email")).is_none());
+        assert!(fill_refusal(&state("search")).is_none());
+    }
+
+    #[test]
+    fn a_legitimate_no_op_fill_is_not_a_refusal() {
+        assert!(fill_post_refusal(Some("abc"), Some("abc"), "abc").is_none());
+        assert!(fill_post_refusal(Some("abc"), Some("xyz"), "xyz").is_none());
+    }
+
+    #[test]
+    fn an_unchanged_value_that_was_not_the_wanted_one_is_refused() {
+        let reason = fill_post_refusal(Some("old"), Some("old"), "new").expect("must be refused");
+        assert!(reason.contains("did not change"), "{reason}");
+        assert!(fill_post_refusal(None, None, "new").is_none());
+    }
+}

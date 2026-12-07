@@ -1,0 +1,57 @@
+[package]
+name = "flashbrowse-tls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared TLS trust configuration for flashbrowse"
+
+[dependencies]
+rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
+webpki-roots = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+# Test-only helpers: a local WebSocket server that terminates TLS. Off for
+# normal builds, so nothing here reaches a released binary.
+[dependencies.rcgen]
+version = "0.13"
+default-features = false
+features = ["crypto", "pem", "ring"]
+optional = true
+
+[dependencies.tokio-rustls]
+version = "0.26"
+default-features = false
+features = ["logging", "ring", "tls12"]
+optional = true
+
+[dependencies.tokio]
+workspace = true
+optional = true
+
+[dependencies.tokio-tungstenite]
+workspace = true
+optional = true
+
+[dependencies.serde_json]
+workspace = true
+optional = true
+
+[dependencies.futures-util]
+workspace = true
+optional = true
+
+[features]
+test-support = [
+    "dep:rcgen",
+    "dep:tokio",
+    "dep:tokio-rustls",
+    "dep:tokio-tungstenite",
+    "dep:serde_json",
+    "dep:futures-util",
+]
+
+[lints]
+workspace = true

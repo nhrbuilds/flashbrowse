@@ -59,13 +59,16 @@ fn tool_names(tools: &[Value]) -> Vec<String> {
 #[test]
 fn tool_definitions_keep_the_v1_6_tool_set() {
     let tools = flashbrowse_mcp::tool_definitions();
-    let mut expected: Vec<String> = V1_6_TOOLS.iter().map(|name| name.to_string()).collect();
-    expected.sort();
-    assert_eq!(
-        tool_names(&tools),
-        expected,
-        "the v1.6 tool set changed; renaming or dropping a tool is a breaking change"
-    );
+    // The v1.6 tools must all still be there. Later releases may add tools,
+    // so this is a subset check: a new tool is allowed, a renamed or dropped
+    // one is a breaking change.
+    let names = tool_names(&tools);
+    for expected in V1_6_TOOLS {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "the v1.6 tool '{expected}' is gone; renaming or dropping a tool is a breaking change"
+        );
+    }
 
     let open = tools
         .iter()
@@ -192,9 +195,13 @@ async fn served_tool_list_matches_v1_6() {
         .pointer("/result/tools")
         .and_then(Value::as_array)
         .expect("tools array");
-    let mut expected: Vec<String> = V1_6_TOOLS.iter().map(|name| name.to_string()).collect();
-    expected.sort();
-    assert_eq!(tool_names(tools), expected, "served tool set changed");
+    let names = tool_names(tools);
+    for expected in V1_6_TOOLS {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "the served tool '{expected}' is gone; the v1.6 tool set changed"
+        );
+    }
 
     server.abort();
 }

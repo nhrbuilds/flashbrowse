@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use flashbrowse_core::tree::ActionSpaceSnapshot;
 use flashbrowse_core::{BrowserEngine, EngineDetachedSession, ResourcePolicy};
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Bump this when a change would make an older reader act on a record it does
 /// not fully understand. `1` is every record written before 1.7.0 (no `engine`
 /// field); `2` adds `engine` and `target_url`.
-pub const SESSION_SCHEMA_VERSION: u32 = 2;
+pub const SESSION_SCHEMA_VERSION: u32 = 3;
 
 /// Schema version assumed for a record that predates the field.
 fn legacy_schema() -> u32 {
@@ -45,6 +46,13 @@ pub struct PersistedSession {
     /// Last observed URL used to resolve Firefox context ids after re-attach.
     #[serde(default)]
     pub target_url: Option<String>,
+    /// The action ID blocks of the session.
+    ///
+    /// The IDs `open` printed have to resolve in a later `act`, so the
+    /// blocks and the identity of the document have to survive the process
+    /// boundary.
+    #[serde(default)]
+    pub action_space: Option<ActionSpaceSnapshot>,
     pub created_at: u64,
 }
 
@@ -91,8 +99,16 @@ pub fn write_session(
     detached: &EngineDetachedSession,
     owned_profile: bool,
     target_url: Option<&str>,
+    action_space: Option<ActionSpaceSnapshot>,
 ) -> anyhow::Result<()> {
     let id = sanitized(id).ok_or_else(|| anyhow::anyhow!("invalid session id"))?;
+    // A credentialed endpoint must not be written to a plaintext file, so
+    // the session file refuses it and the endpoint is passed again instead.
+    if flashbrowse_core::has_credentials(&detached.browser_ws_url) {
+        anyhow::bail!(
+            "a credentialed endpoint cannot be stored in a session file; pass the endpoint again instead of keeping the session"
+        );
+    }
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -108,6 +124,7 @@ pub fn write_session(
         text_only: detached.resource_policy == ResourcePolicy::TextOnly,
         resource_policy: Some(detached.resource_policy),
         target_url: target_url.map(str::to_string),
+        action_space,
         created_at,
     };
     write_record(&id, &rec)
@@ -119,6 +136,21 @@ pub fn update_session_target(id: &str, target_id: &str, target_url: &str) -> any
     let id = sanitized(id).ok_or_else(|| anyhow::anyhow!("invalid session id"))?;
     let mut record = read_session(&id)?.ok_or_else(|| anyhow::anyhow!("no session '{id}'"))?;
     update_target_metadata(&mut record, target_id, target_url);
+    write_record(&id, &record)
+}
+
+/// Store the action ID blocks the session just handed out.
+///
+/// The blocks have to survive the process boundary: the IDs `open` printed
+/// have to resolve in the next `act`, and every action moves the session
+/// forward in the ID space.
+pub fn update_session_action_space(
+    id: &str,
+    action_space: ActionSpaceSnapshot,
+) -> anyhow::Result<()> {
+    let id = sanitized(id).ok_or_else(|| anyhow::anyhow!("invalid session id"))?;
+    let mut record = read_session(&id)?.ok_or_else(|| anyhow::anyhow!("no session '{id}'"))?;
+    record.action_space = Some(action_space);
     write_record(&id, &record)
 }
 
@@ -457,9 +489,40 @@ mod tests {
     }
 
     #[test]
+    fn a_credentialed_endpoint_is_refused_in_a_session_file() {
+        let detached = flashbrowse_core::EngineDetachedSession {
+            engine: flashbrowse_core::BrowserEngine::Chrome,
+            browser_ws_url: "wss://user:secret@example.com/devtools/browser/abc".to_string(),
+            target_id: "target".to_string(),
+            pid: 1,
+            user_data_dir: std::path::PathBuf::from("/tmp/flashbrowse-profile"),
+            resource_policy: flashbrowse_core::ResourcePolicy::AgentDefault,
+        };
+        // The identifier is unique per process, so a regression that wrote
+        // the file first would not touch another session.
+        let id = format!("flashbrowse-credtest-{}", std::process::id());
+        // The refusal happens before anything is written, so the check itself
+        // is what this test asserts, not the file.
+        let error = super::write_session(&id, &detached, true, None, None)
+            .expect_err("a credentialed endpoint must not be stored");
+        assert!(
+            error.to_string().contains("credentialed endpoint"),
+            "{error}"
+        );
+        let path = super::session_file(&id);
+        assert!(!path.exists(), "no session file must be written");
+        // The refusal must happen before the write, so the file is removed
+        // here in case a future change writes it first.
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn a_record_without_a_schema_field_reads_as_legacy() {
         assert_eq!(owned_record(None).schema, 1);
-        assert_eq!(owned_record(Some(super::SESSION_SCHEMA_VERSION)).schema, 2);
+        assert_eq!(
+            owned_record(Some(super::SESSION_SCHEMA_VERSION)).schema,
+            super::SESSION_SCHEMA_VERSION
+        );
     }
 
     #[test]

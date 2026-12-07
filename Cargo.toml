@@ -5,6 +5,7 @@ members = [
     "crates/flashbrowse-core",
     "crates/flashbrowse-mcp",
     "crates/flashbrowse-cli",
+    "crates/flashbrowse-tls",
 ]
 resolver = "2"
 
@@ -21,7 +22,15 @@ tokio = { version = "1.40", features = [
     "fs",
     "signal",
 ] }
-tokio-tungstenite = { version = "0.24", features = ["connect"] }
+# Only the TLS connector of the WebSocket library is needed: the trust
+# configuration comes from the `flashbrowse-tls` crate, so the library's own
+# root stores are not needed and stay out of the tree.
+tokio-tungstenite = { version = "0.24", features = ["connect", "rustls-tls-native-roots"] }
+# TLS for `wss://` endpoints. The `ring` provider is chosen explicitly: the
+# default provider of rustls needs cmake and nasm on the Windows runner.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
 # Set-of-marks compositing decodes and re-encodes the captured PNG. Only the
 # codec is used; no image-processing or font dependency is pulled in.
 png = "0.17"
@@ -44,9 +53,12 @@ which = "7.0"
 dashmap = "6.1"
 async-trait = "0.1"
 url = "2.5"
+# Tree search patterns. Only the tree search uses it, and it is the only
+# way a caller can ask for a pattern instead of a plain substring.
+regex = "1"
 
 [workspace.package]
-version = "1.7.2"
+version = "1.8.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/nhrbuilds/flashbrowse"

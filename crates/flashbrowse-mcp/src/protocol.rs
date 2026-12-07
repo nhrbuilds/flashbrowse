@@ -9,18 +9,43 @@ const LATEST_VERSION: &str = "2025-06-18";
 pub const SUPPORTED_VERSIONS: &[&str] = &[LATEST_VERSION, "2025-03-26", "2024-11-05"];
 
 /// Negotiate the highest mutually supported version.
-pub fn negotiate(client_version: Option<&str>) -> String {
+///
+/// A client that names a version we do not speak is answered with the
+/// latest version we do speak, which is what the MCP handshake says. A
+/// client that names something that is not a version at all gets an
+/// explicit error instead: a silent downgrade would hide a broken client.
+pub fn negotiate(client_version: Option<&str>) -> Result<String, String> {
     match client_version {
-        None => LATEST_VERSION.to_string(),
-        Some(v) => {
-            if SUPPORTED_VERSIONS.contains(&v) {
-                v.to_string()
-            } else {
-                // Unknown/newer client version: offer latest we speak.
-                LATEST_VERSION.to_string()
+        None => Ok(LATEST_VERSION.to_string()),
+        Some(version) => {
+            if SUPPORTED_VERSIONS.contains(&version) {
+                return Ok(version.to_string());
             }
+            if !is_protocol_version(version) {
+                return Err(format!(
+                    "'{version}' is not an MCP protocol version (expected a date like {LATEST_VERSION})"
+                ));
+            }
+            // A well formed version we do not know yet: the client is newer
+            // than the server, so the server answers with what it speaks.
+            Ok(LATEST_VERSION.to_string())
         }
     }
+}
+
+/// Whether a string has the shape of an MCP protocol version.
+///
+/// The MCP versions are dates, so a value that is not a date was never a
+/// version and must not be negotiated with.
+pub fn is_protocol_version(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 10
+        && bytes.get(4) == Some(&b'-')
+        && bytes.get(7) == Some(&b'-')
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => true,
+            _ => byte.is_ascii_digit(),
+        })
 }
 
 /// Incoming JSON-RPC request/notification (`id` absent = notification).
@@ -150,9 +175,34 @@ mod tests {
 
     #[test]
     fn negotiates_highest_mutual() {
-        assert_eq!(negotiate(Some("2024-11-05")), "2024-11-05");
-        assert_eq!(negotiate(Some("2025-06-18")), "2025-06-18");
-        assert_eq!(negotiate(Some("2099-01-01")), "2025-06-18");
-        assert_eq!(negotiate(None), "2025-06-18");
+        assert_eq!(
+            negotiate(Some("2024-11-05")).expect("a supported version"),
+            "2024-11-05"
+        );
+        assert_eq!(
+            negotiate(Some("2025-06-18")).expect("a supported version"),
+            "2025-06-18"
+        );
+        assert_eq!(
+            negotiate(Some("2099-01-01")).expect("a newer version"),
+            "2025-06-18"
+        );
+        assert_eq!(negotiate(None).expect("no version"), "2025-06-18");
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_version_is_refused() {
+        let error = negotiate(Some("not-a-version")).expect_err("a bogus version");
+        assert!(
+            error.contains("not-a-version"),
+            "the error must name the value, got {error}"
+        );
+    }
+
+    #[test]
+    fn a_version_of_the_wrong_shape_is_refused() {
+        assert!(negotiate(Some("2025-6-18")).is_err());
+        assert!(negotiate(Some("20250618")).is_err());
+        assert!(negotiate(Some("")).is_err());
     }
 }

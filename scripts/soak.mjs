@@ -18,7 +18,10 @@
  *   --url <u>         a URL to include; repeatable
  *   --interval <ms>   pause between iterations (default 250)
  *   --screenshot      include a screenshot tool call every N iterations
- *   --suite <mode>    default | v15 (v15 spins up a local HTTP page and exercises all 18 MCP tools)
+ *   --suite <mode>    default | v15 | v18 (v15 and v18 spin up a local HTTP page;
+ *                     v15 exercises the v1.5 tool set, v18 exercises the tools
+ *                     added in v1.8.0: mouse, targeting, verification, cookies,
+ *                     web storage, emulation, geometry and depth)
  *   --out <file>      write the JSON report here (default: soak-report.json)
  *   --bin <path>      flashbrowse binary (default: target/release/flashbrowse)
  *   --check-report <file>
@@ -29,7 +32,10 @@
  *
  * Exit codes:
  *   - non-zero if error rate > 5%
- *   - non-zero if latency drift (last-tenth p50 / first-tenth p50) > 1.2x
+ *   - non-zero if the latency drift (the median of the per-tool drift
+ *     ratios) > 1.2x. The global last-tenth p50 / first-tenth p50 ratio is
+ *     still reported, but it measures the mix of tools rather than the
+ *     health of the browser over a suite that mixes slow and fast calls.
  *   - non-zero if flashbrowse steady-state RSS grew > 50% AND > 8 MiB after
  *     the warm-up window (see memoryGate; a cold process is not a leak)
  */
@@ -108,7 +114,7 @@ if (args.checkReport) {
     durationSec: saved.durationSec,
     errorCount: saved.errorCount,
     toolCalls: saved.toolCalls,
-    driftRatio: saved.drift?.drift_ratio,
+    driftRatio: saved.drift?.per_tool_ratio ?? saved.drift?.drift_ratio,
   });
   const m = gate.memory;
   const signed = `${m.growth_kb >= 0 ? "+" : ""}${m.growth_kb}kB`;
@@ -118,7 +124,7 @@ if (args.checkReport) {
     `error rate    ${saved.errorCount ?? 0}/${saved.toolCalls ?? 0}${gate.errorFail ? " FAIL" : " ok"}`
   );
   console.log(
-    `latency drift ${saved.drift?.drift_ratio}x${gate.driftFail ? " FAIL" : " ok"}`
+    `latency drift ${saved.drift?.per_tool_ratio ?? saved.drift?.drift_ratio}x (per tool median)${gate.driftFail ? " FAIL" : " ok"}`
   );
   console.log(
     `memory steady ${m.baseline_kb}kB -> ${m.end_kb}kB (${m.ratio}x, ${signed}; trend ${slope} ` +
@@ -440,6 +446,12 @@ function memoryGate(timeline, durationSec) {
   };
 }
 
+// The gate.
+//
+// The drift metric is the median of the per tool drift ratios. The global
+// p50 ratio is still reported, but it is not the gate: over a suite that
+// mixes a few slow tools with many fast ones it measures the mix of tools
+// rather than the health of the browser, and it fires on a change of mix.
 function evaluateGates({ timeline, durationSec, errorCount, toolCalls, driftRatio }) {
   const memory = memoryGate(timeline, durationSec);
   return {
@@ -490,6 +502,46 @@ setTimeout(() => {
   return { server, baseUrl: `http://127.0.0.1:${port}` };
 }
 
+// ---------------------------------------------------------------- local v1.8 test fixture
+
+async function startV18FixtureServer() {
+  const pageHtml = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Soak18</title></head><body style="margin:0">
+<h1>Soak V18</h1>
+<input id="f1" aria-label="FullName" />
+<button id="btn">SaveBtn</button>
+<a id="lnk" href="/two">Read more</a>
+<button id="tgt" style="position:absolute;left:600px;top:400px;width:200px;height:100px">TapTarget</button>
+<button id="mgt" style="position:absolute;left:600px;top:200px;width:200px;height:100px">MouseTarget</button>
+<div id="btnclicks">btn: 0</div>
+<div id="mouseclicks">mouse: 0</div>
+<div id="touchclicks">touch: 0</div>
+<script>
+function bump(id) {
+  const el = document.getElementById(id);
+  const key = id === "btnclicks" ? "btn" : (id === "mouseclicks" ? "mouse" : "touch");
+  const base = el.textContent.split(":")[1];
+  el.textContent = key + ": " + (parseInt(base, 10) + 1);
+}
+document.getElementById("btn").addEventListener("click", function () { bump("btnclicks"); });
+document.getElementById("mgt").addEventListener("click", function () { bump("mouseclicks"); });
+document.getElementById("tgt").addEventListener("touchstart", function () { bump("touchclicks"); });
+</script></body></html>`;
+  const twoHtml = `<!doctype html><html><head><title>Soak18Two</title></head><body><h1>Page Two</h1></body></html>`;
+  const server = createServer((req, res) => {
+    if (req.url === "/two") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(twoHtml);
+    } else {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(pageHtml);
+    }
+  });
+  await new Promise((res) => server.listen(0, "127.0.0.1", res));
+  const { port } = server.address();
+  return { server, baseUrl: `http://127.0.0.1:${port}` };
+}
+
+
 // ---------------------------------------------------------------- soak run
 
 const fileRoot = args.suite === "v15" ? mkdtempSync(join(tmpdir(), "flashbrowse-soak-")) : null;
@@ -499,6 +551,7 @@ if (fileRoot) {
   writeFileSync(join(fileRoot, "upload.txt"), "soak-upload-payload\n");
 }
 const v15Server = args.suite === "v15" ? await startV15FixtureServer() : null;
+const v18Server = args.suite === "v18" ? await startV18FixtureServer() : null;
 const mcpArgs = ["mcp", "--log-format", "json"];
 if (fileRoot) mcpArgs.push("--file-root", fileRoot);
 if (storageRoot) mcpArgs.push("--storage-state-root", storageRoot);
@@ -561,6 +614,48 @@ function actionIds(tree) {
   return ids;
 }
 
+// The box of a node in a tree that carries geometry.
+//
+// The geometry suffix is ` @x=12,y=34,w=56,h=78`, in viewport CSS pixels.
+function parseBox(tree, label) {
+  for (const line of tree.split("\n")) {
+    if (!line.includes(label)) continue;
+    const m = line.match(/@x=(-?[0-9.]+),y=(-?[0-9.]+),w=(-?[0-9.]+),h=(-?[0-9.]+)/);
+    if (m) {
+      return {
+        x: Number(m[1]),
+        y: Number(m[2]),
+        w: Number(m[3]),
+        h: Number(m[4]),
+      };
+    }
+  }
+  return null;
+}
+
+// Parse a JSON tool result, or null when the result is not JSON.
+function jsonOf(sample) {
+  try {
+    return JSON.parse((sample.text ?? "").trim());
+  } catch {
+    return null;
+  }
+}
+
+// Record a failed expectation as a soak error.
+//
+// A tool call can succeed and still answer the wrong thing: a verification
+// that reports a failed check, or a tree that does not carry the geometry
+// that was asked for. Those are failures, so they count against the error
+// rate like a failed call does.
+function expect(sample, ok, what) {
+  if (ok) return true;
+  const err = `expectation failed: ${what}`;
+  errors.push({ iteration, tool: sample.tool, err });
+  console.error(`[soak] iteration ${iteration} ${sample.tool} FAILED: ${err}`);
+  return false;
+}
+
 async function timed(tool, argsObj) {
   const t0 = Date.now();
   let ok = true;
@@ -600,11 +695,175 @@ async function timed(tool, argsObj) {
   return { ...sample, text };
 }
 
+// ---------------------------------------------------------------- v1.8 suite
+
+// One iteration of the v1.8 suite.
+//
+// The suite exercises the tools that v1.8.0 added, in sequence:
+//
+//   - browser_open with geometry, and with a depth limit
+//   - browser_find, browser_locator, browser_act by role and name
+//   - browser_verify (visible, text_visible)
+//   - browser_mouse (move, click, wheel, drag, tap)
+//   - browser_cookies (set, get, list, delete)
+//   - browser_web_storage (local and session)
+//   - browser_emulate (media, offline, touch)
+//
+// The engine decides what is possible. Firefox answers no WebDriver BiDi
+// command for the media, offline and touch overrides, and it cannot deliver
+// a touch event, so those calls are Chrome-only here. Asking Firefox for
+// them would be an error, and a soak that counts errors as failures would
+// then report a healthy engine as broken.
+async function runV18Iteration(base, isChrome) {
+  const open = await timed("browser_open", { url: `${base}/`, geometry: true });
+  progress();
+  const tree = open.text ?? "";
+  expect(open, tree.includes("@x="), "the tree carries no geometry box");
+
+  // The tree search and the locator for the element it found.
+  const found = await timed("browser_find", { query: "SaveBtn" });
+  const hits = jsonOf(found)?.hits ?? [];
+  expect(found, hits.length > 0, "browser_find found no SaveBtn");
+  const saveId = hits.find((hit) => hit.action_id != null)?.action_id ?? null;
+  expect(found, saveId != null, "the SaveBtn hit carries no action id");
+  if (saveId != null) {
+    const located = await timed("browser_locator", {
+      action_id: saveId,
+      require_unique: true,
+    });
+    const info = jsonOf(located);
+    expect(located, info?.unique === true, "the locator is not unique");
+  }
+
+  // The verification tool reads the page again, so a check cannot pass on
+  // the strength of an earlier tree.
+  const before = await timed("browser_verify", {
+    checks: [
+      { kind: "visible", role: "button", name: "SaveBtn" },
+      { kind: "text_visible", text: "Soak V18", regex: false },
+    ],
+  });
+  expect(before, jsonOf(before)?.all_ok === true, "a check did not pass");
+
+  // The click by role and name, then the page state it produced.
+  const clicked = await timed("browser_act", {
+    action: "click",
+    role: "button",
+    name: "SaveBtn",
+  });
+  expect(clicked, clicked.ok, "the click by role and name failed");
+  const afterClick = await timed("browser_verify", {
+    checks: [{ kind: "text_visible", text: "btn: [1-9]", regex: true }],
+  });
+  expect(afterClick, jsonOf(afterClick)?.all_ok === true, "the click did not show");
+
+  // The touch tap, which only Chrome can deliver.
+  const tapTarget = await timed("browser_find", { query: "TapTarget" });
+  const tapId = (jsonOf(tapTarget)?.hits ?? []).find((hit) => hit.action_id != null)?.action_id ?? null;
+  if (isChrome) expect(tapTarget, tapId != null, "the TapTarget hit carries no action id");
+  if (isChrome && tapId != null) {
+    const touch = await timed("browser_emulate", { touch: true, max_touch_points: 1 });
+    expect(touch, touch.ok, "the touch emulation failed");
+    const tapped = await timed("browser_act", { action: "tap", action_id: tapId });
+    expect(tapped, tapped.ok, "the tap failed");
+    const touchCheck = await timed("browser_verify", {
+      checks: [{ kind: "text_visible", text: "touch: [1-9]", regex: true }],
+    });
+    expect(touchCheck, jsonOf(touchCheck)?.all_ok === true, "the tap did not show");
+  }
+
+  // The coordinate mouse, driven by the box the geometry reported.
+  const box = parseBox(tree, "MouseTarget");
+  expect(open, box != null, "the tree carries no box for MouseTarget");
+  if (box) {
+    const x = Math.round(box.x + box.w / 2);
+    const y = Math.round(box.y + box.h / 2);
+    await timed("browser_mouse", { action: "move", x, y });
+    const press = await timed("browser_mouse", { action: "click", x, y });
+    expect(press, press.ok, "the coordinate click failed");
+    const mouseCheck = await timed("browser_verify", {
+      checks: [{ kind: "text_visible", text: "mouse: [1-9]", regex: true }],
+    });
+    expect(mouseCheck, jsonOf(mouseCheck)?.all_ok === true, "the click did not show");
+    await timed("browser_mouse", { action: "wheel", x, y, delta_y: 120 });
+    await timed("browser_mouse", { action: "drag", x, y, to_x: 40, to_y: 40 });
+  }
+
+  // The cookies of the browser context.
+  await timed("browser_cookies", { action: "set", name: "fb_soak", value: "v18" });
+  const cookie = await timed("browser_cookies", { action: "get", name: "fb_soak" });
+  expect(cookie, jsonOf(cookie)?.cookie?.value === "v18", "the cookie did not read back");
+  await timed("browser_cookies", { action: "list" });
+  await timed("browser_cookies", { action: "delete", name: "fb_soak" });
+
+  // The web storage of the origin of the current document.
+  await timed("browser_web_storage", {
+    area: "local",
+    action: "set",
+    key: "fb_soak",
+    value: "local",
+  });
+  const local = await timed("browser_web_storage", {
+    area: "local",
+    action: "get",
+    key: "fb_soak",
+  });
+  expect(local, jsonOf(local)?.value === "local", "the local storage did not read back");
+  await timed("browser_web_storage", { area: "local", action: "list" });
+  await timed("browser_web_storage", {
+    area: "session",
+    action: "set",
+    key: "fb_soak",
+    value: "session",
+  });
+  const session = await timed("browser_web_storage", {
+    area: "session",
+    action: "get",
+    key: "fb_soak",
+  });
+  expect(session, jsonOf(session)?.value === "session", "the session storage did not read back");
+  await timed("browser_web_storage", { area: "local", action: "delete", key: "fb_soak" });
+
+  // The emulation knobs the engine can carry.
+  if (isChrome) {
+    await timed("browser_emulate", { color_scheme: "dark" });
+    await timed("browser_emulate", { reduced_motion: "reduce" });
+    await timed("browser_emulate", { forced_colors: "active" });
+    const offline = await timed("browser_emulate", { offline: true });
+    expect(offline, offline.ok, "the offline emulation failed");
+    const back = await timed("browser_emulate", { offline: false });
+    expect(back, back.ok, "the offline emulation did not clear");
+  } else {
+    // Firefox carries the viewport, so the suite still exercises the tool.
+    await timed("browser_emulate", {
+      viewport: { width: 390, height: 844, device_scale_factor: 2, mobile: true },
+    });
+  }
+  await timed("browser_emulate", { reset: true });
+
+  // The depth limit. A depth that is too small drops the actionable nodes,
+  // and the tree then has to say so instead of pretending it is complete.
+  const shallow = await timed("browser_open", { url: `${base}/`, max_depth: 1 });
+  const fullIds = actionIds(tree).length;
+  const shallowIds = actionIds(shallow.text ?? "").length;
+  expect(shallow, shallow.ok, "the depth limited open failed");
+  expect(shallow, shallowIds <= fullIds, "the depth limit grew the tree");
+  if (shallowIds < fullIds) {
+    expect(
+      shallow,
+      (shallow.text ?? "").includes("nodes below depth"),
+      "the depth limit dropped nodes without saying how many",
+    );
+  }
+}
+
 let currentUrlIndex = 0;
 
 while (Date.now() < deadline) {
   iteration++;
-  if (args.suite === "v15" && v15Server) {
+  if (args.suite === "v18" && v18Server) {
+    await runV18Iteration(v18Server.baseUrl, engine === "chrome");
+  } else if (args.suite === "v15" && v15Server) {
     const base = v15Server.baseUrl;
     const open = await timed("browser_open", { url: `${base}/` });
     progress();
@@ -763,6 +1022,7 @@ await new Promise((r) => {
   }, 5000);
 });
 if (v15Server) v15Server.server.close();
+if (v18Server) v18Server.server.close();
 if (fileRoot) {
   try {
     rmSync(fileRoot, { recursive: true, force: true });
@@ -774,11 +1034,63 @@ if (storageRoot) {
   } catch {}
 }
 
+// ---------------------------------------------------------------- drift
+
+// The latency drift of a soak.
+//
+// A single p50 over every call measures the mix of tools, not the health of
+// the browser: the v18 suite calls a few slow tools (open, emulate) and many
+// fast ones (verify, cookies), so the global p50 is whichever tool happens
+// to dominate the sample count. A change in that mix is a change of the
+// median, not of the latency, and the gate would fire on it.
+//
+// The drift is therefore measured per tool: for every tool with enough
+// samples, its own first half and its own last half are compared. The gate
+// uses the median of those ratios, so one unlucky tool cannot carry the
+// verdict and one healthy tool cannot hide a regression. The worst tool is
+// reported next to it.
+function perToolDrift(perTool, minimumSamples = 20) {
+  const ratios = [];
+  const detail = {};
+  for (const [tool, list] of perTool.entries()) {
+    if (list.length < minimumSamples) continue;
+    const half = Math.floor(list.length / 2);
+    if (half < 1) continue;
+    const first = summarize(list.slice(0, half));
+    const last = summarize(list.slice(-half));
+    if (!(first.p50_ms > 0)) continue;
+    const ratio = Number((last.p50_ms / first.p50_ms).toFixed(3));
+    ratios.push(ratio);
+    detail[tool] = {
+      first_p50_ms: first.p50_ms,
+      last_p50_ms: last.p50_ms,
+      ratio,
+      samples: list.length,
+    };
+  }
+  if (ratios.length === 0) {
+    return { ratio: null, worst: null, tools: detail };
+  }
+  const sorted = [...ratios].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median =
+    sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  let worst = null;
+  for (const [tool, entry] of Object.entries(detail)) {
+    if (!worst || entry.ratio > detail[worst].ratio) worst = tool;
+  }
+  return {
+    ratio: Number(median.toFixed(3)),
+    worst,
+    tools: detail,
+  };
+}
 // ---------------------------------------------------------------- report
 
 const firstTenth = summarize(samples.slice(0, Math.max(1, Math.floor(samples.length / 10))));
 const lastTenth = summarize(samples.slice(-Math.max(1, Math.floor(samples.length / 10))));
 const durationSec = (Date.now() - startedAt) / 1000;
+const toolDrift = perToolDrift(perTool);
 
 const report = {
   engine,
@@ -815,6 +1127,10 @@ const report = {
         : null,
     first_tenth_p95_ms: firstTenth.p95_ms,
     last_tenth_p95_ms: lastTenth.p95_ms,
+    // The gate metric: the median of the per tool drift ratios.
+    per_tool_ratio: toolDrift.ratio,
+    per_tool_worst: toolDrift.worst,
+    per_tool: toolDrift.tools,
   },
   perTool: Object.fromEntries(
     [...perTool.entries()].map(([k, v]) => [k, summarize(v)])
@@ -840,7 +1156,7 @@ const gate = evaluateGates({
   durationSec,
   errorCount: errors.length,
   toolCalls: samples.length,
-  driftRatio: report.drift.drift_ratio,
+  driftRatio: report.drift.per_tool_ratio ?? report.drift.drift_ratio,
 });
 report.memory.leak_gate = gate.memory;
 
@@ -854,7 +1170,10 @@ console.log(`tool calls        ${report.toolCalls} (${report.throughput_per_sec}
 console.log(`error rate        ${report.errorCount} (${((report.errorCount / Math.max(1, report.toolCalls)) * 100).toFixed(2)}%)`);
 console.log(`latency p50/p95   ${report.overall.p50_ms}ms / ${report.overall.p95_ms}ms  max ${report.overall.max_ms}ms`);
 console.log(
-  `latency drift     first-tenth p50 ${report.drift.first_tenth_p50_ms}ms -> last-tenth p50 ${report.drift.last_tenth_p50_ms}ms (${report.drift.drift_ratio}x)`
+  `latency drift     first-tenth p50 ${report.drift.first_tenth_p50_ms}ms -> last-tenth p50 ${report.drift.last_tenth_p50_ms}ms (${report.drift.drift_ratio}x, global)`
+);
+console.log(
+  `latency drift     per tool median ${report.drift.per_tool_ratio ?? "n/a"}x, worst ${report.drift.per_tool_worst ?? "n/a"} (gate metric)`
 );
 console.log(`tokens total      ${report.overall.total_tokens}`);
 const mem = gate.memory;
@@ -880,7 +1199,7 @@ console.log(`report written    ${resolve(args.out)}`);
 if (gate.errorFail) console.error("soak FAILED: error rate above 5%");
 if (gate.driftFail) {
   console.error(
-    `soak FAILED: latency drift ${report.drift.drift_ratio}x exceeds 1.2x`
+    `soak FAILED: latency drift ${report.drift.per_tool_ratio ?? report.drift.drift_ratio}x exceeds 1.2x`
   );
 }
 if (gate.memoryFail) {

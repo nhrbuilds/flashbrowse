@@ -177,3 +177,130 @@ pub async fn set_file_input_files(
         .await?;
     Ok(())
 }
+/// `DOM.getDocument` - the root node of a document.
+pub async fn get_document(
+    client: &CdpClient,
+    session_id: &str,
+) -> Result<GetDocumentResponse, CdpError> {
+    client
+        .send_typed(Some(session_id), "DOM.getDocument", &GetDocumentParams {})
+        .await
+}
+
+/// `DOM.querySelectorAll` - every element in a document that matches a selector.
+pub async fn query_selector_all(
+    client: &CdpClient,
+    session_id: &str,
+    node_id: i64,
+    selector: &str,
+) -> Result<QuerySelectorAllResponse, CdpError> {
+    client
+        .send_typed(
+            Some(session_id),
+            "DOM.querySelectorAll",
+            &QuerySelectorAllParams {
+                node_id,
+                selector: selector.to_string(),
+            },
+        )
+        .await
+}
+
+/// `DOM.describeNode` - the backend node id behind a DOM node id.
+pub async fn describe_node(
+    client: &CdpClient,
+    session_id: &str,
+    node_id: i64,
+) -> Result<DescribeNodeResponse, CdpError> {
+    client
+        .send_typed(
+            Some(session_id),
+            "DOM.describeNode",
+            &DescribeNodeParams {
+                node_id: Some(node_id),
+                backend_node_id: None,
+            },
+        )
+        .await
+}
+
+/// `DOM.describeNode` by backend node id.
+///
+/// A frame owner element answers with the id of the frame it owns, which is
+/// how a frame is found from the accessibility tree of the page alone.
+pub async fn describe_node_by_backend(
+    client: &CdpClient,
+    session_id: &str,
+    backend_node_id: i64,
+) -> Result<DescribeNodeResponse, CdpError> {
+    client
+        .send_typed(
+            Some(session_id),
+            "DOM.describeNode",
+            &DescribeNodeParams {
+                node_id: None,
+                backend_node_id: Some(backend_node_id),
+            },
+        )
+        .await
+}
+
+/// Params of `DOM.getDocument`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetDocumentParams {}
+
+/// Response of `DOM.getDocument`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetDocumentResponse {
+    pub root: DomNode,
+}
+
+/// A DOM node as the DOM domain reports it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomNode {
+    #[serde(default)]
+    pub node_id: i64,
+    #[serde(default)]
+    pub backend_node_id: Option<i64>,
+    /// The frame this element owns, for a frame owner element such as an
+    /// iframe. It is how a frame the page has attached is found without
+    /// waiting for a target or an event.
+    #[serde(default)]
+    pub frame_id: Option<String>,
+}
+
+/// Params of `DOM.querySelectorAll`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuerySelectorAllParams {
+    pub node_id: i64,
+    pub selector: String,
+}
+
+/// Response of `DOM.querySelectorAll`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuerySelectorAllResponse {
+    #[serde(default)]
+    pub node_ids: Vec<i64>,
+}
+
+/// Params of `DOM.describeNode`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeNodeParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_node_id: Option<i64>,
+}
+
+/// Response of `DOM.describeNode`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeNodeResponse {
+    pub node: DomNode,
+}

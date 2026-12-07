@@ -27,8 +27,9 @@ use crate::interceptor::{blocked_patterns, blocked_patterns_for_screenshot};
 use crate::markdown::{Coverage, ExtractionStats, MarkdownDocument, EXTRACT_SCRIPT};
 use crate::observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 use crate::resource_policy::ResourcePolicy;
+use crate::session::MediaEmulation;
 use crate::stealth::{stealth_script, StealthProfile, SETTLE_DIAGNOSTICS_SCRIPT};
-use crate::tree::{compress, render_nested, ActionMap};
+use crate::tree::{compress, render_nested, ActionIdSpace, ActionMap, DocumentKeyer, SemanticNode};
 
 use super::{
     build_action_labels, download_directory, now_ms, settle_shadow_enabled, sha256_hex,
@@ -41,6 +42,7 @@ use super::{
 mod actions;
 mod capture;
 mod lifecycle;
+mod mouse;
 mod navigation;
 mod observability;
 mod select;
@@ -286,17 +288,33 @@ pub(super) struct BidiSession {
     pub(super) target_user_context: Option<String>,
     pub(super) owned_user_context: Option<String>,
     pub(super) resource_policy: ResourcePolicy,
+    /// Whether a `file://` URL may be opened.
+    ///
+    /// Local files are closed by default on every surface. The opt-in is
+    /// explicit and it is the same switch everywhere: the `--allow-file`
+    /// flag, or the `FLASHBROWSE_ALLOW_FILE` environment variable.
+    pub(super) allow_file: bool,
     pub(super) intercept: BidiInterceptController,
     pub(super) faithful_render_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) faithful_render_restore_needed: Arc<AtomicBool>,
     pub(super) driver: BiDiDriver,
     pub(super) net: BidiNetActivity,
     pub(super) action_map: ActionMap,
+    /// Session-scoped action IDs.
+    ///
+    /// Every document gets its own block of IDs, so an ID from an earlier
+    /// document never resolves to an element of a later one.
+    pub(super) action_space: ActionIdSpace,
+    /// The identity of the document the current tree belongs to.
+    pub(super) document_keyer: DocumentKeyer,
     /// Role and accessible name per action ID, captured with the action map.
     pub(super) action_labels: ActionLabels,
     pub(super) title: String,
     pub(super) url: String,
     pub(super) last_tree: String,
+    /// Compressed nodes of the last tree, kept so a snapshot can be rendered
+    /// again with the geometry and depth options.
+    pub(super) last_nodes: Vec<SemanticNode>,
     pub(super) last_settle: Option<crate::observability::SettleBreakdown>,
     pub(super) dialog_state: Arc<Mutex<DialogState>>,
     pub(super) downloads: DownloadTracker,
@@ -305,6 +323,11 @@ pub(super) struct BidiSession {
     pub(super) console_entries: Arc<Mutex<VecDeque<ConsoleEntry>>>,
     pub(super) network_entries: Arc<Mutex<VecDeque<NetworkEntry>>>,
     pub(super) extra_headers: HashMap<String, String>,
+    /// The media, offline and touch overrides the session carries.
+    ///
+    /// They belong to the browser session, not to the page, so a tab switch
+    /// applies them again on the new session.
+    pub(super) media_emulation: MediaEmulation,
     /// Inline observer that answers every blocked request. It must stay alive
     /// for the life of the session: the emitter only holds a weak reference.
     pub(super) _blocked_request_observer: Arc<BidiEventObserver>,

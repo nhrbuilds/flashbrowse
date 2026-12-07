@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Firefox WebDriver BiDi driver for flashbrowse"
 
 [dependencies]
+flashbrowse-tls = { path = "../flashbrowse-tls" }
 dashmap = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }
@@ -28,6 +29,8 @@ win-handles-sys = "0.1.1"
 
 [dev-dependencies]
 anyhow = { workspace = true }
+# The `wss://` tests need the local TLS server of the TLS crate.
+flashbrowse-tls = { path = "../flashbrowse-tls", features = ["test-support"] }
 
 [lints]
 workspace = true

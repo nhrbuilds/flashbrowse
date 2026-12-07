@@ -5,13 +5,14 @@
 //! - Options inside a closed shadow root: the option search cannot see them at
 //!   all, so `select` fails with no matching option. An open shadow root works,
 //!   and `select_combobox.rs` covers that.
-//! - An out-of-process (cross-site) iframe: its content never enters the
-//!   accessibility tree, so it has no action ID and no action can target it.
-//!   `Page.getFrameTree` on the main session does not list such a frame. A
-//!   same-host cross-origin frame is in-process and does work, which
-//!   `select_cross_origin.rs` covers. A frame only leaves the parent process
-//!   in a browser with renderer process separation, so that assertion needs
-//!   the full Chrome, not chrome-headless-shell.
+//! - An out-of-process (cross-site) iframe: this limit is lifted. The frame
+//!   tree of the main session does not list such a frame, so the walk reads
+//!   it from the frame's own session and splices it under the owner element.
+//!   `oopif.rs` covers the tree, a click, a fill and a select inside the
+//!   frame. A frame only leaves the parent process in a browser with renderer
+//!   process separation, so this assertion needs the full Chrome, not
+//!   chrome-headless-shell, and a same-host cross-origin frame stays
+//!   in-process, which `select_cross_origin.rs` covers.
 //!
 //! These tests assert current behaviour on purpose. Whoever lifts either limit
 //! updates the assertion here in the same change, so the docs and the code
@@ -187,7 +188,7 @@ async fn a_closed_shadow_root_combobox_reports_no_options() {
 /// named in the skip message, and CI runs the assertion against the full
 /// Chrome.
 #[tokio::test]
-async fn an_out_of_process_iframe_is_absent_from_the_tree() {
+async fn an_out_of_process_iframe_is_addressable() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
         return;
     }
@@ -248,8 +249,8 @@ src=\"{child_url}\"></iframe><p>After</p></body></html>"
         "the iframe element itself is in the tree: {tree}"
     );
     assert!(
-        !tree.contains("Combobox"),
-        "an out-of-process frame's content must not be in the tree today: {tree}"
+        tree.contains("Combobox"),
+        "an out-of-process frame's content must be in the tree: {tree}"
     );
 
     session.shutdown().await;

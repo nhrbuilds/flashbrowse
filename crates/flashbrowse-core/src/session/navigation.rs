@@ -1,3 +1,6 @@
+use super::navigation_identity::{
+    check_navigation_reached_new_document, DocumentIdentity, NavigationOutcome,
+};
 use super::*;
 
 /// Legacy settle result kept while the candidate is measured in shadow mode.
@@ -48,9 +51,17 @@ impl CdpSession {
         ),
         CoreError,
     > {
+        // A local file is refused unless the caller opted in. The refusal
+        // happens before the navigation, so nothing is opened and nothing
+        // is left half-loaded.
+        crate::url_norm::check_file_url(url, self.allow_file)?;
         let _capture_lock = self.lock_faithful_render().await?;
         let t_open = std::time::Instant::now();
         let shadow_enabled = settle_shadow_enabled();
+        // The identity of the document the page is showing now. A navigation
+        // that leaves it unchanged never reached a new document, and the
+        // tree it produces belongs to the page that was already open.
+        let before_identity = DocumentIdentity::read(self.driver.as_ref()).await;
         // Subscribe before navigating: a broadcast channel only delivers
         // events emitted after `subscribe`, so this cannot miss this
         // navigation's AX completion. `Accessibility.enable` is already on
@@ -66,6 +77,21 @@ impl CdpSession {
         let mut lifecycle_rx = self.client.events().subscribe("Page.lifecycleEvent");
         let t_nav = std::time::Instant::now();
         let nav = page::navigate(&self.client, &self.session_id, url).await?;
+        // A navigation that failed at the network layer reports the reason
+        // here. Reporting it now is what keeps an offline session from
+        // waiting for the settle deadline on a page that will never load.
+        //
+        // `net::ERR_ABORTED` is the one error that is not a failure of the
+        // navigation itself: the page cancelled it, usually with a client
+        // side redirect, and the next navigation takes over.
+        if let Some(reason) = nav.error_text.as_deref() {
+            if !reason.is_empty() && reason != "net::ERR_ABORTED" {
+                self.invalidate_tree();
+                return Err(CoreError::NavigationFailed(format!(
+                    "navigation failed: {reason}"
+                )));
+            }
+        }
         let nav_ms = t_nav.elapsed().as_millis() as u64;
         let nav_loader = nav.loader_id.clone();
         // NOTE: we deliberately do NOT wait for the `load` event - it waits
@@ -379,7 +405,9 @@ impl CdpSession {
 
             // (3) verify the AX tree itself
             let t_fetch = std::time::Instant::now();
-            let (fresh, node_sessions) = self.driver.get_full_ax_tree_with_sessions().await?;
+            let tree = self.driver.get_full_ax_tree_with_sessions().await?;
+            let fresh = tree.nodes;
+            let node_sessions = tree.node_sessions;
             ax_fetch_ms = ax_fetch_ms.saturating_add(t_fetch.elapsed().as_millis() as u64);
             ax_fetches = ax_fetches.saturating_add(1);
             let t_compress = std::time::Instant::now();
@@ -423,7 +451,22 @@ impl CdpSession {
             // compresses to one or two nodes, and requiring three made
             // every such page wait out the whole settle deadline.
             let first_fetch = raw_ax_nodes_before == 0;
-            let stable = same && ratio_ok && !nodes.is_empty() && (page_complete || net_idle);
+            // A frame the page attached and that has not loaded yet is not a
+            // settled page: the tree would look complete while a frame is
+            // missing. The walk reports such a frame as pending, and gives up
+            // on it after a bounded number of polls.
+            // A document that has no accessible content is only a real
+            // tree when the document is empty on purpose. `about:blank`
+            // is the one the caller asks for by name, and it is empty by
+            // definition, so its empty tree settles instead of waiting
+            // out the whole deadline.
+            let empty_document =
+                nodes.is_empty() && page_complete && crate::session::is_about_blank(url);
+            let stable = same
+                && ratio_ok
+                && (!nodes.is_empty() || empty_document)
+                && (page_complete || net_idle)
+                && tree.frames.pending == 0;
             let legacy_stable = stable
                 && (!first_fetch || !legacy_saw_change)
                 && legacy_quiet_enough
@@ -507,7 +550,7 @@ impl CdpSession {
         } else {
             accepted_raw_nodes = last_raw_nodes;
         }
-        if nodes.is_empty() {
+        if nodes.is_empty() && !crate::session::is_about_blank(url) {
             // The page never rendered (network hiccup, bot wall, JS-only
             // shell). Report it instead of returning an empty tree.
             self.last_settle = Some(crate::observability::SettleBreakdown {
@@ -545,13 +588,93 @@ impl CdpSession {
         let t_titles_final = std::time::Instant::now();
         self.refresh_title_url().await;
         title_url_ms = title_url_ms.saturating_add(t_titles_final.elapsed().as_millis() as u64);
+        // The navigation must have reached the document that was asked for.
+        // A server that answers `204 No Content`, or a body that is not a
+        // document, leaves the browser on the page it was already showing:
+        // the tree below belongs to the PREVIOUS page, and reporting it as
+        // the result of this navigation would send an agent to act on the
+        // old page.
+        let after_identity = DocumentIdentity::read(self.driver.as_ref()).await;
+        let outcome = check_navigation_reached_new_document(
+            &before_identity,
+            &after_identity,
+            url,
+            &self.url,
+        );
+        if outcome == NavigationOutcome::Unknown {
+            // The browser could not be asked which document it is showing.
+            // That is not proof that the navigation failed, and it is not
+            // proof that it succeeded either, so the navigation continues
+            // and the gap is recorded.
+            tracing::warn!(target: "flashbrowse_core::session", url, "the document identity could not be read, so the navigation could not be confirmed");
+        }
+        if outcome.is_stale() {
+            self.invalidate_tree();
+            self.last_settle = Some(crate::observability::SettleBreakdown {
+                nav_ms,
+                poll_ms,
+                sleep_ms,
+                ax_fetch_ms,
+                compress_ms,
+                title_url_ms,
+                render_ms: 0,
+                iterations,
+                ax_fetches,
+                exit_reason: "no new document".to_string(),
+                candidate_accept_ms,
+                legacy_tree_sha256: None,
+                candidate_tree_sha256: None,
+                shadow_diverged: None,
+                raw_ax_nodes: raw_ax_nodes as u64,
+                semantic_nodes: nodes.len() as u64,
+                mutation_count,
+                mutation_last_ms,
+                mutation_quiet_ms,
+                mutation_would_delay_candidate,
+            });
+            return Err(CoreError::NavigationStale {
+                requested: url.to_string(),
+                shown: self.url.clone(),
+                reason: outcome.message(url),
+            });
+        }
+        // Every document has its own block of action IDs. An ID printed for
+        // an earlier document is not in this map any more, so a stale ID
+        // fails with ActionNotFound instead of writing into another element.
+        let (_, offset) = document_block(
+            &mut self.action_space,
+            &mut self.document_keyer,
+            self.driver.as_ref(),
+            &self.url,
+        )
+        .await?;
+        shift_tree_into_block(
+            &mut self.action_space,
+            offset,
+            &mut nodes,
+            &mut map,
+            &mut action_sessions,
+        )?;
         let t_render = std::time::Instant::now();
-        let rendered = render_nested(&self.title, &self.url, &nodes);
+        let mut rendered = render_nested(&self.title, &self.url, &nodes);
+        if nodes.is_empty() {
+            // The document is empty on purpose. The tree says so, so an
+            // agent does not read the empty tree as a broken extraction.
+            rendered.push_str(
+                "\nnote: the document has no accessible content (about:blank is empty by definition)\n",
+            );
+        }
         let render_ms = t_render.elapsed().as_millis() as u64;
         let (legacy_tree_sha256, candidate_tree_sha256, shadow_diverged) = if shadow_enabled {
             let legacy_hash = sha256_hex(rendered.as_bytes());
             let candidate_hash = candidate_nodes.as_ref().map(|candidate| {
-                sha256_hex(render_nested(&self.title, &self.url, candidate).as_bytes())
+                // The candidate was captured with the local IDs of the
+                // compressor. It has to be shifted onto the same block as
+                // the accepted tree, or the two hashes would differ for
+                // every document after the first.
+                let mut candidate = candidate.clone();
+                let _ = shift_node_ids(&mut candidate, offset);
+                sha256_hex(render_nested(&self.title, &self.url, &candidate).as_bytes())
             });
             let diverged = candidate_hash
                 .as_ref()
@@ -591,6 +714,7 @@ impl CdpSession {
             settle = ?self.last_settle,
             "open complete"
         );
+        self.last_nodes = nodes;
         Ok((rendered, accepted_raw_nodes))
     }
 

@@ -4,6 +4,15 @@ use std::path::PathBuf;
 
 use flashbrowse_core::{BrowserSession, ResourcePolicy, ScreenshotOptions, SessionConfig};
 
+/// The fixture pages are local files, so the session needs the explicit
+/// local-file opt-in.
+fn local_fixture_config() -> SessionConfig {
+    SessionConfig {
+        allow_file: true,
+        ..Default::default()
+    }
+}
+
 fn fixture_file_url() -> String {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     format!("file://{}", dir.join("index.html").display())
@@ -17,6 +26,7 @@ async fn tree_stable_across_resource_policies() {
     let url = fixture_file_url();
     let mut agent = BrowserSession::launch(SessionConfig {
         resource_policy: ResourcePolicy::AgentDefault,
+        allow_file: true,
         ..Default::default()
     })
     .await
@@ -26,6 +36,7 @@ async fn tree_stable_across_resource_policies() {
 
     let mut full = BrowserSession::launch(SessionConfig {
         resource_policy: ResourcePolicy::FullRender,
+        allow_file: true,
         ..Default::default()
     })
     .await
@@ -45,7 +56,7 @@ async fn screenshot_returns_png_after_open() {
         return;
     }
     let url = fixture_file_url();
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     session.open(&url).await.expect("open");

@@ -1,5 +1,29 @@
 use super::*;
 
+/// Ask Chrome to attach to the out-of-process frames of this page, in
+/// flatten mode, and to hand their sessions over as they appear.
+///
+/// The filter keeps the attach to iframes, so a popup or another page target
+/// is not attached behind the popup tracker's back.
+async fn enable_frame_auto_attach(
+    client: &Arc<CdpClient>,
+    session_id: &str,
+) -> Result<(), CoreError> {
+    let _: Value = client
+        .send(
+            Some(session_id),
+            "Target.setAutoAttach",
+            serde_json::json!({
+                "autoAttach": true,
+                "waitForDebuggerOnStart": false,
+                "flatten": true,
+                "filter": [{ "type": "iframe" }],
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
 impl CdpSession {
     /// Launch Chromium, attach, apply stealth + network filtering.
     pub async fn launch(config: SessionConfig) -> Result<Self, CoreError> {
@@ -9,17 +33,24 @@ impl CdpSession {
     async fn launch_inner(config: SessionConfig) -> Result<Self, CoreError> {
         config.validate_engine()?;
         if let Some(endpoint) = config.cdp_url.as_deref() {
-            let ws_url =
-                flashbrowse_cdp::protocol::browser::resolve_websocket_url(endpoint).await?;
+            let ws_url = flashbrowse_cdp::protocol::browser::resolve_websocket_url_with_tls(
+                endpoint,
+                &config.tls_options(),
+            )
+            .await?;
             return Self::attach(ws_url, None, &config).await;
         }
         let (chrome, client) = flashbrowse_cdp::launcher::launch_connected_chrome(LaunchOptions {
             chrome_path: config.chrome_path.clone(),
-            extra_args: config.extra_args.clone(),
+            extra_args: config.chrome_extra_args(),
             no_sandbox: config.no_sandbox,
             user_data_dir: config.user_data_dir.clone(),
             window_size: (1280, 800),
             persistent: config.persistent,
+            // An unset variant falls back to the environment, so
+            // `FLASHBROWSE_CHROME_VARIANT=full` reaches the MCP server and
+            // every library user too, not only the CLI flag.
+            chrome_variant: config.chrome_variant.or_else(ChromeVariant::from_env),
         })
         .await?;
         let client = Arc::new(client);
@@ -95,26 +126,35 @@ impl CdpSession {
         net.attach(&client, &session_id, stop_rx.clone());
         let console = ConsoleTracker::install(&client, &session_id, stop_rx.clone());
         let network_log = NetworkLogTracker::install(&client, &session_id, stop_rx.clone());
-        let routes = RouteInterceptor::install(&client, &session_id, stop_rx);
+        let routes = RouteInterceptor::install(&client, &session_id, stop_rx.clone());
+        // The child frames of this page, including the out-of-process ones
+        // its own frame tree leaves out. Auto-attach is filtered to iframes,
+        // so popups and other page targets keep their existing path.
+        let frames = FrameRegistry::install(&client, stop_rx);
+        enable_frame_auto_attach(&client, &session_id).await?;
         let driver: Box<dyn BrowserDriver> =
-            Box::new(CdpDriver::new(client.clone(), session_id.clone()));
-        Ok(Self {
+            Box::new(CdpDriver::new(client.clone(), session_id.clone(), frames));
+        let mut sess = Self {
             chrome: Some(chrome),
             browser_ws_url,
             client,
             session_id,
             target_id: t.target_id,
             resource_policy: config.resource_policy,
+            allow_file: config.allow_file,
             faithful_render_lock: Arc::new(tokio::sync::Mutex::new(())),
             faithful_render_restore_needed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             driver,
             net,
             action_map: ActionMap::new(),
+            action_space: ActionIdSpace::new(),
+            document_keyer: DocumentKeyer::new(),
             action_sessions: HashMap::new(),
             action_labels: ActionLabels::new(),
             title: String::new(),
             url: String::new(),
             last_tree: String::new(),
+            last_nodes: Vec::new(),
             last_settle: None,
             dialog_state,
             downloads,
@@ -126,10 +166,16 @@ impl CdpSession {
             extra_headers: HashMap::new(),
             target_context_id,
             browser_context_id: None,
+            media_emulation: MediaEmulation::default(),
             #[cfg(test)]
             restore_fails_for_tests: false,
             _stop_tx: stop_tx,
-        })
+        };
+        // The media, offline and touch overrides are per-session CDP state,
+        // so they are applied on every launch and every attach.
+        let media = config.media_emulation.clone();
+        sess.apply_media_emulation(&media).await?;
+        Ok(sess)
     }
 
     /// Attach to an already-running Chromium (session-file persistence).
@@ -154,7 +200,10 @@ impl CdpSession {
         config: &SessionConfig,
     ) -> Result<Self, CoreError> {
         config.validate_engine()?;
-        let client = Arc::new(CdpClient::connect(&ws_url).await?);
+        warn_insecure_tls(&ws_url, config.wss_insecure);
+        let started = std::time::Instant::now();
+        let client = Arc::new(CdpClient::connect_with_tls(&ws_url, &config.tls_options()).await?);
+        record_attach(&ws_url, started, config.wss_insecure);
         Self::attach_with_client(client, ws_url, target_id, config).await
     }
 
@@ -257,9 +306,13 @@ impl CdpSession {
         net.attach(&client, &session_id, stop_rx.clone());
         let console = ConsoleTracker::install(&client, &session_id, stop_rx.clone());
         let network_log = NetworkLogTracker::install(&client, &session_id, stop_rx.clone());
-        let routes = RouteInterceptor::install(&client, &session_id, stop_rx);
+        let routes = RouteInterceptor::install(&client, &session_id, stop_rx.clone());
+        // Same as on launch: the frames of this session, and auto-attach for
+        // the out-of-process ones.
+        let frames = FrameRegistry::install(&client, stop_rx);
+        enable_frame_auto_attach(&client, &session_id).await?;
         let driver: Box<dyn BrowserDriver> =
-            Box::new(CdpDriver::new(client.clone(), session_id.clone()));
+            Box::new(CdpDriver::new(client.clone(), session_id.clone(), frames));
         let mut sess = Self {
             chrome: None,
             browser_ws_url: ws_url,
@@ -267,16 +320,20 @@ impl CdpSession {
             session_id,
             target_id: tid,
             resource_policy: config.resource_policy,
+            allow_file: config.allow_file,
             faithful_render_lock: Arc::new(tokio::sync::Mutex::new(())),
             faithful_render_restore_needed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             driver,
             net,
             action_map: ActionMap::new(),
+            action_space: ActionIdSpace::new(),
+            document_keyer: DocumentKeyer::new(),
             action_sessions: HashMap::new(),
             action_labels: ActionLabels::new(),
             title: String::new(),
             url: String::new(),
             last_tree: String::new(),
+            last_nodes: Vec::new(),
             last_settle: None,
             dialog_state,
             downloads,
@@ -288,10 +345,16 @@ impl CdpSession {
             extra_headers: HashMap::new(),
             target_context_id,
             browser_context_id: None,
+            media_emulation: MediaEmulation::default(),
             #[cfg(test)]
             restore_fails_for_tests: false,
             _stop_tx: stop_tx,
         };
+        // The media, offline and touch overrides are per-session CDP state,
+        // so they are applied on every attach, like the stealth script and
+        // the blocked URL list.
+        let media = config.media_emulation.clone();
+        sess.apply_media_emulation(&media).await?;
         // Wait for the popup document to finish loading and remain quiet long
         // enough for post-load hydration before creating its first action map.
         sess.wait_for_popup_settle().await?;

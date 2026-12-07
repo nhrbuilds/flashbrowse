@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::error::BidiError;
 use crate::events::BidiEventEmitter;
+use flashbrowse_tls::{client_config, is_encrypted, redact_detail, redact_url, TlsOptions};
 
 /// Per-RPC timeout matching CDP transport.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -179,29 +180,62 @@ pub struct BidiClient {
 
 impl BidiClient {
     /// Connect to a WebDriver BiDi WebSocket endpoint (`ws://127.0.0.1:<port>/session`).
+    ///
+    /// An encrypted endpoint (`wss://`) is authenticated against the system
+    /// certificate roots, the bundled web roots and an optional CA file.
     pub async fn connect(ws_url: &str) -> Result<Self, BidiError> {
-        crate::runtime::run(Self::connect_inner(ws_url)).await?
+        crate::runtime::run(Self::connect_inner(ws_url, &TlsOptions::default())).await?
     }
 
-    async fn connect_inner(ws_url: &str) -> Result<Self, BidiError> {
+    /// Connect with an explicit trust configuration.
+    ///
+    /// The endpoint keeps its own scheme: a `wss://` URL is never rewritten
+    /// to `ws://`, so a failed handshake stays a failure.
+    pub async fn connect_with_tls(ws_url: &str, tls: &TlsOptions) -> Result<Self, BidiError> {
+        crate::runtime::run(Self::connect_inner(ws_url, tls)).await?
+    }
+
+    async fn connect_inner(ws_url: &str, tls: &TlsOptions) -> Result<Self, BidiError> {
         require_runtime()?;
         const ATTEMPTS: u32 = 8;
+        // The endpoint can carry credentials, so it is redacted before it
+        // reaches an error message.
+        let redacted = redact_url(ws_url);
         let mut last_err = BidiError::WsConnectFailed {
-            url: ws_url.to_string(),
+            url: redacted.clone(),
             detail: "connect failed".to_string(),
         };
         let mut socket = None;
+        // An encrypted endpoint always speaks TLS. The plain connector is
+        // never used for it, so the handshake cannot fall back to an
+        // unencrypted connection.
+        let tls_config = if is_encrypted(ws_url) {
+            Some(
+                client_config(tls).map_err(|error| BidiError::WsConnectFailed {
+                    url: redacted.clone(),
+                    detail: error.to_string(),
+                })?,
+            )
+        } else {
+            None
+        };
         for attempt in 0..ATTEMPTS {
+            let websocket_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+                max_message_size: Some(MAX_FRAME_BYTES),
+                max_frame_size: Some(MAX_FRAME_BYTES),
+                ..Default::default()
+            };
+            let connector = match tls_config.as_ref() {
+                Some(config) => Some(tokio_tungstenite::Connector::Rustls(config.clone())),
+                None => Some(tokio_tungstenite::Connector::Plain),
+            };
             match tokio::time::timeout(
                 CONNECT_TIMEOUT,
-                tokio_tungstenite::connect_async_with_config(
+                tokio_tungstenite::connect_async_tls_with_config(
                     ws_url,
-                    Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-                        max_message_size: Some(MAX_FRAME_BYTES),
-                        max_frame_size: Some(MAX_FRAME_BYTES),
-                        ..Default::default()
-                    }),
+                    Some(websocket_config),
                     false,
+                    connector,
                 ),
             )
             .await
@@ -212,13 +246,13 @@ impl BidiClient {
                 }
                 Ok(Err(e)) => {
                     last_err = BidiError::WsConnectFailed {
-                        url: ws_url.to_string(),
-                        detail: e.to_string(),
+                        url: redacted.clone(),
+                        detail: redact_detail(&e.to_string(), ws_url),
                     };
                 }
                 Err(_) => {
                     last_err = BidiError::WsConnectFailed {
-                        url: ws_url.to_string(),
+                        url: redacted.clone(),
                         detail: "connect timed out".to_string(),
                     };
                 }

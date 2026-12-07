@@ -1,6 +1,8 @@
 //! `flashbrowse open <url>` - print the compressed action tree.
 
-use flashbrowse_core::{normalize_url, BrowserEngine, EngineSession, EngineSessionConfig};
+use flashbrowse_core::{
+    normalize_url, BrowserEngine, EngineSession, EngineSessionConfig, SnapshotOptions,
+};
 
 use super::session_file::{discard_session_record, write_session};
 use flashbrowse_core::observability;
@@ -9,6 +11,7 @@ use flashbrowse_core::observability;
 pub async fn run(
     url: String,
     session_id: Option<String>,
+    options: SnapshotOptions,
     mut config: EngineSessionConfig,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
@@ -19,6 +22,12 @@ pub async fn run(
             return Err(anyhow::anyhow!("{e}"));
         }
     };
+    // A local file is closed by default. The refusal happens before the
+    // browser launches, and it names the opt-in.
+    if let Err(e) = flashbrowse_core::url_norm::check_file_url(&url, config.base.allow_file) {
+        observability::record_op("open", &url, started, None, false, Some(e.to_string()));
+        return Err(anyhow::anyhow!("{e}"));
+    }
     // Validate the session id BEFORE launching the browser: an invalid id must not
     // spawn a persistent browser with no session file to stop it.
     if let Some(id) = session_id.as_deref() {
@@ -47,6 +56,7 @@ pub async fn run(
         config.user_data_dir.is_none() && config.cdp_url.is_none() && config.bidi_url.is_none();
     config.persistent = session_id.is_some();
     let mut session = EngineSession::launch(config).await?;
+    session.set_snapshot_options(options);
     let result = session.open(&url).await;
     // Capture the settle breakdown before the session is consumed below.
     let settle = session.last_settle().cloned();
@@ -72,7 +82,16 @@ pub async fn run(
                     let metadata = session.detached_metadata();
                     let target_url = (metadata.engine == BrowserEngine::Firefox)
                         .then(|| session.current_url().to_string());
-                    write_session(&id, &metadata, owned_profile, target_url.as_deref())?;
+                    // The action IDs this run printed have to resolve in a
+                    // later `act`, which runs in another process.
+                    let action_space = session.action_space_snapshot();
+                    write_session(
+                        &id,
+                        &metadata,
+                        owned_profile,
+                        target_url.as_deref(),
+                        Some(action_space),
+                    )?;
                     let detached = match session.detach_async().await {
                         Ok(detached) => detached,
                         Err(error) => {

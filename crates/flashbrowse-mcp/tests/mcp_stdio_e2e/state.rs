@@ -120,16 +120,28 @@ async fn test_mcp_storage_state_import_export() {
                 .iter()
                 .any(|item| item["name"] == "token" && item["value"] == "storage-value")))));
 
+    // The import reloaded the page, so the file input has a new action id.
+    // The current tree is searched for it, the way an agent would.
+    let found = roundtrip(
+        &mut client_out,
+        &mut client_lines,
+        serde_json::json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"browser_find","arguments":{"query":"Upload a file"}}}),
+    ).await;
+    assert_tool_ok(&found);
+    let hits: Value = serde_json::from_str(&tool_text(&found)).expect("find result JSON");
+    let upload_id = hits["hits"][0]["action_id"]
+        .as_u64()
+        .expect("the file input has an action id");
     let upload = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"browser_upload","arguments":{"action_id":1,"files":["upload.txt"]}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"browser_upload","arguments":{"action_id":upload_id,"files":["upload.txt"]}}}),
     ).await;
     assert_tool_ok(&upload);
     let uploaded_name = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"browser_evaluate","arguments":{"expression":"document.querySelector('#upload').files[0]?.name"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"browser_evaluate","arguments":{"expression":"document.querySelector('#upload').files[0]?.name"}}}),
     ).await;
     assert!(
         tool_text(&uploaded_name).contains("upload.txt"),

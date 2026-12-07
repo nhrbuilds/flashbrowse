@@ -19,6 +19,10 @@ pub struct NavigateResponse {
     pub frame_id: String,
     #[serde(default)]
     pub loader_id: Option<String>,
+    /// The network error of a failed navigation, for example
+    /// `net::ERR_INTERNET_DISCONNECTED`. Absent when the navigation started.
+    #[serde(default)]
+    pub error_text: Option<String>,
 }
 
 /// Params for `Page.addScriptToEvaluateOnNewDocument`.

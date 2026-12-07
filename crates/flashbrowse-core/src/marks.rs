@@ -87,13 +87,17 @@ pub struct MarkedScreenshot {
     pub omitted: usize,
 }
 
-/// Largest picture the compositor will decode, in pixels.
+/// Largest picture a capture may produce, in pixels.
 ///
 /// Decoding allocates four bytes per pixel on top of the frame itself, so an
 /// unbounded full-page capture at a high device pixel ratio could ask for
 /// hundreds of megabytes. Above this the caller gets an error naming the size
 /// and is told to capture a viewport or an element clip instead.
-const MAX_COMPOSITE_PIXELS: u64 = 64_000_000;
+///
+/// This is the single limit for a capture: the capture path refuses a
+/// viewport that would exceed it, and the compositor refuses a picture that
+/// does.
+pub const MAX_CAPTURE_PIXELS: u64 = 64_000_000;
 
 /// Most action IDs offered to the compositor.
 ///
@@ -345,9 +349,9 @@ fn intersects_image(x: f64, y: f64, w: f64, h: f64, width: u32, height: u32) -> 
 /// without allocating the hundreds of megabytes the check exists to prevent.
 fn check_pixel_budget(width: u32, height: u32) -> Result<(), String> {
     let pixels = u64::from(width).saturating_mul(u64::from(height));
-    if pixels > MAX_COMPOSITE_PIXELS {
+    if pixels > MAX_CAPTURE_PIXELS {
         return Err(format!(
-            "captured PNG is {width}x{height} ({pixels} pixels), above the {MAX_COMPOSITE_PIXELS} pixel limit for marking; capture a viewport or an element clip instead"
+            "captured PNG is {width}x{height} ({pixels} pixels), above the {MAX_CAPTURE_PIXELS} pixel limit for marking; capture a viewport or an element clip instead"
         ));
     }
     Ok(())

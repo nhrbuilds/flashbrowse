@@ -42,6 +42,70 @@ async fn press_key_types_printable_char_into_focused_input() {
 }
 
 #[tokio::test]
+async fn press_key_types_a_punctuation_character() {
+    if flashbrowse_cdp::find_chrome(None).is_err() {
+        eprintln!("SKIP: no Chromium binary found");
+        return;
+    }
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+    let tree = session
+        .open("data:text/html,<html><body><input type='text' aria-label='Name'></body></html>")
+        .await
+        .expect("open");
+    let id = only_action_id(&session, &tree);
+    session.click(id).await.expect("click");
+
+    // A punctuation character needs the shift key on a US layout. Before
+    // the fix every symbol was refused as an unsupported key.
+    session.press_key("!").await.expect("press !");
+
+    let value = session
+        .evaluate("document.querySelector('input').value")
+        .await
+        .expect("evaluate");
+    assert_eq!(
+        value.as_str(),
+        Some("!"),
+        "the punctuation character must reach the field"
+    );
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn press_key_sends_a_function_key() {
+    if flashbrowse_cdp::find_chrome(None).is_err() {
+        eprintln!("SKIP: no Chromium binary found");
+        return;
+    }
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+    let tree = session
+        .open(
+        "data:text/html,<html><body><input type='text' aria-label='Name'><script>window.__keys=[];document.addEventListener('keydown',function(e){window.__keys.push(e.key);});</script></body></html>"
+    )
+        .await
+        .expect("open");
+    let id = only_action_id(&session, &tree);
+    session.click(id).await.expect("click");
+
+    // F2 has no default action in the browser, so the page can report it.
+    session.press_key("F2").await.expect("press F2");
+
+    let keys = session
+        .evaluate("window.__keys.join(',')")
+        .await
+        .expect("evaluate");
+    assert_eq!(
+        keys.as_str(),
+        Some("F2"),
+        "the function key must reach the page"
+    );
+    session.shutdown().await;
+}
+#[tokio::test]
 async fn press_key_enter_submits_single_input_form() {
     if flashbrowse_cdp::find_chrome(None).is_err() {
         eprintln!("SKIP: no Chromium binary found");

@@ -13,7 +13,7 @@
 //! - no duplication: named strings appear exactly once
 //! - hidden text: `display:none`, `visibility:hidden`, `aria-hidden` stay out
 //! - state: `checked`, `disabled`, `expanded`, selected value, input value
-//! - truncation: the 120-char bound holds and exactly-120 names are kept
+//! - long names: a 200-char label and an exactly-120-char label are kept whole
 //!
 //! Skips gracefully when no Chromium binary is available.
 
@@ -165,13 +165,8 @@ fn normalize_ws(s: &str) -> String {
 /// The formatter truncates the raw name; fixtures use single-token long
 /// labels so normalizing first cannot change the length.
 fn expected(name: &str) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= MAX_NAME_CHARS {
-        return name.to_string();
-    }
-    let mut out: String = chars[..MAX_NAME_CHARS - 1].iter().collect();
-    out.push('…');
-    out
+    // Names are no longer truncated, so the expected text is the text itself.
+    name.to_string()
 }
 
 /// Same rule as the compressor: punctuation-only text is decoration.
@@ -376,24 +371,17 @@ fn required_failures(s: &Snapshot, texts: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Truncation must be bounded, not lossy: 119 chars plus the ellipsis for a
-/// 200-char label, and no truncation at exactly the limit.
-fn truncation_failures(s: &Snapshot) -> Vec<String> {
+/// A long name must survive whole: the 200-char label and the exactly
+/// 120-char label both appear in full, with nothing cut out of them.
+fn long_name_failures(s: &Snapshot) -> Vec<String> {
     let mut failures = Vec::new();
-    let kept = "A".repeat(MAX_NAME_CHARS - 1);
-    if !s.out.contains(&kept) {
-        failures.push(format!(
-            "200-char label lost its first {} characters",
-            MAX_NAME_CHARS - 1
-        ));
-    }
-    let beyond = "A".repeat(MAX_NAME_CHARS + 10);
-    if s.out.contains(&beyond) {
-        failures.push("200-char label was not truncated at the limit".to_string());
+    let long = "A".repeat(200);
+    if !s.out.contains(&long) {
+        failures.push("the 200-char label was cut instead of being rendered in full".to_string());
     }
     let exact = "B".repeat(MAX_NAME_CHARS);
     if !s.out.contains(&exact) {
-        failures.push("a name of exactly the limit was truncated".to_string());
+        failures.push("a name of exactly the limit was cut".to_string());
     }
     failures
 }
@@ -574,7 +562,7 @@ async fn fidelity_across_fixtures() {
         case_failures.extend(absent_failures(&snap, case.absent));
         case_failures.extend(required_failures(&snap, case.required));
         if case.file == "unicode.html" {
-            case_failures.extend(truncation_failures(&snap));
+            case_failures.extend(long_name_failures(&snap));
         }
         failures.extend(
             case_failures

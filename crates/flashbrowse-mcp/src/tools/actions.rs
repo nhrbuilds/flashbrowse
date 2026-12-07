@@ -14,10 +14,15 @@ pub(super) async fn call_fill_form(
     }
     let mut fields = Vec::with_capacity(raw_fields.len());
     for item in raw_fields {
-        let action_id = arg_u32(item, "action_id")?;
+        let action_id = item
+            .get("action_id")
+            .map(|_| arg_u32(item, "action_id"))
+            .transpose()?;
         let value = arg_string(item, "value")?;
-        fields.push((action_id, value));
+        let target = arg_target(item, action_id)?;
+        fields.push((target, value));
     }
+    let options = arg_snapshot_options(arguments);
     let mut guard = handle.lock().await;
     if guard.is_none() {
         return Ok(ToolResult::error(
@@ -29,9 +34,39 @@ pub(super) async fn call_fill_form(
             "no browser session: call browser_open first".to_string(),
         ));
     };
-    match session.fill_form(&fields).await {
+    session.set_snapshot_options(options);
+    // A selector or a role and a name is resolved before anything is
+    // filled: it needs a fresh tree, and the tree has to be the one the
+    // other action ids belong to.
+    //
+    // A plain action id is not resolved here. It belongs to the tree the
+    // caller already has, and the core fill stops at an id that is not in
+    // the map, so a bad id is reported as a partial fill instead of
+    // cancelling the fields before it.
+    let mut resolved_fields = Vec::with_capacity(fields.len());
+    for (target, value) in &fields {
+        let Some(target) = target else {
+            return Ok(ToolResult::error(
+                "every field needs one of: action_id, selector, or role with name".to_string(),
+            ));
+        };
+        match target {
+            Target::ActionId(action_id) => {
+                resolved_fields.push((*action_id, value.clone()));
+            }
+            Target::Selector(_) | Target::RoleName { .. } => {
+                match session.resolve_target(target).await {
+                    Ok(resolved) => resolved_fields.push((resolved.action_id, value.clone())),
+                    Err(error) => return Ok(ToolResult::error(error.to_string())),
+                }
+            }
+        }
+    }
+    let filled = session.fill_form(&resolved_fields).await;
+    let meta = session.snapshot_meta();
+    match filled {
         Ok(outcome) => match outcome.failed {
-            None => Ok(ToolResult::text(outcome.tree)),
+            None => Ok(tree_result(outcome.tree, meta, options)),
             Some((failed_id, reason)) => Ok(ToolResult::error(format!(
                 "completed fields {:?}; stopped at field {failed_id}: {reason}\n\n{}",
                 outcome.completed, outcome.tree
@@ -47,20 +82,28 @@ pub(super) async fn call_act(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
+    let options = arg_snapshot_options(arguments);
     let action_id_opt = if arguments.get("action_id").is_some() {
         Some(arg_u32(arguments, "action_id")?)
     } else {
         None
     };
-    let require_action_id = || {
-        action_id_opt
-            .ok_or_else(|| McpError::InvalidParams("missing required 'action_id'".to_string()))
-    };
-    if matches!(
+    let target = arg_target(arguments, action_id_opt)?;
+    let needs_target = matches!(
         action.as_str(),
-        "click" | "double_click" | "right_click" | "drag_and_drop" | "fill" | "hover" | "select"
-    ) {
-        require_action_id()?;
+        "click"
+            | "tap"
+            | "double_click"
+            | "right_click"
+            | "drag_and_drop"
+            | "fill"
+            | "hover"
+            | "select"
+    );
+    if needs_target && target.is_none() {
+        return Ok(ToolResult::error(
+            "this action needs one of: action_id, selector, or role with name".to_string(),
+        ));
     }
     if action == "drag_and_drop" {
         arg_u32(arguments, "target_action_id")?;
@@ -82,6 +125,21 @@ pub(super) async fn call_act(
         return Ok(ToolResult::error(
             "no browser session: call browser_open first".to_string(),
         ));
+    };
+    session.set_snapshot_options(options);
+    // A selector or a role and a name are resolved against a fresh tree, so
+    // the action id that comes back belongs to the tree the action runs on.
+    let resolved = match &target {
+        Some(target) => match session.resolve_target(target).await {
+            Ok(resolved) => Some(resolved),
+            Err(error) => return Ok(ToolResult::error(error.to_string())),
+        },
+        None => None,
+    };
+    let resolved_action_id = resolved.as_ref().map(|resolved| resolved.action_id);
+    let require_action_id = || {
+        resolved_action_id
+            .ok_or_else(|| McpError::InvalidParams("missing required 'action_id'".to_string()))
     };
     let opener = session.target_id().to_string();
     let existing: std::collections::HashSet<String> = session
@@ -147,6 +205,7 @@ pub(super) async fn call_act(
 
     let result = match action.as_str() {
         "click" => session.click(require_action_id()?).await,
+        "tap" => session.tap(require_action_id()?).await,
         "double_click" => session.double_click(require_action_id()?).await,
         "right_click" => session.right_click(require_action_id()?).await,
         "drag_and_drop" => {
@@ -164,11 +223,11 @@ pub(super) async fn call_act(
                 .get("amount")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(300.0);
-            session.scroll_at(action_id_opt, direction, amount).await
+            session.scroll_at(resolved_action_id, direction, amount).await
         }
         other => {
             return Ok(ToolResult::error(format!(
-                "unknown action '{other}' (expected click|double_click|right_click|drag_and_drop|fill|hover|press_key|scroll|select)"
+                "unknown action '{other}' (expected click|tap|double_click|right_click|drag_and_drop|fill|hover|press_key|scroll|select)"
             )))
         }
     };
@@ -192,9 +251,10 @@ pub(super) async fn call_act(
             };
             let mut config = default_config.clone();
             config.resource_policy = session.resource_policy();
+            let meta = session.snapshot_meta();
             match focus_new_popup(session, &opener, &existing, &config).await {
-                Ok(Some(popup_tree)) => Ok(ToolResult::text(popup_tree)),
-                Ok(None) => Ok(ToolResult::text(tree)),
+                Ok(Some(popup_tree)) => Ok(tree_result(popup_tree, meta, options)),
+                Ok(None) => Ok(tree_result(tree, meta, options)),
                 Err(e) => Ok(ToolResult::error(e.to_string())),
             }
         }
@@ -214,7 +274,7 @@ pub(super) async fn call_evaluate(
     }
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
-    match session.evaluate(&expression).await {
+    match session.evaluate_awaiting_promise(&expression).await {
         Ok(value) => Ok(ToolResult::text(value.to_string())),
         Err(e) => Ok(ToolResult::error(e.to_string())),
     }
@@ -311,5 +371,180 @@ pub(super) async fn call_screenshot(
             Ok(data) => Ok(ToolResult::image(data)),
             Err(e) => Ok(ToolResult::error(e.to_string())),
         },
+    }
+}
+
+/// Parse a required finite number arg, or `InvalidParams`.
+fn arg_number(args: &Value, key: &str) -> Result<f64, McpError> {
+    let raw = args
+        .get(key)
+        .ok_or_else(|| McpError::InvalidParams(format!("missing required '{key}'")))?;
+    parse_number(raw, key)
+}
+
+/// Parse an optional finite number arg.
+///
+/// A missing key is `None`. A key that is present but not a usable number is
+/// an error, so a typo is never quietly read as zero.
+fn arg_opt_number(args: &Value, key: &str) -> Result<Option<f64>, McpError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(raw) => parse_number(raw, key).map(Some),
+    }
+}
+
+/// A JSON value that must be a finite number.
+fn parse_number(raw: &Value, key: &str) -> Result<f64, McpError> {
+    let value = raw
+        .as_f64()
+        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be a number")))?;
+    if !value.is_finite() {
+        return Err(McpError::InvalidParams(format!(
+            "'{key}' must be a finite number"
+        )));
+    }
+    Ok(value)
+}
+
+pub(super) async fn call_mouse(
+    arguments: &Value,
+    handle: &SessionHandle,
+    default_config: &EngineSessionConfig,
+) -> Result<ToolResult, McpError> {
+    let action_name = arg_string(arguments, "action")?;
+    let options = arg_snapshot_options(arguments);
+    let Some(action) = MouseAction::parse(&action_name) else {
+        return Ok(ToolResult::error(format!(
+            "unknown mouse action '{action_name}' (expected click|double_click|right_click|move|down|up|drag|wheel|tap)"
+        )));
+    };
+    let x = arg_number(arguments, "x")?;
+    let y = arg_number(arguments, "y")?;
+    let button = match arg_opt_string(arguments, "button") {
+        Some(name) => match MouseButton::parse(&name) {
+            Some(button) => button,
+            None => {
+                return Ok(ToolResult::error(format!(
+                    "unknown mouse button '{name}' (expected left|middle|right)"
+                )))
+            }
+        },
+        None => MouseButton::Left,
+    };
+    let delta_x = arg_opt_number(arguments, "delta_x")?.unwrap_or(0.0);
+    let delta_y = arg_opt_number(arguments, "delta_y")?.unwrap_or(0.0);
+
+    let command = match action {
+        MouseAction::Click => MouseCommand::Click {
+            x,
+            y,
+            button,
+            click_count: 1,
+        },
+        MouseAction::DoubleClick => MouseCommand::Click {
+            x,
+            y,
+            button: MouseButton::Left,
+            click_count: 2,
+        },
+        MouseAction::RightClick => MouseCommand::Click {
+            x,
+            y,
+            button: MouseButton::Right,
+            click_count: 1,
+        },
+        MouseAction::Move => MouseCommand::Move { x, y },
+        MouseAction::Down => MouseCommand::Down { x, y, button },
+        MouseAction::Up => MouseCommand::Up { x, y, button },
+        MouseAction::Drag => {
+            let to_x = arg_number(arguments, "to_x")?;
+            let to_y = arg_number(arguments, "to_y")?;
+            MouseCommand::Drag {
+                from_x: x,
+                from_y: y,
+                to_x,
+                to_y,
+            }
+        }
+        MouseAction::Wheel => MouseCommand::Wheel {
+            x,
+            y,
+            delta_x,
+            delta_y,
+        },
+        MouseAction::Tap => MouseCommand::Tap { x, y },
+    };
+
+    let mut guard = handle.lock().await;
+    let Some(session) = guard.as_mut() else {
+        return Ok(ToolResult::error(
+            "no browser session: call browser_open first".to_string(),
+        ));
+    };
+    session.set_snapshot_options(options);
+
+    // A coordinate click can open a popup or raise a dialog, exactly like a
+    // click on an action id. The opener and the tabs that existed before the
+    // click are what tell the popup apart from the page it came from.
+    let opener = session.target_id().to_string();
+    let existing: std::collections::HashSet<String> = session
+        .list_tabs()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.target_id)
+        .collect();
+
+    let prompt_text = arg_opt_string(arguments, "prompt_text");
+    if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action") {
+        match dialog_action.as_str() {
+            "accept" => session.set_dialog_override(true, prompt_text),
+            "dismiss" if prompt_text.is_none() => session.set_dialog_override(false, None),
+            "dismiss" => {
+                return Ok(ToolResult::error(
+                    "prompt_text requires dialog_action=accept".into(),
+                ))
+            }
+            _ => {
+                return Ok(ToolResult::error(
+                    "dialog_action must be accept or dismiss".into(),
+                ))
+            }
+        }
+    } else if prompt_text.is_some() {
+        return Ok(ToolResult::error(
+            "prompt_text requires dialog_action=accept".into(),
+        ));
+    }
+
+    let result = session.mouse(&command).await;
+    session.clear_dialog_override();
+    let dialog = session.take_dialog_info();
+    match result {
+        Ok(tree) => {
+            let tree = if let Some(dialog) = dialog {
+                format!(
+                    "{tree}\n\n[handled JavaScript {} dialog: {} ({})]",
+                    dialog.dialog_type,
+                    if dialog.accepted {
+                        "accepted"
+                    } else {
+                        "dismissed"
+                    },
+                    dialog.message
+                )
+            } else {
+                tree
+            };
+            let mut config = default_config.clone();
+            config.resource_policy = session.resource_policy();
+            let meta = session.snapshot_meta();
+            match focus_new_popup(session, &opener, &existing, &config).await {
+                Ok(Some(popup_tree)) => Ok(tree_result(popup_tree, meta, options)),
+                Ok(None) => Ok(tree_result(tree, meta, options)),
+                Err(e) => Ok(ToolResult::error(e.to_string())),
+            }
+        }
+        Err(e) => Ok(ToolResult::error(e.to_string())),
     }
 }

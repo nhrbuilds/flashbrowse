@@ -1,6 +1,31 @@
 use super::recovery::{run_isolated_tool_call, RecoveryScope};
 use super::*;
 
+/// The request id of an oversized frame.
+///
+/// The id of a JSON-RPC request stands near the beginning of the frame, so
+/// it can be read out of the prefix that was kept while the frame was
+/// drained. A frame whose id cannot be found is answered with a null id,
+/// which is what the JSON-RPC spec asks for when the id cannot be
+/// detected.
+fn request_id_from_prefix(prefix: &[u8]) -> Value {
+    let text = String::from_utf8_lossy(prefix);
+    let Some(position) = text.find("\"id\"") else {
+        return Value::Null;
+    };
+    let rest = text.get(position.saturating_add(4)..).unwrap_or("");
+    let Some(colon) = rest.find(':') else {
+        return Value::Null;
+    };
+    let after = rest
+        .get(colon.saturating_add(1)..)
+        .unwrap_or("")
+        .trim_start();
+    let end = after.find([',', '}', ']']).unwrap_or(after.len());
+    let value = after.get(..end).unwrap_or("").trim();
+    serde_json::from_str(value).unwrap_or(Value::Null)
+}
+
 pub(super) async fn serve_loop<R, W>(
     mut reader: &mut R,
     mut writer: &mut W,
@@ -15,9 +40,15 @@ where
     // Track whether `initialize` was exchanged (best-effort lifecycle).
     let mut initialized = false;
 
-    // Enforce the 1 MiB cap while reading, before an untrusted line can grow
-    // the input buffer without bound.
-    const MAX_LINE: usize = 1024 * 1024;
+    // The frame cap is enforced while reading, before an untrusted line can
+    // grow the input buffer without bound.
+    //
+    // The cap is larger than the largest value a session accepts (1 MiB),
+    // so a request that carries such a value still reaches the session and
+    // is refused there with an error that names the request. A frame that
+    // is refused here never reaches a session, so its caller would wait
+    // for an answer that cannot name its request.
+    const MAX_LINE: usize = 1024 * 1024 + 64 * 1024;
     loop {
         *output_started = false;
         let Some(frame) = read_bounded_line(&mut reader, MAX_LINE).await? else {
@@ -32,10 +63,13 @@ where
             panic!("injected panic while handling a complete MCP frame");
         }
         let line = match frame {
-            BoundedLine::TooLong => {
+            BoundedLine::TooLong { prefix } => {
+                // The id of the request is read out of the beginning of the
+                // frame, so the caller is answered on the request it sent
+                // instead of waiting for a reply that names nothing.
                 let resp = JsonRpcErrorResponse {
                     jsonrpc: "2.0".to_string(),
-                    id: Value::Null,
+                    id: request_id_from_prefix(&prefix),
                     error: JsonRpcError::new(-32700, "Parse error: line too large".to_string()),
                 };
                 write_frame_tracked(&mut writer, &resp, output_started).await?;
@@ -58,6 +92,23 @@ where
         if trimmed.is_empty() {
             break 'frame;
         }
+        // A batch is an array of requests. This server speaks one request
+        // per frame, so a batch is refused with the error the JSON-RPC
+        // spec names for it, rather than being parsed as a request and
+        // dropped in silence.
+        if trimmed.starts_with('[') {
+            let resp = JsonRpcErrorResponse {
+                jsonrpc: "2.0".to_string(),
+                id: Value::Null,
+                error: JsonRpcError::new(
+                    -32600,
+                    "Invalid Request: batch requests are not supported; send one request per line"
+                        .to_string(),
+                ),
+            };
+            write_frame_tracked(&mut writer, &resp, output_started).await?;
+            break 'frame;
+        }
         let req: JsonRpcRequest = match serde_json::from_str(trimmed) {
             Ok(r) => r,
             Err(_) => {
@@ -73,16 +124,34 @@ where
         };
         request_id = req.id.clone();
         request_is_notification = Some(req.is_notification());
-        // Strict JSON-RPC 2.0 tag (M5): reject non-2.0 frames.
-        if let Some(tag) = req.jsonrpc.as_deref() {
-            if tag != "2.0" {
+        // Strict JSON-RPC 2.0 tag (M5): the tag is required, and it must
+        // be "2.0". A frame without it is an Invalid Request, not a
+        // request that happens to lack a field.
+        match req.jsonrpc.as_deref() {
+            Some("2.0") => {}
+            Some(tag) => {
                 if !req.is_notification() {
                     let resp = JsonRpcErrorResponse {
                         jsonrpc: "2.0".to_string(),
                         id: req.id.clone().unwrap_or(Value::Null),
                         error: JsonRpcError::new(
                             -32600,
-                            "Invalid Request: jsonrpc must be \"2.0\"".to_string(),
+                            format!("Invalid Request: jsonrpc must be \"2.0\", got \"{tag}\""),
+                        ),
+                    };
+                    write_frame_tracked(&mut writer, &resp, output_started).await?;
+                }
+                break 'frame;
+            }
+            None => {
+                if !req.is_notification() {
+                    let resp = JsonRpcErrorResponse {
+                        jsonrpc: "2.0".to_string(),
+                        id: req.id.clone().unwrap_or(Value::Null),
+                        error: JsonRpcError::new(
+                            -32600,
+                            "Invalid Request: the jsonrpc field is required and must be \"2.0\""
+                                .to_string(),
                         ),
                     };
                     write_frame_tracked(&mut writer, &resp, output_started).await?;
@@ -102,15 +171,41 @@ where
             }
             break 'frame;
         }
+        // The protocol version is negotiated before the dispatch, so a
+        // version that was never a version is refused here with an error
+        // of its own instead of being negotiated down in silence.
+        let negotiated_version = if req.method == "initialize" {
+            let client_version = req
+                .params
+                .as_ref()
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(|v| v.as_str());
+            match negotiate(client_version) {
+                Ok(version) => Some(version),
+                Err(reason) => {
+                    if !req.is_notification() {
+                        let resp = JsonRpcErrorResponse {
+                            jsonrpc: "2.0".to_string(),
+                            id: req.id.clone().unwrap_or(Value::Null),
+                            error: JsonRpcError::new(
+                                -32602,
+                                format!("Invalid params: protocolVersion is not valid: {reason}"),
+                            ),
+                        };
+                        write_frame_tracked(&mut writer, &resp, output_started).await?;
+                    }
+                    break 'frame;
+                }
+            }
+        } else {
+            None
+        };
         let dispatch = std::panic::AssertUnwindSafe(async {
             match req.method.as_str() {
                 "initialize" => {
-                    let client_version = req
-                        .params
-                        .as_ref()
-                        .and_then(|p| p.get("protocolVersion"))
-                        .and_then(|v| v.as_str());
-                    let version = negotiate(client_version);
+                    let version = negotiated_version
+                        .clone()
+                        .unwrap_or_else(|| crate::protocol::negotiate(None).unwrap_or_default());
                     if !req.is_notification() {
                         let result = serde_json::json!({
                             "protocolVersion": version,

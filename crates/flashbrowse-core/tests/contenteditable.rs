@@ -15,6 +15,15 @@ use std::path::PathBuf;
 
 use flashbrowse_core::{BrowserSession, SessionConfig};
 
+/// The fixture pages are local files, so the session needs the explicit
+/// local-file opt-in.
+fn local_fixture_config() -> SessionConfig {
+    SessionConfig {
+        allow_file: true,
+        ..Default::default()
+    }
+}
+
 fn fixture_url(name: &str) -> String {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     format!("file://{}", dir.join(name).display())
@@ -25,7 +34,7 @@ async fn a_contenteditable_container_does_not_swallow_its_only_text() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
         return;
     }
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     let (rendered, raw) = session

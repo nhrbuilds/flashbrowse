@@ -8,7 +8,8 @@ provided by its MCP server. For repository structure, see
 ## Commands
 
 ```text
-flashbrowse setup                    # download managed Chrome-for-Testing (~100-126 MB by platform)
+flashbrowse setup                    # download managed Chrome-for-Testing headless shell (~100-126 MB)
+flashbrowse setup --chrome full      # download the full Chrome for Testing build (~200 MB)
 flashbrowse open <url>               # compressed action tree (ephemeral browser)
 flashbrowse open <url> --session-id s1   # ...and keep the browser alive
 flashbrowse open <url> --engine firefox  # use an installed Firefox via WebDriver BiDi
@@ -29,10 +30,10 @@ flashbrowse update --check           # check only, do not install
 ```
 
 Global flags: `--engine chrome|firefox`, `--chrome-path <p>`,
-`--firefox-path <p>`, `--text-only`, `--full-render`,
-`--resource-policy agent-default|text-only|full-render`,
-`--stealth-profile host-native|windows`, `--verbose`,
-`--log-format text|json`.
+`--firefox-path <p>`, `--chrome-variant shell|full`, `--text-only`,
+`--full-render`, `--resource-policy agent-default|text-only|full-render`,
+`--stealth-profile host-native|windows`, `--no-sandbox`, `--allow-file`,
+`--verbose`, `--log-format text|json`.
 
 `open` launches a fresh browser on every call, so `--session-id` only keeps that
 browser alive for later `act` calls; it does not make a second `open` reuse it.
@@ -49,7 +50,8 @@ Set `FLASHBROWSE_ENGINE=firefox` to select Firefox for MCP or other CLI
 commands. `flashbrowse setup` installs managed Chrome only; install Firefox
 separately or set `--firefox-path`/`FIREFOX_PATH` to its executable. A remote
 Firefox WebDriver BiDi endpoint can be selected with `--bidi-url` when using
-`--engine firefox`, and it takes a plain `ws://` endpoint. Chrome CDP remains
+`--engine firefox`. It takes a plain `ws://` endpoint or an encrypted
+`wss://` endpoint. Chrome CDP remains
 the default. CI pins Firefox 161.0 for integration coverage; this does not
 represent a cross-engine performance comparison.
 
@@ -75,21 +77,58 @@ environment variable to use a browser outside the usual locations. Set
 on `PATH`. Run `flashbrowse setup` only when no suitable Chrome installation
 is available.
 
+**Two Chrome builds.** The managed install comes in two sizes, in two
+directories that never overwrite each other:
+
+| build | directory | size | cross-site iframe |
+| --- | --- | --- | --- |
+| `chrome-headless-shell` | `~/.cache/flashbrowse/chrome/` | ~100-126 MB | stays in the parent process |
+| full Chrome for Testing | `~/.cache/flashbrowse/chrome-full/` | ~200 MB | gets its own process |
+
+`flashbrowse setup` downloads the headless shell and
+`flashbrowse setup --chrome full` downloads the full build. The full build
+is the one that can read a cross-site iframe, because only it separates the
+frame into its own renderer process.
+
+Pick the build at runtime with `--chrome-variant shell|full` or the
+`FLASHBROWSE_CHROME_VARIANT` environment variable (the flag and the
+variable accept the same names). With `full`, the managed full Chrome is
+preferred and a system Chrome is used when it is not installed; the headless
+shell is never used for it, because it cannot do what the full build does.
+An explicit `--chrome-path` or `CHROME_PATH` always wins over the
+preference. `flashbrowse doctor` reports which build is in use and measures
+whether it separates a cross-site frame.
+
 ## Existing browser profiles and file transfer
 
 `flashbrowse open <url> --user-data-dir <directory>` launches Chrome with the
 selected profile. Use `--cdp-url <http://host:port>` or a browser `ws://`
 endpoint to attach to an existing Chrome process. Attached browsers remain
 running when flashbrowse disconnects. The two options cannot be combined.
-The released builds speak plain WebSocket only, because the WebSocket
-dependency is compiled without a TLS backend. `--cdp-url` takes an `http://`,
-`https://` or `ws://` endpoint and `--bidi-url` takes a `ws://` endpoint. An
-encrypted `wss://` endpoint passes the URL checks and then fails the handshake
-with `TLS support not compiled in`; the same happens when an `http://` or
-`https://` debugging address answers with a `wss://` `webSocketDebuggerUrl`.
-Attach to a plain `ws://` endpoint, or publish the browser through a plain
-HTTP or WebSocket endpoint. A certificate validating TLS backend for `wss://`
-on both flags is planned for 1.8.0.
+Both flags speak plain and encrypted WebSockets. `--cdp-url` takes an
+`http://`, `https://`, `ws://` or `wss://` endpoint and `--bidi-url` takes a
+`ws://` or `wss://` endpoint. An encrypted endpoint keeps its scheme: it is
+never downgraded to a plain connection, so a failed handshake stays a failure.
+
+The certificate of an encrypted endpoint is validated against the system
+certificate roots, the bundled web roots and an optional certificate authority
+file. A private certificate is trusted with `--wss-ca-file <path>` (PEM bundle)
+or with the environment variable `FLASHBROWSE_WSS_CA_FILE`.
+
+`--wss-insecure` (or `FLASHBROWSE_WSS_INSECURE=1`) accepts any certificate
+and any host name. It switches the authentication of the server off, so it
+belongs to a self-signed development endpoint and nowhere else. The endpoint
+that is not authenticated is named in a warning on stderr, and the metrics
+trail records `tls_insecure: true` for the session. A `wss://` endpoint whose
+credentials appear in the URL is refused in a session file, because that file
+is plain text; pass the endpoint again instead of keeping the session.
+
+`flashbrowse doctor` reports the TLS backend and whether the certificate
+validation is disabled.
+
+A `--bidi-url` endpoint keeps its own path. The `/session` segment is added
+only to an endpoint that carries no path of its own, so a hosted endpoint
+whose path is already part of the address is not changed.
 The MCP server accepts the same flags:
 
 ```text
@@ -122,6 +161,24 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   `scroll`. Non-ARIA clickable detection covers React `__reactProps$.onClick`
   and `cursor: pointer` elements (`cap = 48`) verified via
   `DOMDebugger.getEventListeners` (with `Runtime.releaseObjectGroup` cleanup).
+- **Coordinate mouse input:** `browser_mouse` drives the
+  pointer at viewport CSS pixels (`click`, `double_click`, `right_click`,
+  `move`, `down`, `up`, `drag`, `wheel`), for canvas, maps and custom
+  drag handles that carry no action id.
+- **Stable targeting:** `browser_act` and `browser_fill_form` accept a
+  `selector` or a `role` with `name` instead of `action_id`.
+  `browser_locator` returns a locator that was verified against the page,
+  and `browser_find` searches the tree for text or a pattern. An ambiguous
+  target is an error, never a silent first pick.
+- **Cookies and web storage:** `browser_cookies` (list, get, set, delete,
+  clear) and `browser_web_storage` (local and session, with the same five
+  operations) read and write the state a page keeps between visits.
+- **Verification:** `browser_verify` runs read-only checks (`visible`,
+  `text_visible`, `value`) and returns one verdict per check and no tree.
+- **Opt-in geometry and depth:** every tree-returning tool takes `geometry`
+  (a bounding box per actionable node, in viewport CSS pixels) and
+  `max_depth` (stop the tree at a depth and report what was left out).
+  Both are off by default.
 - **Console, network, headers & route mocking:** `browser_console`,
   `browser_network` (request/response logs, failed-only filter, response body
   inspection up to 64 KiB, persistent `set_headers`), and lazy `browser_route`
@@ -131,9 +188,365 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   one Chrome process without leaking cookies, `localStorage`, or background
   tasks.
 - **Emulation, permissions, element capture & PDF:** `browser_emulate`
-  (viewport/mobile/DPR, timezone, locale, geolocation, permissions, full
-  `reset`), `browser_screenshot` with `action_id` bounding-box clipping, and
-  `browser_pdf` confined under `--file-root/pdfs/`.
+  (viewport/mobile/DPR, timezone, locale, geolocation, permissions, color
+  scheme, reduced motion, forced colors, offline, touch, full `reset`),
+  `browser_screenshot` with `action_id` bounding-box clipping, and
+  `browser_pdf` confined under `--file-root/pdfs/`. The color scheme, motion,
+  forced colors, offline and touch knobs and `tap` are Chrome-only, and
+  Firefox reports an explicit error for them.
+
+## Coordinate mouse input
+
+`browser_mouse` drives the pointer at viewport coordinates, for the things
+an action id cannot reach: a canvas, a map, a custom drag handle, or anything
+a screenshot shows but the accessibility tree does not expose.
+
+| Action | What it does |
+|---|---|
+| `click` | Presses and releases at `(x, y)`. |
+| `double_click` | Does it twice, so the page sees a double click. |
+| `right_click` | Uses the secondary button. |
+| `move` | Moves the pointer without pressing. |
+| `down` | Presses a button and keeps it held. |
+| `up` | Releases a held button. |
+| `drag` | Presses at `(x, y)`, moves to `(to_x, to_y)`, releases there. |
+| `wheel` | Turns the wheel at `(x, y)` by `delta_x`/`delta_y`. |
+| `tap` | Sends a touch start and a touch end at `(x, y)`. |
+
+The `button` argument (`left`, `middle`, `right`) chooses the button for
+`click`, `down` and `up`; it defaults to `left`. A `down` in one call
+stays held for the next call, so `down`, `move` and `up` in three calls is
+a drag.
+
+**Coordinates are viewport CSS pixels.** The origin `(0, 0)` is the top left
+of the visible viewport, and one unit is one CSS pixel, the same space
+`getBoundingClientRect` reports. This holds on Chrome and Firefox alike, and
+a device pixel ratio never changes it.
+
+A screenshot PNG is a different space: it is rendered at the device pixel
+ratio, so a coordinate read off an image has to be divided by that ratio
+first. The set-of-marks capture avoids the conversion entirely, because it
+returns action ids instead of pixels.
+
+Both engines are covered by a live test that clicks a known button, checks
+that the coordinates follow a scrolled viewport, and checks that a pressed
+button is still held in the next call.
+
+## Opt-in geometry and depth
+
+The snapshot can carry a bounding box for every actionable node, and it can
+stop at a depth. Both are off by default: a call that asks for neither gets
+the tree exactly as it was, byte for byte, and pays nothing for the
+measurement.
+
+**Geometry.** Ask for it per call with `geometry: true` on any
+tree-returning MCP tool (`browser_open`, `browser_act`, `browser_mouse`,
+`browser_fill_form`, `browser_navigate`, `browser_wait_for`, `browser_tabs`,
+`browser_upload`), or with `--geometry` on `flashbrowse open` and
+`flashbrowse dump --format axtree`. Every actionable line then carries its
+box:
+
+```text
+[3] Button: "Sign in" @x=40,y=60,w=200,h=60
+```
+
+The numbers are rounded integers in viewport CSS pixels: the same space
+`browser_mouse` takes its coordinates in, and the same space
+`getBoundingClientRect` reports. A screenshot PNG is a different space,
+because it is rendered at the device pixel ratio.
+
+Geometry costs one `DOM.getBoxModel` round trip per actionable node on
+Chrome, issued eight at a time, and one in-page measurement per node on
+Firefox. The measurement never scrolls the page. A tree is capped at 512
+boxes; a node past the cap, a hidden node and a zero-size node are counted
+as missing and reported, never guessed.
+
+Measured with `flashbrowse bench <url> --geometry`, five sequential rebuilds
+of the same page: 2 ms to 3 ms on a page with no actionable node, 67 ms to
+79 ms on a page with about 30 links, and 9 ms to 14 ms on a page with 60
+buttons.
+
+**Depth.** Ask for it with `max_depth`, or with `--max-depth N` on the CLI.
+Nodes below the limit are left out, and because a depth limit removes visible
+text, the result says so:
+
+```text
+... 12 nodes below depth 2 omitted (9 with visible text)
+```
+
+The MCP result carries the same numbers as a JSON object on its last line:
+`truncated`, `omitted_nodes`, `omitted_text_nodes`, `geometry_nodes` and
+`geometry_missing`.
+
+`flashbrowse dump --strict` treats a depth-limited extraction as incomplete
+and exits non-zero, so an unattended run cannot mistake a truncated tree for
+a complete one.
+
+## Action ids belong to a document
+
+The numbers in the tree are the action ids. They belong to the document
+the tree was taken from: every document of a session gets its own block of
+ids, so an id printed for one page never points at an element of another
+page. Acting on an id of an earlier document fails with
+`action id [N] not in current action map` instead of writing into whatever
+element holds that number now.
+
+The ids of a page are stable for as long as that page is the one on
+screen. A tab switch back to a page keeps the ids the agent already has.
+A navigation to another page gives the new page its own block, so the ids
+of the old page are not valid there any more. Read the ids of the tree you
+act on.
+
+## The limits a request runs into
+
+- **A value of one megabyte is refused.** A fill text, an evaluate
+  expression and a route body larger than 1 MiB are refused before they
+  reach the browser, with an error that names the limit and the size that
+  was refused. The transport cannot carry such a value, so it would drop
+  the request without answering it and the call would never return.
+- **A frame of the MCP transport carries 1 MiB and 64 KiB.** A frame
+  larger than that is answered with a parse error that carries the id of
+  the request, so the caller is never left waiting for a reply that names
+  nothing.
+- **A capture above the pixel limit is refused.** An element clip that
+  covers more pixels than the budget allows fails with an error that names
+  the limit, and the session stays alive.
+- **A depth limit states what it left out.** The tree says how many nodes
+  it did not carry, so a limited tree is never read as a complete one.
+## Stable targeting
+
+An element can be addressed in three ways: by the numbered action id of the
+current tree, by a CSS selector, or by a role and an accessible name. The
+last two are resolved against a fresh tree, so a target can never be
+answered from a page the browser has already moved on from.
+
+```json
+{"action": "click", "selector": "#sign-in"}
+{"action": "click", "role": "button", "name": "Sign in"}
+{"action": "fill", "role": "textbox", "name": "Email", "value": "a@b.c"}
+```
+
+`browser_act` and `browser_fill_form` take `selector`, or `role` together
+with `name`, instead of `action_id`. The three are mutually exclusive, and
+an action that needs an element fails when none of them is given. With
+`"exact": false` the name is matched as a case-insensitive substring
+instead of exactly.
+
+**Ambiguity is always an error.** A selector that matches two elements
+fails, even when only one of them carries an action id, and the error
+lists what matched. A role and a name that two elements share fails the
+same way. There is no silent first pick.
+
+**A locator is verified, not guessed.** `browser_locator` returns a locator
+for an element of the current tree: an id, a test attribute, an aria label,
+a name, a role and name pair, or a structural path. Every candidate is
+checked against the page, and only one that matches exactly that element
+is reported with `"unique": true`. When none of them does, the result says
+`"unique": false` and reports how many elements the best candidate matches.
+Pass `"require_unique": true` to fail instead of returning such a locator.
+
+**The tree can be searched.** `browser_find` looks for text or a regular
+expression in the current tree, optionally filtered by role, and returns
+the matching lines with their action ids, the total number of matches and
+whether the result was cut short:
+
+```json
+{"query": "Sign in", "role": "button", "limit": 20}
+```
+
+Selector matching reaches the main document and the frames the session
+knows about on Chrome. On Firefox it reaches the top-level document and
+its open shadow roots. A role and a name reaches the whole tree on both
+engines, so it is the way to address an element inside a frame.
+
+## Verification
+
+`browser_verify` answers questions about the page without changing it: no
+focus, no typing, no scrolling. Every call reads the page again, so a tree
+the caller holds from an earlier moment cannot make a check pass. The answer
+holds one verdict per check and no tree.
+
+```json
+{"checks": [
+  {"kind": "visible", "selector": "#status"},
+  {"kind": "text_visible", "text": "Saved"},
+  {"kind": "value", "role": "textbox", "name": "Email", "contains": "@"}
+]}
+```
+
+Each check reports `kind`, `ok` and `detail`. A `visible` check also
+reports `in_viewport`, a `text_visible` check reports `match_count`, and a
+`value` check reports the `value` that was read. The call reports
+`all_ok` for the set.
+
+**What "visible" means.** An element is visible when the page renders it:
+it is connected, it is not hidden by `display: none`, `visibility: hidden`,
+the `hidden` attribute or `aria-hidden="true"`, and it has a non-zero
+layout box. `in_viewport` is reported separately, because an element below
+the fold is visible but off screen. The tool never scrolls, so scrolling to
+an element is the caller's choice.
+
+**Hidden text never counts.** A `text_visible` check searches the visible
+text of a freshly read tree. Text inside a collapsed section or a hidden
+element is not in that tree, so it does not match.
+
+**A wrong target is an error.** A selector that matches more than one
+element fails, and so does a role and a name that two elements share. A
+selector that matches nothing is a failed check, not an error, because the
+page may simply not have that element yet.
+
+**A value check reads the live value.** For an input, a textarea and a
+select it reads the field value, and for a select it also reports the
+selected option text. The comparison is `equals`, `contains`,
+`non_empty` or `regex`.
+
+## Cookies and web storage
+
+`browser_cookies` and `browser_web_storage` read and write the state a page
+keeps between visits. The answers hold the storage as data and no tree.
+
+```json
+{"action": "set", "name": "session", "value": "abc", "same_site": "lax"}
+{"action": "list"}
+{"action": "delete", "name": "session"}
+{"action": "clear"}
+```
+
+Every cookie operation needs an `action`: `list`, `get`, `set`, `delete` or
+`clear`. A `set` takes a `name` and a `value`, and optionally `domain`,
+`path`, `secure`, `http_only`, `same_site` (`strict`, `lax` or `none`),
+`expires` and `url`. The domain defaults to the host of the current page and
+the path to `/`.
+
+**The scope of a clear is the browser context.** `clear` removes every
+cookie of the browser context of the session, not only the cookies of the
+current page. A `delete` removes one cookie by name.
+
+**The scope of web storage is the current origin.** `browser_web_storage`
+takes an `area` (`local` or `session`) and an `action` (`list`, `get`,
+`set`, `delete`, `clear`), plus a `key` and a `value` where they are
+needed. `localStorage` belongs to the origin of the current document, and
+`sessionStorage` belongs to the document itself, so it is per tab.
+
+Cookie values are never written to the metrics trail: the record of a call
+carries the action, not the value.
+
+**The whole state keeps its own tool.** `browser_storage_state` still
+imports and exports the entire cookie and `localStorage` state of a
+session, and it is unchanged.
+## Media, offline and touch emulation
+
+`browser_emulate` configures what the page believes about the device it runs
+on, next to the viewport, timezone, locale, geolocation and permission
+arguments it already took.
+
+| Argument | Values | What the page sees |
+|---|---|---|
+| `color_scheme` | `light`, `dark`, `no-preference` | `(prefers-color-scheme: dark)` or `(prefers-color-scheme: light)`. |
+| `reduced_motion` | `reduce`, `no-preference` | `(prefers-reduced-motion: reduce)`. |
+| `forced_colors` | `active`, `none` | `(forced-colors: active)`. |
+| `offline` | boolean | `navigator.onLine` is `false` and every request fails. |
+| `touch` | boolean | The page runs on a touch device: `(pointer: coarse)` matches and touch events are delivered. |
+| `max_touch_points` | integer, minimum 1 | The number of touch points the page reports. |
+
+**Each call changes the knobs it mentions.** A knob the call does not mention
+keeps the value it had, so setting the color scheme and then the touch
+support does not undo the first call. `no-preference` and `none` clear that
+one override, and `reset: true` clears all of them, the media, offline and
+touch overrides included, alongside the device metrics, geolocation and
+permission overrides.
+
+**`tap`** sends a real touch: a `touchstart` at the point and the matching
+`touchend`. Use it for a page that listens for touch instead of click.
+`browser_act` takes `tap` with a target (`action_id`, `selector`, or `role`
+with `name`) and taps the center of that element; `browser_mouse` takes
+`tap` with `x` and `y` and taps that point of the viewport.
+
+**An offline session fails fast.** `navigator.onLine` reads `false`, a
+`fetch` rejects, and a navigation returns the network reason straight away
+instead of waiting for the settle deadline. An offline session and the
+resource policy or a route mock still compose: a blocked URL and a mocked
+route are answered by flashbrowse, everything else fails at the network
+layer.
+
+**The overrides belong to the browser session, not to the page.** They are
+re-applied when the session switches tabs or opens an isolated context,
+exactly like the stealth script and the blocked URL list. A session that is
+attached to a running browser starts from its configuration.
+
+**Engine support.** Chrome carries every knob and `tap`. Firefox 161 answers
+no WebDriver BiDi command for them: `emulation.setEmulatedMedia`,
+`emulation.setReducedMotion`, `emulation.setOffline`,
+`emulation.setTouchEmulation` and `network.setCacheDisabled` are all
+`unknown command`, and a BiDi touch pointer action fires `pointerdown` and
+`click` but no touch event unless the profile sets
+`dom.w3c_touch_events.enabled=1`, which flashbrowse does not own. So on
+Firefox each knob and `tap` return an explicit "not supported on this
+engine" error instead of doing nothing.
+
+**The touch point count is the one knob Chrome does not always answer.** The
+managed headless Chrome reports `navigator.maxTouchPoints` as 0 with touch
+emulation on, with mobile device metrics and with the `--touch-events`
+launch flag. The session therefore tells the page which count was asked
+for, and `browser_emulate` reads the page back and says what it reports, so
+a caller is never told a count the page does not see. The touch support
+itself is real: `(pointer: coarse)` matches and a `tap` delivers touch
+events.
+
+## Cross-site iframes
+
+A cross-site iframe runs in its own renderer process. The frame tree of the
+page session does not list it, so a walk that starts from that tree can never
+see it. flashbrowse reads such a frame from its own session and splices its
+content under the `<iframe>` element, so the content of a cross-site frame
+has action IDs like any other element, in document order.
+
+The frames of a page are found four ways, and every candidate has to prove it
+belongs to the page:
+
+- the frame tree of the page session, for the frames that share its process,
+- the frame events the page emits (`Page.frameAttached` and its siblings),
+- the target list, where an out-of-process frame is a target of type `iframe`
+  whose id is the frame id,
+- the accessibility tree of the page, where an `<iframe>` element names the
+  frame it owns.
+
+A frame of another page that reaches the walk is dropped without being
+counted: the page session has no owner element for it.
+
+**What the tree says about frames.** A frame the walk could not read, a frame
+beyond the 32 frame cap, a frame that is still loading and a frame that never
+loaded are all stated in the tree, for example:
+
+```
+[flashbrowse: 2 child frame(s) not in this tree (1 could not be read, 0 beyond the 32 frame cap, 1 still loading, 0 empty)]
+```
+
+A frame that has not loaded yet keeps the page from settling, so `browser_open`
+waits for it; the wait is bounded, and a frame that never loads is reported
+instead of being left out in silence.
+
+**Engine support.** A frame only leaves the parent process in a browser with
+renderer process separation: the full Chrome, not the managed
+`chrome-headless-shell`. On a browser without it the frame stays in-process
+and the existing path reads it. `crates/flashbrowse-core/tests/oopif.rs`
+covers the tree, a click, a fill and a select inside a cross-site frame, and
+skips with the name of the browser when the build cannot isolate the frame.
+
+**Getting a build that can isolate a frame.** The managed browser flashbrowse
+installs is `chrome-headless-shell`, which has no renderer process
+separation. Install the full Chrome for Testing build and select it:
+
+```text
+flashbrowse setup --chrome full
+FLASHBROWSE_CHROME_VARIANT=full flashbrowse open https://example.com
+```
+
+`flashbrowse doctor` says which build is in use and measures the separation
+directly: it loads a page whose frame comes from another site and asks the
+browser for its target list. A frame that got its own target was separated.
+When the browser in use cannot separate the frame, the check says so and
+names the build.
 
 ## Tabs, forms, and accessibility trees
 
@@ -208,6 +621,22 @@ unattended:
 Both write the payload to stdout first, so the caller can see what was
 extracted; the exit code is what an unattended workflow reads.
 
+**The coverage floor.** A coverage ratio needs enough text to mean something,
+so the check only applies to a page with at least **30 words** of page text.
+Under that floor `--strict` does not fail on coverage: a page with 12 words is
+exempt, because a ratio over 12 words says nothing about the extraction.
+When `--strict` exempts a page, `dump` says so on stderr, and never on stdout,
+so the payload stays clean for the caller that reads it:
+
+```
+flashbrowse: note: the strict coverage check was skipped: the page has 12 words, fewer than the 30-word floor, so the coverage ratio is not judged. --min-words N sets a floor of its own and applies to this page too.
+```
+
+`--min-words N` is a floor of its own, on the words the payload carries, and
+it applies to a page the coverage floor exempts. A workflow that wants a
+check on a short page asks for `--min-words N` instead of relying on
+`--strict`.
+
 ## URL handling and resource policy
 
 The scheme is optional, like an address bar: `flashbrowse open example.com`
@@ -217,7 +646,14 @@ in practice. An explicit scheme is never rewritten. Anything that cannot be a
 URL (a search query, a bare path) fails with the fix in the message instead of
 a CDP error. `dump` and `bench` resolve the same way. MCP `browser_open`
 resolves the same way too, then still applies its allowlist (`http`, `https`,
-`data`, `about:blank`; `file://` stays CLI-only).
+`data`, `about:blank`).
+
+A `file://` URL is refused on every surface, the CLI and the MCP server alike,
+unless the caller asks for it explicitly with `--allow-file` or
+`FLASHBROWSE_ALLOW_FILE=1`. A local file is a way to read the machine the
+browser runs on, and an agent that can run a shell there can read the file
+anyway, so the rule is one switch everywhere instead of one switch per
+surface. The refusal happens before the browser starts and names the opt-in.
 
 Precedence: `--resource-policy` > `--full-render` / `--text-only` >
 `FLASHBROWSE_RESOURCE_POLICY` > `agent-default`. Conflicting flags fail
@@ -303,16 +739,21 @@ popup open, and the rebuilt tree then describes the page with the popup open.
 This is a behavior change from v1.6.1, where a miss was only written to the
 stderr log and the call still returned a tree.
 
-Two cases do not work, and both are locked by
+One case does not work, and it is locked by
 `crates/flashbrowse-core/tests/select_limitations.rs` so the behaviour cannot
 change silently:
 
 - Options inside a **closed** shadow root: the option search cannot see them,
   so `select` fails with `no option matching ...`. Options inside an **open**
   shadow root do work.
-- An **out-of-process (cross-site)** iframe: its content never enters the
-  accessibility tree, so nothing inside it has an action ID and no action can
-  target it. `Page.getFrameTree` on the main session does not list such a frame.
+
+An **out-of-process (cross-site)** iframe is not a limitation any more. On the
+managed full Chrome build the frame is read from its own session and spliced
+under the owner element, so its content has action IDs and `select` reaches
+the option it names. See [Cross-site iframes](#cross-site-iframes) for what
+that costs: the walk reads at most 32 child frames, and a frame that could not
+be read, one still loading, one that never loaded and one beyond the cap are
+counted and stated in the tree rather than dropped in silence.
 
 A same-host cross-origin iframe is in-process and does work, for `select` and
 for a plain click; `crates/flashbrowse-core/tests/select_cross_origin.rs`
@@ -400,6 +841,67 @@ does not need the API at all: the releases page redirects to the tag it
 shows, so `flashbrowse update` still works on a machine whose anonymous
 limit is used up. When neither path works, the error names the reset time and
 the way out, instead of a bare `403`.
+
+## The browser sandbox
+
+Chrome runs every page in an OS level sandbox, so renderer code that a page
+manages to run cannot reach the rest of the machine. flashbrowse keeps that
+sandbox on. When the sandbox cannot start, Chrome refuses to launch and says
+so:
+
+```
+No usable sandbox!
+```
+
+`--no-sandbox` is a global flag, so every subcommand accepts it, and it
+reaches every path that launches a browser: `open`, `dump`, `bench`, `mcp` and
+`doctor`.
+
+```text
+flashbrowse --no-sandbox open https://example.com
+flashbrowse dump https://example.com --no-sandbox --format markdown
+flashbrowse doctor --no-sandbox
+```
+
+`FLASHBROWSE_NO_SANDBOX=1` does the same for a shell that cannot pass flags.
+The flag wins over the variable: `--no-sandbox=false` keeps the sandbox on
+even when `FLASHBROWSE_NO_SANDBOX=1` is set, and the variable is read only when
+the flag is absent.
+
+`act` attaches to a browser that is already running and launches nothing, so
+the flag changes nothing there. `setup`, `close` and `stats` launch no browser
+either.
+
+`flashbrowse doctor` reads the browser's own error text. A session that failed
+because the sandbox could not start is reported as a sandbox failure, with the
+remedy in the message, instead of the shared library advice that never helps.
+
+Ubuntu 24.04 ships glibc 2.39 and restricts unprivileged user namespaces with
+AppArmor. That restriction, not the glibc version, is what stops the Chrome
+sandbox from starting there: Chrome prints `No usable sandbox!`, and
+`--no-sandbox` is the workaround.
+
+## Local files
+
+A `file://` URL reads a file on the machine the browser runs on. flashbrowse
+refuses it everywhere by default: `open`, `dump`, `bench`, MCP `browser_open`
+and the library all refuse a local file unless the caller opted in.
+
+```text
+flashbrowse --allow-file open file:///tmp/page.html
+flashbrowse --allow-file mcp
+```
+
+`FLASHBROWSE_ALLOW_FILE=1` does the same for a shell that cannot pass flags.
+The flag wins over the variable, so `--allow-file=false` keeps local files
+closed even when the variable is set. The refusal names the opt-in:
+
+```text
+flashbrowse: local files are closed by default: 'file:///tmp/page.html' is a file:// URL; open it with --allow-file or FLASHBROWSE_ALLOW_FILE=1
+```
+
+The opt-in is per invocation. A session file does not carry it, so a stored
+session that is reopened without `--allow-file` refuses a local file again.
 
 ## `flashbrowse doctor`
 

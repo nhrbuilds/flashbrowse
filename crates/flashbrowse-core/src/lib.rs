@@ -45,17 +45,23 @@ pub mod url_norm;
 pub use engine::BrowserEngine;
 #[doc(hidden)]
 pub use flashbrowse_cdp::runtime as async_runtime;
+pub use flashbrowse_tls::has_credentials;
 pub use marks::{MarkBox, MarkTransform, MarkedScreenshot};
 pub use observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 pub use resource_policy::ResourcePolicy;
 pub use session::{
-    BrowserSession, CoreError, DetachedSession, DialogInfo, DialogPolicy, EmulationOptions,
-    EngineDetachedSession, EngineSession, EngineSessionConfig, GeolocationOptions,
-    PdfExportOptions, PdfOptions, ScreenshotOptions, SessionConfig, ViewportOptions, WaitCondition,
-    SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
+    BrowserSession, CheckOutcome, ColorScheme, CookieAction, CookieInfo, CookieSpec, CoreError,
+    DetachedSession, DialogInfo, DialogPolicy, EmulationOptions, EngineDetachedSession,
+    EngineSession, EngineSessionConfig, ForcedColors, GeolocationOptions, LocatorInfo,
+    MediaEmulation, PdfExportOptions, PdfOptions, ReducedMotion, ResolvedTarget, ScreenshotOptions,
+    SessionConfig, StorageAction, StorageArea, Target, TouchEmulation, ValueExpect, VerifyCheck,
+    VerifyKind, VerifyReport, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
+    SCREENSHOT_PREPARE_MS_MAX,
 };
 pub use stealth::StealthProfile;
 pub use tree::{
-    compress_with_options, render, render_nested, ActionMap, CompressOptions, SemanticNode,
+    compress_with_options, render, render_nested, render_nested_with_options, render_with_options,
+    ActionMap, ActionSpaceSnapshot, CompressOptions, GeometryMap, NodeBox, RenderedTree, SearchHit,
+    SearchOptions, SearchResults, SemanticNode, SnapshotMeta, SnapshotOptions, MAX_GEOMETRY_BOXES,
 };
 pub use url_norm::{normalize_url, UrlError};

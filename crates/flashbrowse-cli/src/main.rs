@@ -37,6 +37,7 @@ mod commands;
 mod resource_policy;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use flashbrowse_core::SnapshotOptions;
 use std::path::PathBuf;
 
 fn main() -> std::process::ExitCode {
@@ -153,6 +154,18 @@ fn env_text_only() -> bool {
         .unwrap_or(false)
 }
 
+/// Parse `FLASHBROWSE_WSS_INSECURE` truthy values (`1|true|yes|on`).
+fn env_wss_insecure() -> bool {
+    std::env::var("FLASHBROWSE_WSS_INSECURE")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 #[derive(Debug, Parser)]
 #[command(name = "flashbrowse", version, about)]
 struct Cli {
@@ -167,6 +180,13 @@ struct Cli {
     /// Explicit Firefox path (overrides `FIREFOX_PATH`).
     #[arg(long, global = true, env = "FIREFOX_PATH")]
     firefox_path: Option<PathBuf>,
+
+    /// Which Chromium build to prefer: `shell` (the small headless shell)
+    /// or `full` (the full Chrome for Testing build, which separates a
+    /// cross-site frame into its own process). Env
+    /// `FLASHBROWSE_CHROME_VARIANT` sets it too.
+    #[arg(long, global = true, env = "FLASHBROWSE_CHROME_VARIANT", value_parser = ["shell", "full"])]
+    chrome_variant: Option<String>,
 
     /// Block decorative media in addition to fonts/trackers.
     /// Env `FLASHBROWSE_TEXT_ONLY=1|true|yes` enables it; `0|false|no` disables
@@ -186,6 +206,38 @@ struct Cli {
     /// Stealth User-Agent/platform/Client-Hints profile: `host-native` (default) or `windows`.
     #[arg(long, global = true, default_value = "host-native", value_parser = ["host-native", "windows"])]
     stealth_profile: String,
+
+    /// Extra certificate authorities for an encrypted `wss://` endpoint.
+    ///
+    /// The file is a PEM bundle. The certificates are trusted in addition to
+    /// the system roots and the bundled web roots.
+    #[arg(long, global = true, env = "FLASHBROWSE_WSS_CA_FILE")]
+    wss_ca_file: Option<PathBuf>,
+
+    /// Accept any certificate for an encrypted `wss://` endpoint.
+    ///
+    /// This switches the authentication of the server off, so it belongs to a
+    /// self-signed development endpoint and nowhere else. The endpoint is
+    /// never downgraded to a plain `ws://` connection.
+    #[arg(long, global = true)]
+    wss_insecure: bool,
+
+    /// Disable the browser sandbox (containers, CI, or a host where the
+    /// sandbox cannot start). Env `FLASHBROWSE_NO_SANDBOX=1` does the same,
+    /// and this flag wins over that variable: `--no-sandbox=false` keeps the
+    /// sandbox on even when the variable says otherwise.
+    #[arg(long, global = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    no_sandbox: Option<bool>,
+
+    /// Open a `file://` URL.
+    ///
+    /// Local files are closed by default on every surface, because a
+    /// `file://` URL is a way to read the machine the browser runs on.
+    /// This flag is the explicit opt-in, and it is the same switch for the
+    /// CLI and for the MCP server. Env `FLASHBROWSE_ALLOW_FILE=1` does the
+    /// same.
+    #[arg(long, global = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    allow_file: Option<bool>,
 
     /// Enable debug logging to stderr.
     #[arg(short, long, global = true)]
@@ -237,6 +289,14 @@ enum Commands {
         /// Launch browser with this profile directory.
         #[arg(long)]
         user_data_dir: Option<PathBuf>,
+        /// Append a bounding box to every actionable line, in viewport CSS
+        /// pixels.
+        #[arg(long)]
+        geometry: bool,
+        /// Drop nodes deeper than this level from the tree. The output
+        /// states how many nodes were omitted.
+        #[arg(long)]
+        max_depth: Option<u32>,
     },
     /// Execute a direct action against a persistent tab session.
     Act {
@@ -274,18 +334,36 @@ enum Commands {
         /// words than this. 0 (the default) does not check the size.
         #[arg(long, default_value_t = 0)]
         min_words: usize,
+        /// Append a bounding box to every actionable line, in viewport CSS
+        /// pixels. Only the tree formats carry a tree.
+        #[arg(long)]
+        geometry: bool,
+        /// Drop nodes deeper than this level from the tree. The output
+        /// states how many nodes were omitted, and --strict fails on a
+        /// depth-limited extraction.
+        #[arg(long)]
+        max_depth: Option<u32>,
     },
     /// Run token and latency benchmarks against targets.
     Bench {
         /// URLs to benchmark (defaults to `https://example.com`). The scheme
         /// may be omitted: https is assumed, and local hosts use http.
         urls: Vec<String>,
+        /// Also measure the cost of the opt-in geometry, with sequential
+        /// rebuilds of the same page.
+        #[arg(long)]
+        geometry: bool,
     },
     /// Download managed Chrome-for-Testing (no manual install needed).
     Setup {
         /// Re-download even if already installed.
         #[arg(long)]
         force: bool,
+        /// Which build to download: `shell` (the small headless shell, the
+        /// default) or `full` (the full Chrome for Testing build, which
+        /// separates a cross-site frame into its own process).
+        #[arg(long, default_value = "shell", value_parser = ["shell", "full"])]
+        chrome: String,
     },
     /// Diagnose the environment (Chrome, cache, disk, memory, sessions).
     Doctor {
@@ -337,6 +415,41 @@ fn flag_was_explicit(matches: &clap::ArgMatches, id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The session configuration every browser-launching command shares.
+///
+/// `--no-sandbox` is set here, so every path that launches or attaches a
+/// browser gets it. `None` leaves the decision to `FLASHBROWSE_NO_SANDBOX`,
+/// which the launcher reads when the flag is absent.
+fn build_session_config(
+    cli: &Cli,
+    engine: flashbrowse_core::BrowserEngine,
+    chrome_variant: Option<flashbrowse_cdp::ChromeVariant>,
+    resource_policy: flashbrowse_core::ResourcePolicy,
+    stealth_profile: flashbrowse_core::StealthProfile,
+) -> flashbrowse_core::EngineSessionConfig {
+    flashbrowse_core::EngineSessionConfig {
+        base: flashbrowse_core::SessionConfig {
+            engine,
+            chrome_path: cli.chrome_path.clone(),
+            chrome_variant,
+            resource_policy,
+            stealth_profile,
+            wss_ca_file: cli.wss_ca_file.clone(),
+            wss_insecure: cli.wss_insecure || env_wss_insecure(),
+            // The flag wins over the environment variable: `Some(false)` keeps
+            // the sandbox on even when `FLASHBROWSE_NO_SANDBOX=1` is set.
+            no_sandbox: cli.no_sandbox,
+            // The flag wins over the environment variable, so
+            // `--allow-file=false` keeps local files closed even when
+            // `FLASHBROWSE_ALLOW_FILE=1` is set.
+            allow_file: flashbrowse_core::url_norm::file_urls_allowed(cli.allow_file),
+            ..Default::default()
+        },
+        firefox_path: cli.firefox_path.clone(),
+        ..Default::default()
+    }
+}
+
 async fn run_cli() -> anyhow::Result<()> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
@@ -385,6 +498,15 @@ async fn run_cli() -> anyhow::Result<()> {
         .stealth_profile
         .parse::<flashbrowse_core::StealthProfile>()
         .map_err(|e| anyhow::anyhow!(e))?;
+    // An unknown build name is an error, never a silent fallback to another
+    // browser: the user asked for a build that does not exist.
+    let chrome_variant = match cli.chrome_variant.as_deref() {
+        Some(name) => Some(
+            flashbrowse_cdp::ChromeVariant::parse(name)
+                .ok_or_else(|| anyhow::anyhow!("unknown chrome build '{name}'"))?,
+        ),
+        None => None,
+    };
 
     // Stderr-only logging; stdout stays pure (critical for `mcp`).
     // With `--log-format json` every tracing line is a JSON object too, so a
@@ -443,17 +565,13 @@ async fn run_cli() -> anyhow::Result<()> {
 
     let op_name = command_op_name(&cli.command);
 
-    let base_config = flashbrowse_core::EngineSessionConfig {
-        base: flashbrowse_core::SessionConfig {
-            engine,
-            chrome_path: cli.chrome_path.clone(),
-            resource_policy,
-            stealth_profile,
-            ..Default::default()
-        },
-        firefox_path: cli.firefox_path.clone(),
-        ..Default::default()
-    };
+    let base_config = build_session_config(
+        &cli,
+        engine,
+        chrome_variant,
+        resource_policy,
+        stealth_profile,
+    );
 
     let run = async {
         match cli.command {
@@ -478,12 +596,18 @@ async fn run_cli() -> anyhow::Result<()> {
                 cdp_url,
                 bidi_url,
                 user_data_dir,
+                geometry,
+                max_depth,
             } => {
                 let mut config = base_config;
                 config.base.cdp_url = cdp_url;
                 config.bidi_url = bidi_url;
                 config.base.user_data_dir = user_data_dir;
-                commands::open::run(url, session_id, config).await
+                let options = SnapshotOptions {
+                    geometry,
+                    max_depth,
+                };
+                commands::open::run(url, session_id, options, config).await
             }
             Commands::Act {
                 action_id,
@@ -508,12 +632,44 @@ async fn run_cli() -> anyhow::Result<()> {
                 no_prune,
                 strict,
                 min_words,
-            } => commands::dump::run(url, format, no_prune, strict, min_words, base_config).await,
-            Commands::Bench { urls } => commands::bench::run(urls, base_config).await,
-            Commands::Setup { force } => commands::setup::run(force).await,
+                geometry,
+                max_depth,
+            } => {
+                let options = SnapshotOptions {
+                    geometry,
+                    max_depth,
+                };
+                commands::dump::run(
+                    url,
+                    format,
+                    no_prune,
+                    strict,
+                    min_words,
+                    options,
+                    base_config,
+                )
+                .await
+            }
+            Commands::Bench { urls, geometry } => {
+                commands::bench::run(urls, geometry, base_config).await
+            }
+            Commands::Setup { force, chrome } => {
+                let variant = flashbrowse_cdp::ChromeVariant::parse(&chrome)
+                    .ok_or_else(|| anyhow::anyhow!("unknown chrome build '{chrome}'"))?;
+                commands::setup::run(force, variant).await
+            }
             Commands::Doctor { json } => {
-                let ok =
-                    commands::doctor::run(json, engine, cli.chrome_path, cli.firefox_path).await?;
+                let ok = commands::doctor::run(commands::doctor::DoctorOptions {
+                    json_output: json,
+                    engine,
+                    chrome_path: cli.chrome_path,
+                    firefox_path: cli.firefox_path,
+                    wss_ca_file: cli.wss_ca_file.as_deref(),
+                    wss_insecure: cli.wss_insecure || env_wss_insecure(),
+                    chrome_variant,
+                    no_sandbox: cli.no_sandbox,
+                })
+                .await?;
                 if !ok {
                     std::process::exit(1);
                 }
@@ -594,5 +750,83 @@ fn command_op_name(cmd: &Commands) -> String {
         Commands::Stats { .. } => "stats".into(),
         Commands::Update { .. } => "update".into(),
         Commands::Close { .. } => "close".into(),
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::{build_session_config, Cli};
+    use clap::{CommandFactory, FromArgMatches};
+
+    /// Parse a command line the way `main` does.
+    fn cli_from(args: &[&str]) -> Cli {
+        let matches = Cli::command()
+            .try_get_matches_from(args)
+            .expect("the command line must parse");
+        Cli::from_arg_matches(&matches).expect("the command line must be usable")
+    }
+
+    /// The flag is global, so it has to work on more than one subcommand,
+    /// before the subcommand and after it.
+    #[test]
+    fn the_no_sandbox_flag_is_accepted_on_more_than_one_subcommand() {
+        for args in [
+            vec!["flashbrowse", "--no-sandbox", "open", "https://example.com"],
+            vec!["flashbrowse", "open", "https://example.com", "--no-sandbox"],
+            vec!["flashbrowse", "dump", "https://example.com", "--no-sandbox"],
+            vec!["flashbrowse", "doctor", "--no-sandbox"],
+            vec![
+                "flashbrowse",
+                "bench",
+                "https://example.com",
+                "--no-sandbox",
+            ],
+        ] {
+            let cli = cli_from(&args);
+            assert_eq!(
+                cli.no_sandbox,
+                Some(true),
+                "the flag was not accepted for {args:?}"
+            );
+        }
+    }
+
+    /// An absent flag stays absent, so the environment variable can decide.
+    #[test]
+    fn an_absent_no_sandbox_flag_stays_absent() {
+        let cli = cli_from(&["flashbrowse", "open", "https://example.com"]);
+        assert_eq!(cli.no_sandbox, None);
+    }
+
+    /// An explicit `--no-sandbox=false` is a choice, not an absence, so it
+    /// can turn the sandbox back on.
+    #[test]
+    fn an_explicit_false_is_kept() {
+        let cli = cli_from(&[
+            "flashbrowse",
+            "--no-sandbox=false",
+            "open",
+            "https://example.com",
+        ]);
+        assert_eq!(cli.no_sandbox, Some(false));
+    }
+
+    /// The flag has to reach the configuration every browser-launching
+    /// command shares.
+    #[test]
+    fn the_no_sandbox_flag_reaches_the_session_config() {
+        let cli = cli_from(&["flashbrowse", "--no-sandbox", "open", "https://example.com"]);
+        let config = build_session_config(
+            &cli,
+            flashbrowse_core::BrowserEngine::Chrome,
+            None,
+            flashbrowse_core::ResourcePolicy::AgentDefault,
+            flashbrowse_core::StealthProfile::HostNative,
+        );
+        assert_eq!(
+            config.base.no_sandbox,
+            Some(true),
+            "the flag did not reach the session config"
+        );
     }
 }

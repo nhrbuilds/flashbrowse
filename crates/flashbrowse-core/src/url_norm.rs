@@ -9,8 +9,9 @@
 //! The resolution is deliberately conservative:
 //!
 //! - A URL that already has a scheme we can navigate is returned exactly as
-//!   typed, `file:` included. The MCP allowlist runs on the normalized value,
-//!   so `file://` still reaches it and is still rejected there.
+//!   typed, `file:` included. The local-file policy runs on the normalized
+//!   value, so `file://` still reaches it and is still refused there unless
+//!   the caller opted in.
 //! - A token before the first `:` that is not a scheme but a port is a host.
 //!   `localhost:8099` is the reason this distinction exists: it parses as a
 //!   URI scheme named `localhost`, which is not what the user meant.
@@ -53,6 +54,11 @@ pub enum UrlError {
         /// What to do instead.
         hint: &'static str,
     },
+    /// A `file://` URL without the explicit opt-in.
+    FileNotAllowed {
+        /// The URL that was refused.
+        input: String,
+    },
 }
 
 impl std::fmt::Display for UrlError {
@@ -66,11 +72,61 @@ impl std::fmt::Display for UrlError {
                 KNOWN_SCHEMES.join(", ")
             ),
             Self::NotAUrl { input, hint } => write!(f, "not a URL: '{input}' ({hint})"),
+            Self::FileNotAllowed { input } => write!(
+                f,
+                "local files are closed by default: '{input}' is a file:// URL; \
+                 open it with --allow-file or {ALLOW_FILE_ENV}=1"
+            ),
         }
     }
 }
 
 impl std::error::Error for UrlError {}
+
+/// The environment variable that opens `file://` URLs.
+pub const ALLOW_FILE_ENV: &str = "FLASHBROWSE_ALLOW_FILE";
+
+/// Whether a `file://` URL may be opened.
+///
+/// A `file://` URL is a way to read the machine the browser runs on, so it
+/// is closed by default on every surface: the CLI, the MCP server and the
+/// library. The opt-in is explicit and it is the same switch everywhere:
+/// the `--allow-file` flag, or the `FLASHBROWSE_ALLOW_FILE` environment
+/// variable.
+///
+/// `explicit` is the flag. When the flag was not given, the environment
+/// variable decides; a flag that says `false` keeps local files closed even
+/// when the variable says otherwise.
+pub fn file_urls_allowed(explicit: Option<bool>) -> bool {
+    if let Some(value) = explicit {
+        return value;
+    }
+    std::env::var(ALLOW_FILE_ENV)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Refuse a `file://` URL unless the caller opted in.
+///
+/// The error names the opt-in, so the refusal tells the user how to open
+/// the file rather than only what is wrong with it.
+pub fn check_file_url(url: &str, allowed: bool) -> Result<(), UrlError> {
+    if allowed {
+        return Ok(());
+    }
+    let trimmed = url.trim();
+    if trimmed.to_ascii_lowercase().starts_with("file:") {
+        return Err(UrlError::FileNotAllowed {
+            input: trimmed.to_string(),
+        });
+    }
+    Ok(())
+}
 
 /// Turn user input into a URL `Page.navigate` accepts.
 ///
@@ -370,6 +426,54 @@ mod tests {
             normalize_url("ftp://example.com"),
             Err(UrlError::UnsupportedScheme(_))
         ));
+    }
+
+    #[test]
+    fn file_urls_are_refused_without_the_opt_in() {
+        // The refusal is case-insensitive and ignores surrounding whitespace,
+        // so a caller cannot slip a local file past it with a capital F or a
+        // stray space.
+        for input in [
+            "file:///etc/passwd",
+            "FILE:///etc/passwd",
+            "File:///etc/passwd",
+            "  file:///etc/passwd  ",
+        ] {
+            match check_file_url(input, false) {
+                Err(UrlError::FileNotAllowed { .. }) => {}
+                other => panic!("{input} -> {other:?}"),
+            }
+        }
+        // The error names the opt-in, so the refusal says how to open the
+        // file instead of only what is wrong with it.
+        let message = check_file_url("file:///etc/passwd", false)
+            .expect_err("file url must be refused")
+            .to_string();
+        assert!(message.contains("--allow-file"), "{message}");
+        assert!(message.contains(ALLOW_FILE_ENV), "{message}");
+    }
+
+    #[test]
+    fn other_urls_are_untouched_by_the_local_file_policy() {
+        for input in [
+            "https://example.com",
+            "http://localhost:8099",
+            "data:text/html,<b>hi</b>",
+            "about:blank",
+        ] {
+            assert!(
+                check_file_url(input, false).is_ok(),
+                "{input} must not be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn the_opt_in_opens_local_files() {
+        assert!(check_file_url("file:///etc/passwd", true).is_ok());
+        // The flag wins over the environment variable, in both directions.
+        assert!(file_urls_allowed(Some(true)));
+        assert!(!file_urls_allowed(Some(false)));
     }
 
     #[test]
