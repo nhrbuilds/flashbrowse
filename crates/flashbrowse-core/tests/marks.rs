@@ -23,6 +23,15 @@ const DEEP_BUTTON: (f64, f64, f64, f64) = (100.0, 2000.0, 120.0, 40.0);
 /// Document-space box of the top link in `fixtures/marks.html`.
 const TOP_LINK: (f64, f64, f64, f64) = (20.0, 20.0, 100.0, 30.0);
 
+/// The fixture pages are local files, so the session needs the explicit
+/// local-file opt-in.
+fn local_fixture_config() -> SessionConfig {
+    SessionConfig {
+        allow_file: true,
+        ..Default::default()
+    }
+}
+
 fn fixture_url() -> String {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     format!("file://{}", dir.join("marks.html").display())
@@ -109,7 +118,7 @@ fn action_id_for(tree: &str, role: &str) -> u32 {
 }
 
 async fn open_fixture() -> BrowserSession {
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     session.open(&fixture_url()).await.expect("open");

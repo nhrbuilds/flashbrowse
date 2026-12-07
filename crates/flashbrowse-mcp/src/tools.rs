@@ -59,7 +59,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Target URL. The scheme may be omitted: https is assumed, and local hosts (localhost, 127.0.0.1, LAN addresses) use http. Allowed schemes: http, https, data, about:blank"},
+                    "url": {"type": "string", "description": "Target URL. The scheme may be omitted: https is assumed, and local hosts (localhost, 127.0.0.1, LAN addresses) use http. Allowed schemes: http, https, data, about:blank. A file:// URL is refused unless the server was started with --allow-file"},
                     "text_only": {"type": "boolean", "description": "Legacy: selects text-only resource policy", "default": false},
                     "resource_policy": {"type": "string", "enum": ["agent-default", "text-only", "full-render"], "description": "Network load policy (tree size unchanged); full-render loads images/fonts for faithful screenshots"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},

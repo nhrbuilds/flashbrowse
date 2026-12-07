@@ -22,6 +22,12 @@ pub async fn run(
             return Err(anyhow::anyhow!("{e}"));
         }
     };
+    // A local file is closed by default. The refusal happens before the
+    // browser launches, and it names the opt-in.
+    if let Err(e) = flashbrowse_core::url_norm::check_file_url(&url, config.base.allow_file) {
+        observability::record_op("open", &url, started, None, false, Some(e.to_string()));
+        return Err(anyhow::anyhow!("{e}"));
+    }
     // Validate the session id BEFORE launching the browser: an invalid id must not
     // spawn a persistent browser with no session file to stop it.
     if let Some(id) = session_id.as_deref() {

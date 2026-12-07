@@ -72,6 +72,15 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   recorded in the metrics trail.
 
 ### Changed
+- **Local files are closed by default on every surface.** A `file://` URL reads
+  a file on the machine the browser runs on. The CLI opened one while the MCP
+  server refused it, and that difference protected nothing: an agent with a
+  shell on the same machine can read the file anyway. The policy is now one
+  rule with one opt-in. `--allow-file`, or `FLASHBROWSE_ALLOW_FILE=1`, opens
+  local files on the CLI, on the MCP server and in the library; the flag wins
+  over the variable; the refusal happens before the browser launches and
+  names the opt-in. A CLI or agent workflow that opened a local file now needs
+  the flag.
 - The evaluation harness tracks the tools v1.8.0 ships. It expected the
   eighteen-tool set of v1.7.2, so its end-to-end run failed on a count
   while the tools it used were correct. It now expects the full set.
@@ -200,11 +209,9 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   bullet.
 
 ### Known gaps
-- The CLI opens a `file://` URL and the MCP server refuses it. That is the
-  standing boundary: the MCP server is an agent boundary and takes only
-  `http`, `https`, `data` and `about:blank`, while the CLI runs on the
-  machine of the person who typed the command. The round 4 audit reported
-  the difference; the decision is to keep it.
+- Every issue the four-round audit of v1.7.2 listed is checked against this
+  tree in `docs/verification-v1.8.0.md`, with the code path and the test as
+  the evidence. The issues that are still open are listed there in one place.
 - Firefox answers no WebDriver BiDi command for touch emulation, so
   `browser_emulate` refuses it there with an explicit error instead of
   pretending the page runs on a touch device. The touch support itself is

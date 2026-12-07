@@ -267,6 +267,12 @@ pub enum CoreError {
         /// Why the navigation was refused.
         reason: String,
     },
+    /// A URL the local-file policy refused.
+    ///
+    /// The refusal names the opt-in, so the caller knows how to open the
+    /// file instead of only what is wrong with it.
+    #[error(transparent)]
+    Url(#[from] crate::url_norm::UrlError),
     #[error("unsupported browser engine: {0}")]
     UnsupportedEngine(String),
     /// A Firefox WebDriver BiDi failure. Kept separate from
@@ -379,6 +385,11 @@ pub struct SessionConfig {
     pub wss_insecure: bool,
     /// Root directory allowed for MCP storage-state files.
     pub storage_state_root: Option<PathBuf>,
+    /// Whether a `file://` URL may be opened.
+    ///
+    /// Local files are closed by default on every surface. This is the
+    /// explicit opt-in, set by `--allow-file` or `FLASHBROWSE_ALLOW_FILE=1`.
+    pub allow_file: bool,
     /// Root for MCP upload inputs and browser downloads.
     pub mcp_file_root: Option<PathBuf>,
     /// Stealth User-Agent/platform/Client-Hints profile (`host-native` default).
@@ -1050,6 +1061,12 @@ pub struct CdpSession {
     session_id: String,
     target_id: String,
     resource_policy: ResourcePolicy,
+    /// Whether a `file://` URL may be opened.
+    ///
+    /// Local files are closed by default on every surface. The opt-in is
+    /// explicit and it is the same switch everywhere: the `--allow-file`
+    /// flag, or the `FLASHBROWSE_ALLOW_FILE` environment variable.
+    allow_file: bool,
     /// Serializes temporary faithful-render policy changes and retains the
     /// lock until cancellation cleanup has restored the configured policy.
     faithful_render_lock: Arc<tokio::sync::Mutex<()>>,

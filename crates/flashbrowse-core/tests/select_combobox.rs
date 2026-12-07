@@ -10,13 +10,22 @@ use std::path::PathBuf;
 
 use flashbrowse_core::{BrowserSession, CoreError, SessionConfig};
 
+/// The fixture pages are local files, so the session needs the explicit
+/// local-file opt-in.
+fn local_fixture_config() -> SessionConfig {
+    SessionConfig {
+        allow_file: true,
+        ..Default::default()
+    }
+}
+
 fn fixture_url(name: &str) -> String {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     format!("file://{}", dir.join(name).display())
 }
 
 async fn open(name: &str) -> BrowserSession {
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     session.open(&fixture_url(name)).await.expect("open");
@@ -196,7 +205,7 @@ async fn native_select_dispatches_input_before_change() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
         return;
     }
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     let html = "<html><body><select id='s'>\
@@ -231,7 +240,7 @@ async fn native_select_refuses_a_disabled_option() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
         return;
     }
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     let html = "<html><body><select id='s'>\

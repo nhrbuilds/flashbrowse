@@ -358,6 +358,7 @@ impl BidiSession {
             target_user_context,
             owned_user_context,
             resource_policy: config.resource_policy,
+            allow_file: config.allow_file,
             intercept,
             faithful_render_lock: Arc::new(tokio::sync::Mutex::new(())),
             faithful_render_restore_needed: Arc::new(AtomicBool::new(false)),

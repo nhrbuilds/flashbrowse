@@ -49,7 +49,14 @@ pub async fn run(
         .iter()
         .map(|u| normalize_url(u))
         .collect::<Result<Vec<_>, _>>()
-    {
+        .and_then(|resolved| {
+            // A local file is closed by default, the same as in `open` and
+            // `dump`, and the refusal happens before the browser launches.
+            for url in &resolved {
+                flashbrowse_core::url_norm::check_file_url(url, config.base.allow_file)?;
+            }
+            Ok(resolved)
+        }) {
         Ok(resolved) => resolved,
         Err(e) => {
             // Record the failure like `open` and `dump` do: every operation

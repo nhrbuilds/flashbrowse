@@ -288,6 +288,12 @@ pub(super) struct BidiSession {
     pub(super) target_user_context: Option<String>,
     pub(super) owned_user_context: Option<String>,
     pub(super) resource_policy: ResourcePolicy,
+    /// Whether a `file://` URL may be opened.
+    ///
+    /// Local files are closed by default on every surface. The opt-in is
+    /// explicit and it is the same switch everywhere: the `--allow-file`
+    /// flag, or the `FLASHBROWSE_ALLOW_FILE` environment variable.
+    pub(super) allow_file: bool,
     pub(super) intercept: BidiInterceptController,
     pub(super) faithful_render_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) faithful_render_restore_needed: Arc<AtomicBool>,

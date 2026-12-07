@@ -51,6 +51,10 @@ impl CdpSession {
         ),
         CoreError,
     > {
+        // A local file is refused unless the caller opted in. The refusal
+        // happens before the navigation, so nothing is opened and nothing
+        // is left half-loaded.
+        crate::url_norm::check_file_url(url, self.allow_file)?;
         let _capture_lock = self.lock_faithful_render().await?;
         let t_open = std::time::Instant::now();
         let shadow_enabled = settle_shadow_enabled();

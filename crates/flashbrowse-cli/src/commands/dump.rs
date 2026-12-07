@@ -35,6 +35,12 @@ pub async fn run(
             return Err(anyhow::anyhow!("{e}"));
         }
     };
+    // A local file is closed by default, the same as in `open`. The
+    // refusal happens before the browser launches.
+    if let Err(e) = flashbrowse_core::url_norm::check_file_url(&url, config.base.allow_file) {
+        observability::record_op("dump", &url, started, None, false, Some(e.to_string()));
+        return Err(anyhow::anyhow!("{e}"));
+    }
     let mut session = EngineSession::launch(config).await?;
     session.set_snapshot_options(options);
     let mut markdown_doc = None;

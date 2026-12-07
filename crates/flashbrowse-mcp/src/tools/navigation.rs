@@ -2,6 +2,7 @@ use super::*;
 use flashbrowse_core::observability_session::{
     body_fetch_refusal, refused_browser_owned_header, refused_header_message,
 };
+use flashbrowse_core::url_norm::ALLOW_FILE_ENV;
 
 pub(super) async fn call_navigate(
     arguments: &Value,
@@ -608,19 +609,36 @@ pub(super) async fn call_emulate(
     Ok(ToolResult::text(format!("emulation updated{note}")))
 }
 
-/// MCP URL allowlist (H4 fix): agent boundary must not read local files.
+/// MCP URL allowlist.
+///
 /// Only `http(s)://`, `data:`, and `about:blank` are navigable via MCP.
-/// CLI commands keep full `file://` support (local-user trust boundary).
+/// A `file://` URL is refused here too, because the local-file policy is the
+/// same on every surface: the CLI, this server and the library all refuse
+/// local files unless the caller opted in with `--allow-file` or
+/// `FLASHBROWSE_ALLOW_FILE=1`.
+///
+/// What this allowlist is not: a promise that the MCP server cannot read
+/// local files. It does read local files, for the browser profile and for
+/// the storage-state directory. What it prevents is a `file://` URL being
+/// used to read an arbitrary path through the browser.
 ///
 /// Expects an already-normalized URL: `resolve_mcp_url` adds the scheme for a
 /// bare host first, so the shorthand `example.com` is judged as the
 /// `https://example.com` it becomes rather than rejected for having no scheme.
-pub(super) fn validate_mcp_url(url: &str) -> Result<(), McpError> {
+pub(super) fn validate_mcp_url(url: &str, allow_file: bool) -> Result<(), McpError> {
     let t = url.trim();
     if t.is_empty() {
         return Err(McpError::InvalidParams("url must not be empty".to_string()));
     }
     let lower = t.to_ascii_lowercase();
+    if lower.starts_with("file:") {
+        if allow_file {
+            return Ok(());
+        }
+        return Err(McpError::InvalidParams(format!(
+            "local files are closed by default: '{t}' is a file:// URL; start the server with --allow-file or {ALLOW_FILE_ENV}=1 to open it"
+        )));
+    }
     if lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("data:")
@@ -644,9 +662,9 @@ pub(super) fn validate_mcp_url(url: &str) -> Result<(), McpError> {
 /// Order matters: normalizing first means `example.com` is checked as
 /// `https://example.com`, while `file:///etc/passwd` keeps its scheme and is
 /// still rejected by the allowlist.
-pub(super) fn resolve_mcp_url(raw: &str) -> Result<String, McpError> {
+pub(super) fn resolve_mcp_url(raw: &str, allow_file: bool) -> Result<String, McpError> {
     let url = normalize_url(raw).map_err(|e| McpError::InvalidParams(e.to_string()))?;
-    validate_mcp_url(&url)?;
+    validate_mcp_url(&url, allow_file)?;
     Ok(url)
 }
 
@@ -656,7 +674,7 @@ pub(super) async fn call_open(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let raw = arg_string(arguments, "url")?;
-    let url = resolve_mcp_url(&raw)?;
+    let url = resolve_mcp_url(&raw, default_config.base.allow_file)?;
     let policy = arg_resource_policy(arguments, default_config)?;
     let options = arg_snapshot_options(arguments);
     let mut guard = ensure_session(handle, default_config, policy).await?;

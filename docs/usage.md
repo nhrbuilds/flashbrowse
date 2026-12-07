@@ -32,8 +32,8 @@ flashbrowse update --check           # check only, do not install
 Global flags: `--engine chrome|firefox`, `--chrome-path <p>`,
 `--firefox-path <p>`, `--chrome-variant shell|full`, `--text-only`,
 `--full-render`, `--resource-policy agent-default|text-only|full-render`,
-`--stealth-profile host-native|windows`, `--no-sandbox`, `--verbose`,
-`--log-format text|json`.
+`--stealth-profile host-native|windows`, `--no-sandbox`, `--allow-file`,
+`--verbose`, `--log-format text|json`.
 
 `open` launches a fresh browser on every call, so `--session-id` only keeps that
 browser alive for later `act` calls; it does not make a second `open` reuse it.
@@ -646,7 +646,14 @@ in practice. An explicit scheme is never rewritten. Anything that cannot be a
 URL (a search query, a bare path) fails with the fix in the message instead of
 a CDP error. `dump` and `bench` resolve the same way. MCP `browser_open`
 resolves the same way too, then still applies its allowlist (`http`, `https`,
-`data`, `about:blank`; `file://` stays CLI-only).
+`data`, `about:blank`).
+
+A `file://` URL is refused on every surface, the CLI and the MCP server alike,
+unless the caller asks for it explicitly with `--allow-file` or
+`FLASHBROWSE_ALLOW_FILE=1`. A local file is a way to read the machine the
+browser runs on, and an agent that can run a shell there can read the file
+anyway, so the rule is one switch everywhere instead of one switch per
+surface. The refusal happens before the browser starts and names the opt-in.
 
 Precedence: `--resource-policy` > `--full-render` / `--text-only` >
 `FLASHBROWSE_RESOURCE_POLICY` > `agent-default`. Conflicting flags fail
@@ -873,6 +880,28 @@ Ubuntu 24.04 ships glibc 2.39 and restricts unprivileged user namespaces with
 AppArmor. That restriction, not the glibc version, is what stops the Chrome
 sandbox from starting there: Chrome prints `No usable sandbox!`, and
 `--no-sandbox` is the workaround.
+
+## Local files
+
+A `file://` URL reads a file on the machine the browser runs on. flashbrowse
+refuses it everywhere by default: `open`, `dump`, `bench`, MCP `browser_open`
+and the library all refuse a local file unless the caller opted in.
+
+```text
+flashbrowse --allow-file open file:///tmp/page.html
+flashbrowse --allow-file mcp
+```
+
+`FLASHBROWSE_ALLOW_FILE=1` does the same for a shell that cannot pass flags.
+The flag wins over the variable, so `--allow-file=false` keeps local files
+closed even when the variable is set. The refusal names the opt-in:
+
+```text
+flashbrowse: local files are closed by default: 'file:///tmp/page.html' is a file:// URL; open it with --allow-file or FLASHBROWSE_ALLOW_FILE=1
+```
+
+The opt-in is per invocation. A session file does not carry it, so a stored
+session that is reopened without `--allow-file` refuses a local file again.
 
 ## `flashbrowse doctor`
 

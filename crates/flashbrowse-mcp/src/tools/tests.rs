@@ -85,11 +85,11 @@ async fn invalid_arguments_do_not_create_browser_session() {
 #[test]
 fn bare_host_is_resolved_then_allowed() {
     assert_eq!(
-        resolve_mcp_url("example.com").unwrap(),
+        resolve_mcp_url("example.com", false).unwrap(),
         "https://example.com"
     );
     assert_eq!(
-        resolve_mcp_url("localhost:8099").unwrap(),
+        resolve_mcp_url("localhost:8099", false).unwrap(),
         "http://localhost:8099"
     );
 }
@@ -98,31 +98,52 @@ fn bare_host_is_resolved_then_allowed() {
 fn file_urls_are_still_rejected() {
     // The allowlist runs on the normalized value, so an explicit file
     // scheme survives normalization and is refused here.
-    assert!(resolve_mcp_url("file:///etc/passwd").is_err());
+    assert!(resolve_mcp_url("file:///etc/passwd", false).is_err());
+    // The refusal names the opt-in, so the caller knows how to open the file.
+    let err = resolve_mcp_url("file:///etc/passwd", false).unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("--allow-file"), "{message}");
+    assert!(message.contains("FLASHBROWSE_ALLOW_FILE"), "{message}");
+}
+
+#[test]
+fn file_urls_open_only_with_the_explicit_opt_in() {
+    // The opt-in is the same switch the CLI uses, so the server has to be
+    // started with it: the URL string alone never opens a local file.
+    assert_eq!(
+        resolve_mcp_url("file:///tmp/flashbrowse-opt-in.html", true).unwrap(),
+        "file:///tmp/flashbrowse-opt-in.html"
+    );
+    // The opt-in opens local files only. It does not open any other scheme.
+    assert!(resolve_mcp_url("ftp://example.com", true).is_err());
+    assert!(resolve_mcp_url("javascript:alert(1)", true).is_err());
 }
 
 #[test]
 fn paths_and_schemes_without_a_host_are_rejected() {
     // A bare path never becomes a URL, so it cannot slip through as
     // `https://` + path.
-    assert!(resolve_mcp_url("/etc/passwd").is_err());
-    assert!(resolve_mcp_url("../secret").is_err());
-    assert!(resolve_mcp_url("javascript:alert(1)").is_err());
+    assert!(resolve_mcp_url("/etc/passwd", false).is_err());
+    assert!(resolve_mcp_url("../secret", false).is_err());
+    assert!(resolve_mcp_url("javascript:alert(1)", false).is_err());
 }
 
 #[test]
 fn data_and_about_blank_still_work() {
     assert_eq!(
-        resolve_mcp_url("data:text/html,<b>x</b>").unwrap(),
+        resolve_mcp_url("data:text/html,<b>x</b>", false).unwrap(),
         "data:text/html,<b>x</b>"
     );
-    assert_eq!(resolve_mcp_url("about:blank").unwrap(), "about:blank");
+    assert_eq!(
+        resolve_mcp_url("about:blank", false).unwrap(),
+        "about:blank"
+    );
 }
 
 #[test]
 fn allowlist_still_rejects_other_schemes() {
     // A scheme the allowlist does not know, with a host, is refused.
-    assert!(resolve_mcp_url("ftp://example.com").is_err());
+    assert!(resolve_mcp_url("ftp://example.com", false).is_err());
 }
 
 #[test]

@@ -94,6 +94,15 @@ fn spawn_server_with(html: &str) -> u16 {
     port
 }
 
+/// The fixture pages are local files, so the session needs the explicit
+/// local-file opt-in.
+fn local_fixture_config() -> SessionConfig {
+    SessionConfig {
+        allow_file: true,
+        ..Default::default()
+    }
+}
+
 fn fixture_file_url() -> String {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     format!("file://{}", dir.join("index.html").display())
@@ -250,7 +259,7 @@ async fn screenshot_preserves_the_scroll_position() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let url = format!("file://{}", dir.join("index.html").display());
 
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     session.open(&url).await.expect("open");
@@ -371,7 +380,7 @@ async fn screenshot_timeout_is_capped() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
         return;
     }
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     session.open(&fixture_file_url()).await.expect("open");

@@ -229,6 +229,16 @@ struct Cli {
     #[arg(long, global = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     no_sandbox: Option<bool>,
 
+    /// Open a `file://` URL.
+    ///
+    /// Local files are closed by default on every surface, because a
+    /// `file://` URL is a way to read the machine the browser runs on.
+    /// This flag is the explicit opt-in, and it is the same switch for the
+    /// CLI and for the MCP server. Env `FLASHBROWSE_ALLOW_FILE=1` does the
+    /// same.
+    #[arg(long, global = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    allow_file: Option<bool>,
+
     /// Enable debug logging to stderr.
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -429,6 +439,10 @@ fn build_session_config(
             // The flag wins over the environment variable: `Some(false)` keeps
             // the sandbox on even when `FLASHBROWSE_NO_SANDBOX=1` is set.
             no_sandbox: cli.no_sandbox,
+            // The flag wins over the environment variable, so
+            // `--allow-file=false` keeps local files closed even when
+            // `FLASHBROWSE_ALLOW_FILE=1` is set.
+            allow_file: flashbrowse_core::url_norm::file_urls_allowed(cli.allow_file),
             ..Default::default()
         },
         firefox_path: cli.firefox_path.clone(),

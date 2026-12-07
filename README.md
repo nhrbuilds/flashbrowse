@@ -219,6 +219,38 @@ AppArmor. That restriction, not the glibc version, is what stops the Chrome
 sandbox from starting there: Chrome prints `No usable sandbox!`, and
 `--no-sandbox` is the workaround.
 
+## Local files
+
+A `file://` URL reads a file on the machine the browser runs on, so flashbrowse
+refuses it on every surface: the CLI, the MCP server and the library all
+refuse a local file unless the caller asks for it explicitly.
+
+- `--allow-file`, a global flag that every subcommand accepts.
+- `FLASHBROWSE_ALLOW_FILE=1`, the environment variable, for a shell that
+  cannot pass flags.
+
+The flag wins over the variable: `--allow-file=false` keeps local files closed
+even when `FLASHBROWSE_ALLOW_FILE=1` is set, and the variable is read only when
+the flag is absent. The refusal names the opt-in, so nothing fails silently:
+
+```
+flashbrowse: local files are closed by default: 'file:///tmp/page.html' is a file:// URL; open it with --allow-file or FLASHBROWSE_ALLOW_FILE=1
+```
+
+The MCP server takes the same flag, so a server that must open a local file is
+started with `flashbrowse --allow-file mcp`. There is no separate MCP-only
+switch: the policy is one rule everywhere, because an agent that can run a
+shell on the same machine can read the file anyway, and a rule that only
+applies to one surface stops nothing.
+
+## Verification against the v1.7.2 audit
+
+The four-round audit of v1.7.2 listed 74 issues. Every one of them is
+checked against this tree in
+[docs/verification-v1.8.0.md](docs/verification-v1.8.0.md), with the code path
+and the test as the evidence, and the ones that are still open are listed in
+one place at the end of that document.
+
 ## Build from source
 
 ```sh
@@ -540,7 +572,7 @@ with 0 failures and 0 dependency skips under `FLASHBROWSE_REQUIRE_TEST_DEPS=1`. 
 back from the page, because a successful exit code is not proof the option
 changed; every new test fails against the code it fixes.
 
-The workspace suite stands at 703 passing tests, with 0 failures and 1
+The workspace suite stands at 714 passing tests, with 0 failures and 1
 intentionally ignored CDP documentation example, under
 `FLASHBROWSE_REQUIRE_TEST_DEPS=1` and `FLASHBROWSE_REQUIRE_FIREFOX=1` so no
 browser suite can silently skip. That total was re-measured on 2026-12-07

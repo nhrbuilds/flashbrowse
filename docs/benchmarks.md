@@ -491,34 +491,36 @@ reports a failed check, a locator that is not unique, a cookie that does not
 read back, and a depth-limited tree that does not say what it left out are
 counted as failures.
 
-Chrome: 16,288 tool calls (509 iterations, 9.048 calls/s), **0 errors**,
-`p50 = 3 ms`, `p95 = 1,349 ms`, `max = 1,687 ms`, per-tool drift median
-`1.003x` (worst tool `browser_verify`, the gate metric), leak gate passed
-(steady-state `11,856 kB` -> `8,718 kB`, ratio `0.735`, growth `-3,138 kB`,
-trend `-6,815 kB/h` with `r2 = 0.698` after a 60 s warm-up), Google Chrome
-147.0.7727.116 serving the calls
-([report](../eval/results/soak-v1.8.0-chrome.json)).
+Chrome, measured with the release binary (`ded715af`, see below): 16,544
+tool calls (517 iterations, 9.184 calls/s), **0 errors**, `p50 = 2 ms`,
+`p95 = 1,347 ms`, `max = 1,762 ms`, per-tool drift median `1.000x` (worst tool
+`browser_act`, the gate metric), leak gate passed (steady-state `11,996 kB` ->
+`11,896 kB`, ratio `0.992`, growth `-100 kB`, trend `-207 kB/h` with `r2 =
+0.318` after a 60 s warm-up), Google Chrome 147.0.7727.116 serving the calls
+([report](../eval/results/soak-v1.8.0-chrome.json)). The load average went
+from 2.67 / 3.70 / 5.89 to 5.77 / 4.98 / 4.44 over the run.
 
 Per-tool latency in that run (Chrome 147, `v18` suite, sequential):
 
 | tool | calls | p50 | p95 |
 |---|---|---|---|
-| `browser_open` | 1,018 | 1,361 ms | 1,423 ms |
-| `browser_act` | 1,018 | 65 ms | 90 ms |
-| `browser_mouse` | 2,036 | 46 ms | 176 ms |
-| `browser_verify` | 2,036 | 6 ms | 18 ms |
-| `browser_find` | 1,018 | 0 ms | 1 ms |
-| `browser_locator` | 509 | 2 ms | 5 ms |
-| `browser_cookies` | 2,036 | 1 ms | 3 ms |
-| `browser_web_storage` | 3,054 | 1 ms | 3 ms |
-| `browser_emulate` | 3,563 | 2 ms | 9 ms |
+| `browser_emulate` | 3,619 | 2 ms | 7 ms |
+| `browser_web_storage` | 3,102 | 1 ms | 2 ms |
+| `browser_verify` | 2,068 | 5 ms | 15 ms |
+| `browser_mouse` | 2,068 | 43 ms | 170 ms |
+| `browser_cookies` | 2,068 | 1 ms | 2 ms |
+| `browser_open` | 1,034 | 1,354 ms | 1,387 ms |
+| `browser_find` | 1,034 | 0 ms | 1 ms |
+| `browser_act` | 1,034 | 63 ms | 81 ms |
+| `browser_locator` | 517 | 1 ms | 4 ms |
 
 The open dominates the wall clock because the suite opens the fixture page
 once per iteration and every tool after it works on the page that is already
 open. The new tools are cheap: a tree search, a locator, a verification, a
 cookie read and a storage read are all single-digit milliseconds.
 
-Firefox: 12,425 tool calls (497 iterations, 6.898 calls/s), **0 errors**,
+Firefox, measured with the earlier release binary (`653e2d9b`, see below):
+12,425 tool calls (497 iterations, 6.898 calls/s), **0 errors**,
 `p50 = 3 ms`, `p95 = 1,382 ms`, `max = 3,332 ms`, per-tool drift median
 `0.993x` (worst tool `browser_locator`, the gate metric), leak gate passed
 (steady-state `11,294 kB` -> `9,620 kB`, ratio `0.852`, growth `-1,674 kB`,
@@ -549,7 +551,7 @@ so its load was flat over the run itself. The error count, the drift gate and
 the leak gate do not depend on the load, but the latencies above are
 indicative rather than idle-machine measurements.
 
-Both runs used the same binary, `flashbrowse 1.8.0` with SHA-256
+Both of those runs used the same binary, `flashbrowse 1.8.0` with SHA-256
 `653e2d9bb271df0ae86d906c8c64d00a4685dd266de1b93998fb6e6b355f51b2`.
 Firefox calls fewer tools per iteration (the media, offline and touch calls
 are Chrome-only), which is why its call count is lower at the same duration.
@@ -557,8 +559,23 @@ The `browser_verify` numbers are the honest cost of a check that re-reads the
 page: it is the one tool whose work grows with the page rather than with the
 tree it was given.
 
+**What the last change did to the evidence.** The local-file policy is the
+only code change after that Firefox run. It adds one guard per navigation and
+one global flag, and it touches none of the measured paths. The release
+binary is now SHA-256
+`ded715afa1357fafff8e3d099b15f2cfae238aeece4c8386f25f4bbd03ed1500`. The
+Chrome 30-minute run above was re-measured with that binary and passes every
+gate. The Firefox run with the same binary was **discarded**: it had 0 errors
+and passed the memory gate, but the latency-drift gate failed at `1.387x`
+because another session's Gradle build saturated the host over the run (load
+average 8.13 / 6.13 / 4.91 -> 18.54 / 14.79 / 12.01). Performance measurement
+is paused for this release, so the Firefox and CI-smoke numbers above are the
+last clean measurements, they belong to the earlier binary, and they are kept
+as reliability evidence rather than as a measurement of the shipped binary.
+
 **CI-style 5-minute soak** (the default suite, `example.com`, 200 ms
-interval, release binary): 527 tool calls (173 iterations, 1.752 calls/s), **0
+interval, the earlier release binary `653e2d9b`): 527 tool calls (173
+iterations, 1.752 calls/s), **0
 errors**, `p50 = 46 ms`, `p95 = 1,373 ms`, `max = 1,779 ms`, per-tool drift
 median `1.00x` (worst tool `browser_act`), leak gate passed (steady-state
 `12,082 kB` -> `12,204 kB`, ratio `1.01`), and **0** managed browser process

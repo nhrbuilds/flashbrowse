@@ -23,6 +23,15 @@ fn iterations() -> usize {
         .unwrap_or(25)
 }
 
+/// The fixture pages are local files, so the session needs the explicit
+/// local-file opt-in.
+fn local_fixture_config() -> SessionConfig {
+    SessionConfig {
+        allow_file: true,
+        ..Default::default()
+    }
+}
+
 fn fixture_url(name: &str) -> String {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     format!("file://{}", dir.join(name).display())
@@ -70,7 +79,7 @@ async fn chrome_marked_captures_and_selects_stay_correct_over_many_rounds() {
         return;
     }
     let rounds = iterations();
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = BrowserSession::launch(local_fixture_config())
         .await
         .expect("launch");
     let contexts_before = target::get_browser_contexts(&session.client())

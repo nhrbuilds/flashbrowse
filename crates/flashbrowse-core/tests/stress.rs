@@ -388,16 +388,24 @@ fn without_action_ids(tree: &str) -> String {
     }
     out
 }
+/// The fixture pages are local files, so the session needs the explicit
+/// local-file opt-in.
+fn local_fixture_config() -> SessionConfig {
+    SessionConfig {
+        allow_file: true,
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn stress_no_truncation_across_repeats() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
         return;
     }
     let _turn = BROWSER_TURN.lock().await;
-    let mut session =
-        flashbrowse_core::BrowserSession::launch(flashbrowse_core::SessionConfig::default())
-            .await
-            .expect("launch");
+    let mut session = flashbrowse_core::BrowserSession::launch(local_fixture_config())
+        .await
+        .expect("launch");
 
     // A client-rendered page (hydration happens after load).
     let html = "data:text/html,<html><body><div id=app></div><script>\
