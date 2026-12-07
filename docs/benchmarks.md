@@ -491,11 +491,11 @@ reports a failed check, a locator that is not unique, a cookie that does not
 read back, and a depth-limited tree that does not say what it left out are
 counted as failures.
 
-Chrome: 17,056 tool calls (533 iterations, 9.467 calls/s), **0 errors**,
-`p50 = 1 ms`, `p95 = 1,340 ms`, `max = 1,725 ms`, per-tool drift median
-`1.000x` (worst tool `browser_open`, the gate metric), leak gate passed
-(steady-state `11,908 kB` -> `11,928 kB`, ratio `1.002`, growth `+20 kB`,
-trend `+130 kB/h` with `r2 = 0.207` after a 60 s warm-up), Google Chrome
+Chrome: 16,288 tool calls (509 iterations, 9.048 calls/s), **0 errors**,
+`p50 = 3 ms`, `p95 = 1,349 ms`, `max = 1,687 ms`, per-tool drift median
+`1.003x` (worst tool `browser_verify`, the gate metric), leak gate passed
+(steady-state `11,856 kB` -> `8,718 kB`, ratio `0.735`, growth `-3,138 kB`,
+trend `-6,815 kB/h` with `r2 = 0.698` after a 60 s warm-up), Google Chrome
 147.0.7727.116 serving the calls
 ([report](../eval/results/soak-v1.8.0-chrome.json)).
 
@@ -503,28 +503,28 @@ Per-tool latency in that run (Chrome 147, `v18` suite, sequential):
 
 | tool | calls | p50 | p95 |
 |---|---|---|---|
-| `browser_open` | 1,066 | 1,342 ms | 1,349 ms |
-| `browser_act` | 1,066 | 61 ms | 64 ms |
-| `browser_mouse` | 2,132 | 31 ms | 167 ms |
-| `browser_verify` | 2,132 | 4 ms | 5 ms |
-| `browser_find` | 1,066 | 0 ms | 1 ms |
-| `browser_locator` | 533 | 1 ms | 2 ms |
-| `browser_cookies` | 2,132 | 0 ms | 1 ms |
-| `browser_web_storage` | 3,198 | 0 ms | 1 ms |
-| `browser_emulate` | 3,731 | 1 ms | 3 ms |
+| `browser_open` | 1,018 | 1,361 ms | 1,423 ms |
+| `browser_act` | 1,018 | 65 ms | 90 ms |
+| `browser_mouse` | 2,036 | 46 ms | 176 ms |
+| `browser_verify` | 2,036 | 6 ms | 18 ms |
+| `browser_find` | 1,018 | 0 ms | 1 ms |
+| `browser_locator` | 509 | 2 ms | 5 ms |
+| `browser_cookies` | 2,036 | 1 ms | 3 ms |
+| `browser_web_storage` | 3,054 | 1 ms | 3 ms |
+| `browser_emulate` | 3,563 | 2 ms | 9 ms |
 
 The open dominates the wall clock because the suite opens the fixture page
 once per iteration and every tool after it works on the page that is already
 open. The new tools are cheap: a tree search, a locator, a verification, a
 cookie read and a storage read are all single-digit milliseconds.
 
-Firefox: 12,850 tool calls (514 iterations, 7.132 calls/s), **0 errors**,
-`p50 = 2 ms`, `p95 = 1,367 ms`, `max = 3,351 ms`, per-tool drift median
-`1.000x` (worst tool `browser_open`, the gate metric), leak gate passed
-(steady-state `12,240 kB` -> `12,352 kB`, ratio `1.009`, growth `+112 kB`,
-trend `+359 kB/h` with `r2 = 0.632` after a 60 s warm-up), Mozilla Firefox
+Firefox: 12,425 tool calls (497 iterations, 6.898 calls/s), **0 errors**,
+`p50 = 3 ms`, `p95 = 1,382 ms`, `max = 3,332 ms`, per-tool drift median
+`0.993x` (worst tool `browser_locator`, the gate metric), leak gate passed
+(steady-state `11,294 kB` -> `9,620 kB`, ratio `0.852`, growth `-1,674 kB`,
+trend `-2,622 kB/h` with `r2 = 0.188` after a 60 s warm-up), Mozilla Firefox
 161.0 serving the calls ([report](../eval/results/soak-v1.8.0-firefox.json)).
-The Firefox managed-browser RSS fell from `975,368 kB` to `899,376 kB` over
+The Firefox managed-browser RSS fell from `695,300 kB` to `510,420 kB` over
 the run; that is the browser process tree, not flashbrowse, and the soak
 report records it as informational.
 
@@ -532,25 +532,25 @@ Per-tool latency in the Firefox run (`v18` suite, sequential):
 
 | tool | calls | p50 | p95 |
 |---|---|---|---|
-| `browser_open` | 1,028 | 1,368 ms | 1,380 ms |
-| `browser_act` | 514 | 77 ms | 82 ms |
-| `browser_mouse` | 2,056 | 39 ms | 215 ms |
-| `browser_verify` | 1,542 | 8 ms | 15 ms |
-| `browser_emulate` | 1,028 | 18 ms | 20 ms |
-| `browser_locator` | 514 | 2 ms | 4 ms |
-| `browser_cookies` | 2,056 | 1 ms | 1 ms |
-| `browser_web_storage` | 3,084 | 1 ms | 1 ms |
-| `browser_find` | 1,028 | 0 ms | 1 ms |
+| `browser_open` | 994 | 1,389 ms | 1,452 ms |
+| `browser_act` | 497 | 81 ms | 116 ms |
+| `browser_mouse` | 1,988 | 43 ms | 229 ms |
+| `browser_verify` | 1,491 | 10 ms | 27 ms |
+| `browser_emulate` | 994 | 19 ms | 24 ms |
+| `browser_locator` | 497 | 2 ms | 5 ms |
+| `browser_cookies` | 1,988 | 1 ms | 2 ms |
+| `browser_web_storage` | 2,982 | 1 ms | 3 ms |
+| `browser_find` | 994 | 0 ms | 1 ms |
 
 Neither 30-minute run was on an idle machine. The Chrome run started at a
-load average of 5.01 / 5.26 / 5.46 and ended at 2.72 / 2.37 / 2.76. The
-Firefox run started at 2.52 / 2.41 / 2.74 and ended at 2.84 / 2.88 / 2.88, so
-its load was flat. The error count, the drift gate and the leak gate do not
-depend on the load, but the latencies above are indicative rather than
-idle-machine measurements.
+load average of 1.65 / 2.05 / 4.54 and ended at 6.38 / 6.89 / 5.17. The
+Firefox run started at 2.29 / 14.27 / 24.04 and ended at 2.49 / 2.84 / 5.77,
+so its load was flat over the run itself. The error count, the drift gate and
+the leak gate do not depend on the load, but the latencies above are
+indicative rather than idle-machine measurements.
 
 Both runs used the same binary, `flashbrowse 1.8.0` with SHA-256
-`a82d8323711d9069ab0a1a38870f09f09be8965ad1fdbf97411b8a2622761c44`.
+`653e2d9bb271df0ae86d906c8c64d00a4685dd266de1b93998fb6e6b355f51b2`.
 Firefox calls fewer tools per iteration (the media, offline and touch calls
 are Chrome-only), which is why its call count is lower at the same duration.
 The `browser_verify` numbers are the honest cost of a check that re-reads the
@@ -558,10 +558,10 @@ page: it is the one tool whose work grows with the page rather than with the
 tree it was given.
 
 **CI-style 5-minute soak** (the default suite, `example.com`, 200 ms
-interval, release binary): 558 tool calls (183 iterations, 1.85 calls/s), **0
-errors**, `p50 = 42 ms`, `p95 = 1,349 ms`, `max = 1,871 ms`, per-tool drift
+interval, release binary): 527 tool calls (173 iterations, 1.752 calls/s), **0
+errors**, `p50 = 46 ms`, `p95 = 1,373 ms`, `max = 1,779 ms`, per-tool drift
 median `1.00x` (worst tool `browser_act`), leak gate passed (steady-state
-`12,140 kB` -> `10,700 kB`, ratio `0.881`), and **4** managed browser process
+`12,082 kB` -> `12,204 kB`, ratio `1.01`), and **0** managed browser process
 lines still present at exit (informational, as the report states)
 ([report](../eval/results/soak-v1.8.0-smoke.json)).
 

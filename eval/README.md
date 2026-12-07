@@ -72,7 +72,7 @@ are marked withdrawn and must not be used for comparisons.
   open and act (`browser_open`/`browser_act` or `playwright_open`/`playwright_act`).
 - `--exclude-tools <csv>`: comma-separated tool names to omit (default
   `browser_evaluate`, so UI tasks cannot bypass the interface via arbitrary JS;
-  pass `""` to expose all 18 MCP tools).
+  pass `""` to expose every MCP tool).
 - `--max-turns <n>`: overrides task-level `max_turns` when specified explicitly.
 - `--exclude-tools <csv>`: explicit names must exist in the selected backend's
   tool list; unknown names fail before the episode starts. Each model tool call

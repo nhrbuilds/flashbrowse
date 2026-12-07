@@ -29,7 +29,8 @@ const PAGE: &str = r#"<!doctype html><html><head><title>Markdown structure</titl
 <tr><td>Gamma</td><td>third</td></tr></tbody></table>
 <p><img src="/pic.png" alt="A picture of a cat"></p>
 <p><ruby>漢字<rt>kanji</rt></ruby></p>
-<form><label>Name <input name="name"></label></form>
+<p>Prefix <label>Nickname</label> Suffix</p>
+<form><label>Nickname <input name="name"></label></form>
 </body></html>"#;
 
 /// Serve the fixture on a throwaway port.
@@ -110,7 +111,24 @@ async fn the_markdown_keeps_the_structure_of_the_page() {
         md.contains("漢字(kanji)"),
         "the ruby text and its annotation run into each other:\n{md}"
     );
-    assert!(md.contains("Name"), "the form label is gone:\n{md}");
+    // The label is its own box in the page, so its text is a word of its
+    // own. It must not run into the text before it or after it. The word
+    // "Name" cannot be the probe here, because the table header above
+    // carries it too.
+    assert!(
+        md.contains("Prefix Nickname Suffix"),
+        "the label runs into the text around it:\n{md}"
+    );
+    assert!(
+        !md.contains("PrefixNickname") && !md.contains("NicknameSuffix"),
+        "the label runs into the text around it:\n{md}"
+    );
+    // The marker that keeps a label apart is a private use character. It
+    // is a placeholder, so it must never reach the output.
+    assert!(
+        !md.contains('\u{E002}'),
+        "a label marker leaked into the markdown:\n{md}"
+    );
 
     // Every row of the table carries the same number of cells, so the
     // table is readable.

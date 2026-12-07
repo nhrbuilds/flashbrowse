@@ -139,6 +139,39 @@ async fn an_oversized_value_is_refused_and_a_too_large_frame_is_answered() {
         "the oversized value was not refused with a clear error: {refused}"
     );
 
+    // 1b. A value of exactly the limit reaches the session and is taken,
+    // and one byte over the limit is refused. The boundary is where the
+    // session says it is, not somewhere near it.
+    let at_limit = "z".repeat(flashbrowse_core::session::limits::MAX_REQUEST_BYTES);
+    let accepted = roundtrip(
+        &mut client_out,
+        &mut client_lines,
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_act","arguments":{"action":"fill","action_id":1,"value":at_limit}}}),
+    )
+    .await;
+    assert_eq!(
+        accepted["id"],
+        serde_json::json!(4),
+        "the request at the limit was not answered: {accepted}"
+    );
+    assert!(
+        accepted.get("error").is_none(),
+        "a value of exactly the limit must be taken: {accepted}"
+    );
+
+    let over_limit = "z".repeat(flashbrowse_core::session::limits::MAX_REQUEST_BYTES + 1);
+    let refused_again = roundtrip(
+        &mut client_out,
+        &mut client_lines,
+        serde_json::json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"browser_act","arguments":{"action":"fill","action_id":1,"value":over_limit}}}),
+    )
+    .await;
+    assert_eq!(refused_again["id"], serde_json::json!(5));
+    assert!(
+        tool_text(&refused_again).contains("too large"),
+        "a value one byte over the limit must be refused: {refused_again}"
+    );
+
     // 2. A frame that is larger than the transport carries is answered on
     // the request the caller sent, so the reply names its id.
     let giant = "y".repeat(4 * 1024 * 1024);

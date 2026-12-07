@@ -119,6 +119,23 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   table is a Markdown table with a separator row and rows of equal width,
   an image keeps its alt text, the ruby text and its annotation are apart,
   and a form label is apart from its field.
+- **The coverage report names the right words.** The Markdown and the page
+  text can draw the word boundaries in different places: the browser reads
+  a ruby annotation as one word and the Markdown carries it as two, and a
+  label is one word to the browser and two to the Markdown. A page word
+  that the Markdown carries as a run of neighbouring words is carried, so
+  it is no longer reported as missing. Two runs cannot claim the same
+  words, and a run never joins two lines, so a run cannot carry a word
+  that the Markdown does not have.
+- **A label is a word of its own.** The text of a label used to run into
+  the text around it, so `<p>Prefix<label>Tag</label></p>` came out as
+  `PrefixTag`. A label is now separated from the text around it by
+  exactly one space, on both sides.
+- **A run of words stays where it belongs.** A page word that the Markdown
+  carries as a run of neighbouring words is carried, because the browser
+  glues words that the Markdown keeps apart. The run stays inside one line
+  and inside one table cell, so it cannot join two unrelated blocks or two
+  cells of a row, and two runs never claim the same words.
 - **The stealth script does not fight the browser.** `navigator.plugins` and
   `navigator.mimeTypes` carry the `PluginArray` and `MimeTypeArray` tags
   instead of being plain arrays, the `webdriver` property is removed from

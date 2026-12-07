@@ -540,7 +540,7 @@ with 0 failures and 0 dependency skips under `FLASHBROWSE_REQUIRE_TEST_DEPS=1`. 
 back from the page, because a successful exit code is not proof the option
 changed; every new test fails against the code it fixes.
 
-The workspace suite stands at 694 passing tests, with 0 failures and 1
+The workspace suite stands at 703 passing tests, with 0 failures and 1
 intentionally ignored CDP documentation example, under
 `FLASHBROWSE_REQUIRE_TEST_DEPS=1` and `FLASHBROWSE_REQUIRE_FIREFOX=1` so no
 browser suite can silently skip. That total was re-measured on 2026-12-07
