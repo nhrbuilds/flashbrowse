@@ -206,7 +206,10 @@ certificate is optional polish (and costs ~$200/yr).
 - Stealth: defeats naive bot checks only. Not undetectable against Canvas/Audio/fingerprinting.
 - MCP `browser_open` is URL-allowlisted (`http/https/data/about`) by design.
 - `select` matches visible text or value; virtualized/complex widgets may need `press_key` fallback.
-- Markdown extraction is lightweight (not full Readability) - tables/iframes partial.
+- Markdown extraction is lightweight (not full Readability). It keeps the
+  emphasis, the rules, the quotes, the ordered list numbering, the tables, the
+  images with their alt text, the ruby and the form labels, but it is not a
+  readability score and it does not reorder the page for a reader.
 - The MCP server is deliberately **serial** (one tool call at a time). It is
   not built for concurrent agents sharing one server; give each agent its
   own `flashbrowse mcp` process.

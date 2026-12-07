@@ -540,11 +540,15 @@ with 0 failures and 0 dependency skips under `FLASHBROWSE_REQUIRE_TEST_DEPS=1`. 
 back from the page, because a successful exit code is not proof the option
 changed; every new test fails against the code it fixes.
 
-The workspace suite stands at 396 passing tests, with 0 failures and 1
+The workspace suite stands at 694 passing tests, with 0 failures and 1
 intentionally ignored CDP documentation example, under
 `FLASHBROWSE_REQUIRE_TEST_DEPS=1` and `FLASHBROWSE_REQUIRE_FIREFOX=1` so no
-browser suite can silently skip. That total was re-measured on 2026-12-04
-against Chrome 147.0.7727.116 and Firefox 161.0, with no environment skip lines.
+browser suite can silently skip. That total was re-measured on 2026-12-07
+against Chrome 147.0.7727.116 and Firefox 161.0, with no environment skip lines. The
+v1.8.0 work contributes the rest: the navigation staleness checks on both engines,
+the session-scoped action id spaces, the stealth shape, the request size limits,
+the Markdown structure, the actionability guards, the popup tracking and the
+oversized MCP frame, plus the Firefox and MCP suites that cover them.
 The v1.7.0 work contributes: set-of-marks geometry and compositing (12 unit, 8
 Chrome integration, 1 Firefox, 1 MCP end-to-end), framework combobox `select`
 (12 Chrome integration, 2 Firefox), transport fault injection (4), page-level fault
@@ -555,7 +559,7 @@ Firefox). Six further tests cover a browser-level contenteditable guard (1), a
 `bench` smoke test (1), cross-origin in-process iframe `select` and `click` (2),
 and the two locked limitations, closed shadow root and out-of-process frame
 (2). The remainder over the 274-test v1.6.0 baseline is the Firefox BiDi engine
-suites. Formatting and Clippy pass, and `cd eval && npm test` passes 31 of 31.
+suites. Formatting and Clippy pass, and `cd eval && npm test` passes 38 of 38.
 
 ### Firefox BiDi measurements
 

@@ -37,6 +37,12 @@ function makeMockMcpTools() {
     "browser_contexts",
     "browser_emulate",
     "browser_pdf",
+    "browser_mouse",
+    "browser_locator",
+    "browser_find",
+    "browser_verify",
+    "browser_cookies",
+    "browser_web_storage",
   ];
 
   return names.map((name) => ({
@@ -61,16 +67,16 @@ test("mapMcpToolsToOpenAi supports full, minimal, and excludeTools", () => {
   const mcpTools = makeMockMcpTools();
 
   const defFull = mapMcpToolsToOpenAi(mcpTools);
-  assert.equal(defFull.tools.length, 17);
+  assert.equal(defFull.tools.length, 23);
   assert.equal(defFull.exposedToolNames.includes("browser_evaluate"), false);
   assert.ok(defFull.toolSchemaChars > 100);
 
-  const all18 = mapMcpToolsToOpenAi(mcpTools, {
+  const all24 = mapMcpToolsToOpenAi(mcpTools, {
     toolSet: "full",
     excludeTools: [],
   });
-  assert.equal(all18.tools.length, 18);
-  assert.ok(all18.exposedToolNames.includes("browser_evaluate"));
+  assert.equal(all24.tools.length, 24);
+  assert.ok(all24.exposedToolNames.includes("browser_evaluate"));
 
   const min = mapMcpToolsToOpenAi(mcpTools, { toolSet: "minimal" });
   assert.deepEqual(min.exposedToolNames, ["browser_open", "browser_act"]);
@@ -79,7 +85,7 @@ test("mapMcpToolsToOpenAi supports full, minimal, and excludeTools", () => {
     () => mapMcpToolsToOpenAi(mcpTools, { toolSet: "bogus" }),
     /unknown --tool-set/,
   );
-  const emulate = all18.tools.find((tool) => tool.function.name === "browser_emulate");
+  const emulate = all24.tools.find((tool) => tool.function.name === "browser_emulate");
   assert.equal(emulate.function.parameters.properties.reset.type, "boolean");
   assert.throws(
     () => mapMcpToolsToOpenAi(mcpTools, { excludeTools: ["browser_missing"], strictExclusions: true }),

@@ -72,6 +72,9 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   recorded in the metrics trail.
 
 ### Changed
+- The evaluation harness tracks the tools v1.8.0 ships. It expected the
+  eighteen-tool set of v1.7.2, so its end-to-end run failed on a count
+  while the tools it used were correct. It now expects the full set.
 - `flashbrowse doctor` reports which Chrome build is in use and measures
   whether it separates a cross-site frame, by loading a page whose frame
   comes from another site and asking the browser for its target list.
