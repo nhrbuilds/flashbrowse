@@ -128,6 +128,23 @@ pub async fn run(
     // an unattended workflow reads.
     let mut failures: Vec<String> = Vec::new();
     if let Some(doc) = &markdown_doc {
+        // A page with fewer words than the coverage floor is exempt from the
+        // strict coverage check: too little text to judge a ratio on. The
+        // exemption is reported, because a caller that asked for a check and
+        // got none has to know that.
+        // The ratio is not judged at all under the floor, so the note
+        // does not depend on the ratio: the check was skipped, and a caller
+        // that asked for it has to know that it got none.
+        if strict
+            && doc.coverage.browser_words > 0
+            && doc.coverage.browser_words < flashbrowse_core::markdown::COVERAGE_MIN_WORDS
+        {
+            crate::write_stderr(format_args!(
+                "flashbrowse: note: the strict coverage check was skipped: the page has {} words, fewer than the {}-word floor, so the coverage ratio is not judged. --min-words N sets a floor of its own and applies to this page too.",
+                doc.coverage.browser_words,
+                flashbrowse_core::markdown::COVERAGE_MIN_WORDS
+            ));
+        }
         if strict && doc.coverage.should_warn() {
             failures.push(format!(
                 "the payload covers {:.1}% of the page text",

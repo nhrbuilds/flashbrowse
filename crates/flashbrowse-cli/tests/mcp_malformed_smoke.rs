@@ -38,15 +38,20 @@ fn malformed_input_and_invalid_params_do_not_kill_mcp_binary() {
     let parse_err = send_and_read("{not valid json");
     assert_eq!(parse_err["error"]["code"], -32700);
 
-    // 2. An oversized frame is rejected without losing the next frame.
-    let oversized = "x".repeat(1024 * 1024 + 1);
+    // 2. A frame that is larger than the transport carries is rejected
+    // without losing the next frame. The cap is larger than the largest
+    // value a session accepts, so a request with a large value reaches the
+    // session and is refused there with an error that names the request.
+    let oversized = "x".repeat(1024 * 1024 + 64 * 1024 + 1);
     let too_large = send_and_read(&oversized);
     assert_eq!(too_large["error"]["code"], -32700);
     assert_eq!(too_large["error"]["message"], "Parse error: line too large");
 
-    // 3. Non-object JSON -> -32700 parse error, server stays alive.
+    // 3. A JSON array -> -32600 invalid request. The MCP protocol dropped
+    // batch requests, so an array is refused instead of being answered as
+    // a batch. The server stays alive.
     let bad_req = send_and_read("[1, 2, 3]");
-    assert_eq!(bad_req["error"]["code"], -32700);
+    assert_eq!(bad_req["error"]["code"], -32600);
 
     let deep = format!(
         r#"{{"jsonrpc":"2.0","id":9,"method":"ping","params":{}0{}}}"#,

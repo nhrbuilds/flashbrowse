@@ -152,12 +152,23 @@ fn rewrite_ua_os(ua: &str, target_os: &str) -> String {
 
 /// Full stealth payload - passed as `Page.addScriptToEvaluateOnNewDocument { source }`.
 pub const STEALTH_SCRIPT: &str = r#"(() => {
-  // 1. webdriver: try to remove, fall back to undefined. Each block is
-  // isolated so one failure cannot disable the rest (H9/M9).
+  // 1. webdriver: the property lives on Navigator.prototype, so it is
+  // removed there. A detector that looks at the prototype descriptor
+  // finds nothing, and 'webdriver' in navigator is false as well.
+  // Each block is isolated so one failure cannot disable the rest (H9/M9).
   try {
-    delete navigator.webdriver;
-    if (navigator.webdriver === undefined) { /* gone - nothing more */ }
-    Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => undefined });
+    let removed = false;
+    try { removed = delete Navigator.prototype.webdriver; } catch (_) {}
+    if (!removed) {
+      const descriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver');
+      if (descriptor && descriptor.configurable) {
+        removed = delete Navigator.prototype.webdriver;
+      }
+    }
+    if (!removed) {
+      try { delete navigator.webdriver; } catch (_) {}
+      Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => undefined });
+    }
   } catch (_) {}
 
   // 2. Mock window.chrome runtime
@@ -172,30 +183,64 @@ pub const STEALTH_SCRIPT: &str = r#"(() => {
     }
   } catch (_) {}
 
-  // 3. Normalize plugins / mimeTypes (best-effort PluginArray shape)
+  // 3. Normalize plugins / mimeTypes.
+  // The shape is the one of a real browser: a plain array would report
+  // '[object Array]' and Array.isArray would be true, which is a signal
+  // of its own. The objects carry the PluginArray / MimeTypeArray tag and
+  // the item() and namedItem() methods of the real thing.
   try {
-    const plugins = Object.freeze([
-      { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-      { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbpisiamfdolgcggjagofn', description: '' }
-    ]);
-    const mimeTypes = Object.freeze([
-      { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }
-    ]);
+    const pluginArray = () => {
+      const list = [
+        { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+        { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbpisiamfdolgcggjagofn', description: '' }
+      ];
+      const target = { length: list.length };
+      Object.defineProperty(target, Symbol.toStringTag, { value: 'PluginArray', configurable: true });
+      list.forEach((plugin, index) => { target[index] = plugin; target[plugin.name] = plugin; });
+      target.item = function (index) { return this[index] === undefined ? null : this[index]; };
+      target.namedItem = function (name) { return this[name] === undefined ? null : this[name]; };
+      target.refresh = function () {};
+      return Object.freeze(target);
+    };
+    const mimeTypeArray = () => {
+      const list = [
+        { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }
+      ];
+      const target = { length: list.length };
+      Object.defineProperty(target, Symbol.toStringTag, { value: 'MimeTypeArray', configurable: true });
+      list.forEach((mime, index) => { target[index] = mime; target[mime.type] = mime; });
+      target.item = function (index) { return this[index] === undefined ? null : this[index]; };
+      target.namedItem = function (type) { return this[type] === undefined ? null : this[type]; };
+      return Object.freeze(target);
+    };
+    const plugins = pluginArray();
+    const mimeTypes = mimeTypeArray();
     Object.defineProperty(navigator, 'plugins', { configurable: true, get: () => plugins });
     Object.defineProperty(navigator, 'mimeTypes', { configurable: true, get: () => mimeTypes });
   } catch (_) {}
 
   // 4. Normalize languages / locale / platform / vendor / CPU signals
   try {
-    Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US', 'en'] });
-    Object.defineProperty(navigator, 'language', { configurable: true, get: () => 'en-US' });
+    // The locale and the touch points belong to the browser, not to the
+    // page. A session that emulates a locale or a touch device sets them
+    // through the browser, so they are only filled in when the browser
+    // does not report them at all. Overriding them here would undo the
+    // emulation the caller asked for.
+    if (!navigator.languages) {
+      Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US', 'en'] });
+    }
+    if (!navigator.language) {
+      Object.defineProperty(navigator, 'language', { configurable: true, get: () => 'en-US' });
+    }
     Object.defineProperty(navigator, 'platform', { configurable: true, get: () => 'Win32' });
     Object.defineProperty(navigator, 'vendor', { configurable: true, get: () => 'Google Inc.' });
     Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, get: () => 8 });
     if ('deviceMemory' in navigator) {
       Object.defineProperty(navigator, 'deviceMemory', { configurable: true, get: () => 8 });
     }
-    Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 0 });
+    if (navigator.maxTouchPoints === undefined) {
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 0 });
+    }
   } catch (_) {}
 
   // 5. Permissions query (bound receiver - fixes Illegal Invocation)
@@ -280,10 +325,12 @@ mod tests {
     #[test]
     fn script_contains_key_evasions() {
         for needle in [
-            "navigator, 'webdriver'",
+            "Navigator.prototype.webdriver",
             "window.chrome",
             "navigator, 'plugins'",
             "navigator, 'languages'",
+            "PluginArray",
+            "MimeTypeArray",
             "permissions.query",
             "getParameter",
         ] {

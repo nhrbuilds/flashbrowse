@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::{document_block, shift_tree_into_block};
 
 impl BidiSession {
     pub(in crate::session) async fn raw_ax_nodes(&self) -> Result<Vec<AXNode>, CoreError> {
@@ -24,7 +25,23 @@ impl BidiSession {
                 return Err(error);
             }
         };
-        let (nodes, map) = compress(&raw);
+        let (mut nodes, mut map) = compress(&raw);
+        // Every document has its own block of action IDs, so an ID from an
+        // earlier document cannot resolve to an element of this one.
+        let (_, offset) = document_block(
+            &mut self.action_space,
+            &mut self.document_keyer,
+            &self.driver,
+            &self.url,
+        )
+        .await?;
+        shift_tree_into_block(
+            &mut self.action_space,
+            offset,
+            &mut nodes,
+            &mut map,
+            &mut HashMap::new(),
+        )?;
         let rendered = render_nested(&self.title, &self.url, &nodes);
         self.action_labels = build_action_labels(&nodes);
         self.last_nodes = nodes;
@@ -94,7 +111,15 @@ impl BidiSession {
         }
     }
 
+    /// A disabled control takes no click, so the click is refused before
+    /// it is dispatched instead of being reported as a success that changed
+    /// nothing.
     pub(in crate::session) async fn click(&mut self, action_id: u32) -> Result<String, CoreError> {
+        let backend = *self
+            .action_map
+            .get(&action_id)
+            .ok_or(CoreError::ActionNotFound(action_id))?;
+        self.precheck_click(action_id, backend).await?;
         let (context_id, x, y) = self.resolve_action_center(action_id).await?;
         input::click_at(&self.client, &context_id, x, y, 0, 1).await?;
         self.post_action_settle(Duration::from_millis(400)).await?;
@@ -119,6 +144,99 @@ impl BidiSession {
         input::move_to(&self.client, &context_id, x, y).await?;
         self.post_action_settle(Duration::from_millis(200)).await?;
         self.rebuild_tree().await
+    }
+
+    /// Read the real state of the element behind an action id.
+    ///
+    /// The page is the only witness of what an element accepts, so the state
+    /// is read from the page and not from the accessibility tree. A read
+    /// that fails returns `None`: the check then stays out of the way
+    /// rather than blocking an action it cannot judge.
+    pub(in crate::session) async fn element_state(
+        &self,
+        backend: i64,
+    ) -> Option<crate::actions::guard::ElementState> {
+        let result = self
+            .driver
+            .call_backend_function(backend, crate::actions::guard::ELEMENT_STATE_JS, Vec::new())
+            .await
+            .ok()?;
+        let raw = result.value.as_str()?;
+        let state: crate::actions::guard::ElementState = serde_json::from_str(raw).ok()?;
+        // A read that could not name the element says nothing about it, so
+        // the check stays out of the way rather than judging on nothing.
+        if state.tag.is_empty() {
+            return None;
+        }
+        Some(state)
+    }
+
+    /// Refuse an action that cannot possibly have taken effect.
+    fn refuse(&self, action: &str, action_id: u32, reason: String) -> CoreError {
+        CoreError::ActionRefused {
+            action: action.to_string(),
+            action_id,
+            reason,
+        }
+    }
+
+    /// The pre-check of a `fill`: read the element state and refuse an
+    /// element that cannot hold the value.
+    pub(in crate::session) async fn precheck_fill(
+        &self,
+        action_id: u32,
+        backend: i64,
+    ) -> Result<Option<crate::actions::guard::ElementState>, CoreError> {
+        let Some(state) = self.element_state(backend).await else {
+            return Ok(None);
+        };
+        if let Some(reason) = crate::actions::guard::fill_refusal(&state) {
+            return Err(self.refuse("fill", action_id, reason));
+        }
+        Ok(Some(state))
+    }
+
+    /// The pre-check of a `click`: a disabled control takes no click.
+    pub(in crate::session) async fn precheck_click(
+        &self,
+        action_id: u32,
+        backend: i64,
+    ) -> Result<(), CoreError> {
+        let Some(state) = self.element_state(backend).await else {
+            return Ok(());
+        };
+        if let Some(reason) = crate::actions::guard::click_refusal(&state) {
+            return Err(self.refuse("click", action_id, reason));
+        }
+        Ok(())
+    }
+
+    /// The post-check of a `fill`: the value must have changed, unless the
+    /// field already held the wanted value.
+    pub(in crate::session) async fn postcheck_fill(
+        &self,
+        action_id: u32,
+        backend: i64,
+        before: Option<&crate::actions::guard::ElementState>,
+        text: &str,
+    ) -> Result<(), CoreError> {
+        let Some(before) = before else {
+            return Ok(());
+        };
+        if !before.text_field {
+            return Ok(());
+        }
+        let Some(after) = self.element_state(backend).await else {
+            return Ok(());
+        };
+        if let Some(reason) = crate::actions::guard::fill_post_refusal(
+            before.value.as_deref(),
+            after.value.as_deref(),
+            text,
+        ) {
+            return Err(self.refuse("fill", action_id, reason));
+        }
+        Ok(())
     }
 
     pub(in crate::session) async fn fill_backend(
@@ -167,6 +285,10 @@ impl BidiSession {
         Ok(())
     }
 
+    /// An element that cannot hold the value (disabled, readonly, or an
+    /// input type that takes no free text) is refused before the action is
+    /// dispatched, and the value is read back afterwards so a fill that
+    /// changed nothing is an error too.
     pub(in crate::session) async fn fill(
         &mut self,
         action_id: u32,
@@ -176,7 +298,10 @@ impl BidiSession {
             .action_map
             .get(&action_id)
             .ok_or(CoreError::ActionNotFound(action_id))?;
+        let before = self.precheck_fill(action_id, backend).await?;
         self.fill_backend(action_id, backend, text).await?;
+        self.postcheck_fill(action_id, backend, before.as_ref(), text)
+            .await?;
         self.post_action_settle(Duration::from_millis(200)).await?;
         self.rebuild_tree().await
     }
@@ -195,7 +320,23 @@ impl BidiSession {
                 ));
                 break;
             };
+            // The pre-check runs per field, so the batch stops at the field
+            // that cannot take the value and names it.
+            let before = match self.precheck_fill(*action_id, backend).await {
+                Ok(before) => before,
+                Err(err) => {
+                    failed = Some((*action_id, err.to_string()));
+                    break;
+                }
+            };
             if let Err(err) = self.fill_backend(*action_id, backend, value).await {
+                failed = Some((*action_id, err.to_string()));
+                break;
+            }
+            if let Err(err) = self
+                .postcheck_fill(*action_id, backend, before.as_ref(), value)
+                .await
+            {
                 failed = Some((*action_id, err.to_string()));
                 break;
             }
@@ -248,6 +389,9 @@ impl BidiSession {
             .action_map
             .get(&target_id)
             .ok_or(CoreError::ActionNotFound(target_id))?;
+        self.driver
+            .evaluate(crate::actions::drag::INSTALL_DRAG_PROBE)
+            .await?;
         let (source_context, sx, sy) = self.resolve_action_center(source_id).await?;
         let (target_context, tx, ty) = self.resolve_action_center(target_id).await?;
         let (context_id, sx, sy, tx, ty) = if source_context == target_context {
@@ -271,8 +415,50 @@ impl BidiSession {
         };
         input::drag_and_drop_points(&self.client, &context_id, sx, sy, tx, ty).await?;
         self.post_action_settle(Duration::from_millis(300)).await?;
+        // The page is the only witness of a drag. A source element that is
+        // HTML5 draggable but that never received a `drop` did not get its
+        // drop, and that is an explicit error rather than a silent success.
+        self.verify_drag_delivered(source_id, target_id, (sx as f64, sy as f64))
+            .await?;
         self.refresh_title_url().await;
         self.rebuild_tree().await
+    }
+
+    /// Read the drag probe back and refuse a drag the page never received.
+    async fn verify_drag_delivered(
+        &mut self,
+        source_id: u32,
+        target_id: u32,
+        source_point: (f64, f64),
+    ) -> Result<(), CoreError> {
+        let value = self
+            .driver
+            .evaluate(crate::actions::drag::READ_DRAG_PROBE)
+            .await
+            .unwrap_or(serde_json::Value::Null);
+        let Some(outcome) = crate::actions::drag::DragOutcome::from_value(&value) else {
+            // The page did not keep the probe. It was probably replaced by a
+            // navigation, which means the drag did reach the page.
+            return Ok(());
+        };
+        let source_point = format!(
+            "window.__flashbrowseDragX = {}; window.__flashbrowseDragY = {}; true",
+            source_point.0, source_point.1
+        );
+        let _ = self.driver.evaluate(&source_point).await;
+        let source_draggable = self
+            .driver
+            .evaluate(crate::actions::drag::SOURCE_IS_DRAGGABLE)
+            .await
+            .ok()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if let Some(reason) = outcome.refusal(source_draggable) {
+            return Err(CoreError::NavigationFailed(format!(
+                "the drag from action {source_id} to action {target_id} did not reach the page: {reason}"
+            )));
+        }
+        Ok(())
     }
 
     pub(in crate::session) async fn scroll(
@@ -316,7 +502,7 @@ impl BidiSession {
 
     pub(in crate::session) async fn press_key(&mut self, key: &str) -> Result<String, CoreError> {
         let _ = crate::actions::keys::resolve_chord(key)
-            .ok_or_else(|| CoreError::InvalidScrollDirection(format!("unsupported key: {key}")))?;
+            .ok_or_else(|| CoreError::UnsupportedKey(key.to_string()))?;
         input::press_key(&self.client, &self.context_id, key).await?;
         self.post_action_settle(Duration::from_millis(250)).await?;
         self.refresh_title_url().await;

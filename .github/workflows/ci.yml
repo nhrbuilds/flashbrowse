@@ -241,6 +241,16 @@ jobs:
             --bin target/release/flashbrowse \
             --out "$RUNNER_TEMP/soak-report.json"
 
+      # The v1.8 tool set (mouse, targeting, verification, cookies, web
+      # storage, emulation, geometry and depth) on its own local fixture.
+      - name: Run v18 suite soak
+        run: |
+          node scripts/soak.mjs \
+            --minutes 5 \
+            --suite v18 \
+            --bin target/release/flashbrowse \
+            --out "$RUNNER_TEMP/soak-report-v18.json"
+
       - name: Stop fixture server
         if: always()
         shell: bash
@@ -252,6 +262,13 @@ jobs:
         with:
           name: soak-report
           path: ${{ runner.temp }}/soak-report.json
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: soak-report-v18
+          path: ${{ runner.temp }}/soak-report-v18.json
           if-no-files-found: warn
 
   audit:

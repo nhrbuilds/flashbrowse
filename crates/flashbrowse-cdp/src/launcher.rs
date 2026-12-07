@@ -91,6 +91,16 @@ fn parse_devtools_ws_url(line: &str) -> Option<&str> {
     token.strip_suffix(suffix)
 }
 
+/// Resolve the effective sandbox setting for a launch.
+///
+/// `preference` is the explicit choice: `Some(true)` disables the sandbox,
+/// `Some(false)` keeps it on, and `None` leaves the decision to the
+/// `FLASHBROWSE_NO_SANDBOX` environment variable. An explicit preference
+/// always wins over that variable.
+pub fn resolve_no_sandbox(preference: Option<bool>) -> bool {
+    profile::resolve_no_sandbox(preference)
+}
+
 /// Options for launching a headless Chromium instance.
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {

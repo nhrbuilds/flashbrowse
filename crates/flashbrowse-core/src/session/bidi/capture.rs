@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::capture::{parse_effective_viewport, EffectiveViewport};
 use flashbrowse_cdp::protocol::{fetch, page};
 
 impl BidiSession {
@@ -135,6 +136,10 @@ impl BidiSession {
             None
         };
 
+        // The pixel limit is checked before the capture is asked for, so an
+        // oversized capture is refused instead of being decoded.
+        self.check_capture_budget(clip.as_ref(), opts.full_page && clip.is_none())
+            .await?;
         let capture_res = self
             .driver
             .capture_screenshot_clipped(opts.full_page && clip.is_none(), clip.clone())
@@ -144,6 +149,65 @@ impl BidiSession {
         Ok((capture_res?, clip))
     }
 
+    /// The viewport the browser actually applied, read back from the page.
+    ///
+    /// The page is the only authority, so the capture geometry follows what
+    /// the page reports rather than what was requested.
+    async fn effective_viewport(&self) -> Result<EffectiveViewport, CoreError> {
+        let value = self
+            .driver
+            .evaluate(
+                "({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio })",
+            )
+            .await?;
+        parse_effective_viewport(&value).ok_or_else(|| {
+            CoreError::NavigationFailed(
+                "could not read the effective viewport from the page".to_string(),
+            )
+        })
+    }
+    /// Refuse a capture that would need more pixels than the limit allows.
+    ///
+    /// The geometry comes from the page, so a clamped viewport cannot slip an
+    /// oversized capture through. The element clip is checked as well: a clip
+    /// of a very large element is the easiest way past the limit.
+    async fn check_capture_budget(
+        &self,
+        clip: Option<&page::Viewport>,
+        full_page: bool,
+    ) -> Result<(), CoreError> {
+        if full_page {
+            // A full page capture is as large as the document, and the page
+            // does not report its size before the capture.
+            return Ok(());
+        }
+        let (width, height, device_scale_factor) = match clip {
+            Some(viewport) => (
+                viewport.width,
+                viewport.height,
+                self.device_pixel_ratio().await?,
+            ),
+            None => {
+                let effective = self.effective_viewport().await?;
+                (
+                    f64::from(effective.width),
+                    f64::from(effective.height),
+                    effective.device_scale_factor,
+                )
+            }
+        };
+        let pixels = width
+            .max(0.0)
+            .mul_add(height.max(0.0), 0.0)
+            .mul_add(device_scale_factor.powi(2), 0.0);
+        let limit = super::super::capture::max_capture_pixels();
+        if pixels > limit {
+            return Err(CoreError::NavigationFailed(format!(
+                "capture refused: a {width}x{height} capture at device scale factor {device_scale_factor} is {pixels:.0} pixels, above the {limit:.0} pixel limit; capture a smaller viewport or an element clip"
+            )));
+        }
+        Ok(())
+    }
     /// Offset of the viewport inside the document, in CSS pixels.
     async fn visual_viewport_offset(&self) -> Result<(f64, f64), CoreError> {
         let value = self
@@ -424,6 +488,10 @@ impl BidiSession {
         opts: EmulationOptions,
     ) -> Result<(), CoreError> {
         if let Some(vp) = opts.viewport {
+            // The same validation the Chrome path applies: an invalid size,
+            // an out-of-range device scale factor or an oversized capture is
+            // refused with the offending value, never clamped silently.
+            super::super::capture::validate_viewport(&vp)?;
             let w = u32::try_from(vp.width.max(1)).unwrap_or(1280);
             let h = u32::try_from(vp.height.max(1)).unwrap_or(800);
             browsing_context::set_viewport(

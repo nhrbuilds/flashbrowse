@@ -294,6 +294,11 @@ struct DriverSnapshot {
     shared_backend_ids: HashMap<String, i64>,
     targets: HashMap<i64, BidiActionTarget>,
     frame_owners: HashMap<String, FrameOwner>,
+    /// Nodes the last accessibility walk did not read because the in-page
+    /// walk hit its depth limit.
+    omitted_nodes: usize,
+    /// Nodes whose derived name the last walk could not read completely.
+    omitted_text_nodes: usize,
 }
 
 #[derive(serde::Deserialize)]
@@ -305,6 +310,13 @@ struct AxScriptResult {
     selector_match_count: usize,
     #[serde(default, rename = "selectorMatchedBackendIds")]
     selector_matched_backend_ids: Vec<i64>,
+    /// Nodes the in-page walk did not read because it hit its depth limit.
+    #[serde(default, rename = "omittedNodes")]
+    omitted_nodes: usize,
+    /// Nodes whose derived name could not be read completely because the
+    /// name-text walk hit its depth limit.
+    #[serde(default, rename = "omittedTextNodes")]
+    omitted_text_nodes: usize,
 }
 
 #[derive(serde::Deserialize)]
@@ -359,6 +371,19 @@ impl BiDiDriver {
         if let Ok(mut pending) = self.pending_selector.write() {
             *pending = selector;
         }
+    }
+
+    /// What the last accessibility walk left out because it hit the depth
+    /// limit of the in-page walk: the nodes it did not read and the nodes
+    /// whose derived name it could not read completely.
+    ///
+    /// A tree that is missing content says so, so the caller can state how
+    /// much was left out instead of presenting a partial tree as complete.
+    pub fn last_omitted_nodes(&self) -> (usize, usize) {
+        self.snapshot
+            .read()
+            .map(|state| (state.omitted_nodes, state.omitted_text_nodes))
+            .unwrap_or((0, 0))
     }
 
     /// What the last accessibility walk found for the pending selector.
@@ -607,6 +632,8 @@ impl BrowserDriver for BiDiDriver {
             target_ids: HashMap<i64, (i64, String)>,
             selector_match_count: usize,
             selector_matched_backend_ids: Vec<i64>,
+            omitted_nodes: usize,
+            omitted_text_nodes: usize,
         }
 
         let mut contexts = Vec::new();
@@ -679,6 +706,8 @@ impl BrowserDriver for BiDiDriver {
                                     selector_matched_backend_ids: std::mem::take(
                                         &mut snapshot.selector_matched_backend_ids,
                                     ),
+                                    omitted_nodes: snapshot.omitted_nodes,
+                                    omitted_text_nodes: snapshot.omitted_text_nodes,
                                 },
                                 owner: owner?,
                             })
@@ -931,6 +960,16 @@ impl BrowserDriver for BiDiDriver {
         state.shared_backend_ids = shared_backend_ids;
         state.targets = action_targets;
         state.frame_owners = visible_frame_owners;
+        // The in-page walk reports what its depth limit left out, so the tree
+        // can say so instead of presenting a partial tree as complete.
+        state.omitted_nodes = visible_snapshots
+            .iter()
+            .map(|snapshot| snapshot.omitted_nodes)
+            .sum();
+        state.omitted_text_nodes = visible_snapshots
+            .iter()
+            .map(|snapshot| snapshot.omitted_text_nodes)
+            .sum();
         Ok(nodes)
     }
 

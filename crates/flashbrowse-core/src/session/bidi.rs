@@ -29,7 +29,7 @@ use crate::observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 use crate::resource_policy::ResourcePolicy;
 use crate::session::MediaEmulation;
 use crate::stealth::{stealth_script, StealthProfile, SETTLE_DIAGNOSTICS_SCRIPT};
-use crate::tree::{compress, render_nested, ActionMap, SemanticNode};
+use crate::tree::{compress, render_nested, ActionIdSpace, ActionMap, DocumentKeyer, SemanticNode};
 
 use super::{
     build_action_labels, download_directory, now_ms, settle_shadow_enabled, sha256_hex,
@@ -294,6 +294,13 @@ pub(super) struct BidiSession {
     pub(super) driver: BiDiDriver,
     pub(super) net: BidiNetActivity,
     pub(super) action_map: ActionMap,
+    /// Session-scoped action IDs.
+    ///
+    /// Every document gets its own block of IDs, so an ID from an earlier
+    /// document never resolves to an element of a later one.
+    pub(super) action_space: ActionIdSpace,
+    /// The identity of the document the current tree belongs to.
+    pub(super) document_keyer: DocumentKeyer,
     /// Role and accessible name per action ID, captured with the action map.
     pub(super) action_labels: ActionLabels,
     pub(super) title: String,

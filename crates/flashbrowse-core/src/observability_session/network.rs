@@ -6,6 +6,7 @@ use super::*;
 const REQUEST: &str = "Network.requestWillBeSent";
 const RESPONSE: &str = "Network.responseReceived";
 const FAILED: &str = "Network.loadingFailed";
+const FINISHED: &str = "Network.loadingFinished";
 
 /// Bounded ring buffer of network events for one CDP session.
 #[derive(Debug, Clone)]
@@ -34,7 +35,7 @@ impl NetworkLogTracker {
         // reordered by task scheduling or dropped by a lagging subscriber.
         let observer = events.observe_session_events(
             session_id,
-            &[REQUEST, RESPONSE, FAILED],
+            &[REQUEST, RESPONSE, FAILED, FINISHED],
             move |method, params| {
                 if matches!(stop.has_changed(), Ok(false)) {
                     record_event(&observed_entries, method, params);
@@ -80,11 +81,13 @@ fn record_event(entries: &Mutex<VecDeque<NetworkEntry>>, event: &str, params: &V
             entries,
             NetworkEntry {
                 request_id: request_id.to_string(),
+                // The log is written to disk, so the credentials a URL
+                // carries are removed before the entry is kept.
                 url: request
                     .and_then(|req| req.get("url"))
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+                    .map(super::strip_url_credentials)
+                    .unwrap_or_default(),
                 method: request
                     .and_then(|req| req.get("method"))
                     .and_then(Value::as_str)
@@ -97,6 +100,7 @@ fn record_event(entries: &Mutex<VecDeque<NetworkEntry>>, event: &str, params: &V
                 status: None,
                 failed: false,
                 error_text: None,
+                body_available: false,
             },
         );
         return;
@@ -127,10 +131,22 @@ fn record_event(entries: &Mutex<VecDeque<NetworkEntry>>, event: &str, params: &V
         }
         FAILED => {
             entry.failed = true;
+            entry.body_available = false;
             entry.error_text = params
                 .get("errorText")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+        }
+        FINISHED => {
+            // The body is fetchable once the transfer finished and the
+            // response carries one. A redirect or a bodiless status has no
+            // body to fetch, and a failed transfer has none either.
+            //
+            // An HTTP error status is not a failed transfer: the body of a
+            // 404 or a 500 can still be fetched, so the transfer error is
+            // what decides, not the status.
+            entry.body_available =
+                entry.error_text.is_none() && entry.status.is_some_and(status_has_body);
         }
         _ => {}
     }
@@ -209,5 +225,56 @@ mod tests {
         drop(stop);
         emit(REQUEST, "target-a", json!({"requestId": "stopped"}));
         assert!(tracker.list(false).is_empty());
+    }
+
+    /// A body is fetchable when the transfer finished and the response
+    /// carries one. An HTTP error status is not a failed transfer: the body
+    /// of a 404 or a 500 can still be fetched.
+    #[test]
+    fn a_body_is_fetchable_when_the_transfer_finished() {
+        let events = EventEmitter::new();
+        let (_stop, stop_rx) = tokio::sync::watch::channel(());
+        let tracker = NetworkLogTracker::observe(&events, "target-a", stop_rx);
+        let emit = |method, params| {
+            events.emit_with_session(method, Some("target-a".to_string()), params);
+        };
+
+        emit(REQUEST, json!({"requestId": "ok"}));
+        emit(
+            RESPONSE,
+            json!({"requestId": "ok", "response": {"status": 200}}),
+        );
+        emit(FINISHED, json!({"requestId": "ok"}));
+
+        emit(REQUEST, json!({"requestId": "error"}));
+        emit(
+            RESPONSE,
+            json!({"requestId": "error", "response": {"status": 404}}),
+        );
+        emit(FINISHED, json!({"requestId": "error"}));
+
+        emit(REQUEST, json!({"requestId": "empty"}));
+        emit(
+            RESPONSE,
+            json!({"requestId": "empty", "response": {"status": 204}}),
+        );
+        emit(FINISHED, json!({"requestId": "empty"}));
+
+        emit(REQUEST, json!({"requestId": "transport"}));
+        emit(
+            FAILED,
+            json!({"requestId": "transport", "errorText": "net::ERR_FAILED"}),
+        );
+
+        let all = tracker.list(false);
+        let body_of = |id: &str| {
+            all.iter()
+                .find(|entry| entry.request_id == id)
+                .map(|entry| entry.body_available)
+        };
+        assert_eq!(body_of("ok"), Some(true));
+        assert_eq!(body_of("error"), Some(true));
+        assert_eq!(body_of("empty"), Some(false));
+        assert_eq!(body_of("transport"), Some(false));
     }
 }

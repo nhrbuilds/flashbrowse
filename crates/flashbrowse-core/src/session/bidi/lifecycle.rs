@@ -1,4 +1,5 @@
 use super::*;
+use crate::observability_session::status_has_body;
 use crate::session::{record_attach, warn_insecure_tls, MediaEmulation};
 use url::Url;
 
@@ -363,6 +364,8 @@ impl BidiSession {
             driver,
             net,
             action_map: ActionMap::new(),
+            action_space: ActionIdSpace::new(),
+            document_keyer: DocumentKeyer::new(),
             action_labels: ActionLabels::new(),
             title: String::new(),
             url: String::new(),
@@ -785,6 +788,7 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                             status: None,
                             failed: false,
                             error_text: None,
+                            body_available: false,
                         },
                     );
                 }
@@ -832,6 +836,11 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                         {
                             entry.status = Some(status);
                             entry.failed |= status >= 400;
+                            // An HTTP error status still carries a body that
+                            // can be fetched, so only a failed transfer
+                            // takes the body away.
+                            entry.body_available =
+                                entry.error_text.is_none() && status_has_body(status);
                         }
                     }
                 }
@@ -874,6 +883,7 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                 if let Ok(mut guard) = log_entries.lock() {
                     if let Some(entry) = guard.iter_mut().rev().find(|e| e.request_id == req_id) {
                         entry.failed = true;
+                        entry.body_available = false;
                         entry.error_text = Some(error_text);
                     }
                 }

@@ -21,11 +21,110 @@ struct Check {
     level: &'static str,
 }
 
+/// Chrome's own wording when its sandbox cannot start.
+///
+/// These are the messages Chromium prints when the sandbox cannot be set up.
+/// The doctor reads them instead of guessing why a browser did not start.
+const SANDBOX_ERRORS: &[&str] = &[
+    "No usable sandbox!",
+    "Running as root without --no-sandbox is not supported",
+    "SUID sandbox helper binary was found, but is not configured correctly",
+];
+
+/// The sandbox failure in Chrome's own words, if that is what stopped it.
+fn sandbox_error(text: &str) -> Option<&'static str> {
+    SANDBOX_ERRORS
+        .iter()
+        .copied()
+        .find(|marker| text.contains(marker))
+}
+
+/// Run the browser once, briefly, and return what it printed on stderr.
+///
+/// The launch path does not keep Chrome's own output, so the doctor asks
+/// the browser directly when a session failed: the reason is in the words
+/// the browser used.
+async fn browser_stderr(path: &Path, no_sandbox: bool) -> Option<(String, bool)> {
+    let profile = std::env::temp_dir().join(format!(
+        "flashbrowse-doctor-probe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::create_dir_all(&profile);
+    let mut command = tokio::process::Command::new(path);
+    command
+        .arg("--headless=new")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg("--dump-dom")
+        .arg("about:blank");
+    if no_sandbox {
+        command.arg("--no-sandbox");
+    }
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let output =
+        match tokio::time::timeout(std::time::Duration::from_secs(20), command.output()).await {
+            Ok(Ok(output)) => output,
+            _ => {
+                let _ = std::fs::remove_dir_all(&profile);
+                return None;
+            }
+        };
+    let _ = std::fs::remove_dir_all(&profile);
+    let failed = !output.status.success();
+    Some((String::from_utf8_lossy(&output.stderr).to_string(), failed))
+}
+
+/// The one-line reason a browser session could not start.
+///
+/// The sandbox gets its own remedy, because "install the shared libraries"
+/// never helps a browser that could not start its sandbox.
+fn failure_detail(path: &Path, error: &str, probe: Option<&(String, bool)>) -> String {
+    let generic = || {
+        format!(
+            "{} could not start a browser session: {error}. On Linux, install the browser's shared libraries (see the README).",
+            path.display()
+        )
+    };
+    let Some((text, failed)) = probe else {
+        return generic();
+    };
+    // The sandbox message is the cause, so it is named whatever the probe's
+    // exit status was.
+    if let Some(marker) = sandbox_error(text) {
+        return format!(
+            "{} could not start a browser session: the browser sandbox could not start ({marker}). The sandbox keeps the browser's renderer processes apart from the rest of the system; run with --no-sandbox, or set FLASHBROWSE_NO_SANDBOX=1, to turn it off.",
+            path.display()
+        );
+    }
+    // The probe output only counts when the probe itself failed. A browser
+    // that started fine prints warnings on stderr, and those are not the
+    // reason the session failed.
+    if !failed {
+        return generic();
+    }
+    let said = first_line(text);
+    if said == "no output" {
+        return generic();
+    }
+    format!(
+        "{} could not start a browser session: {error}. Chrome said: {said}. On Linux, install the browser's shared libraries (see the README).",
+        path.display()
+    )
+}
+
 /// Verify Chromium can open a real flashbrowse CDP session.
 async fn chromium_check(
     chrome_override: Option<&PathBuf>,
     required: bool,
     variant: Option<flashbrowse_cdp::ChromeVariant>,
+    no_sandbox: Option<bool>,
 ) -> Check {
     let fail_level = if required { "fail" } else { "warn" };
     let path = match flashbrowse_cdp::find_chrome_for(chrome_override, variant) {
@@ -44,6 +143,7 @@ async fn chromium_check(
         base: SessionConfig {
             engine: BrowserEngine::Chrome,
             chrome_path: Some(path.clone()),
+            no_sandbox,
             ..SessionConfig::default()
         },
         ..EngineSessionConfig::default()
@@ -52,14 +152,19 @@ async fn chromium_check(
     {
         Ok(session) => session,
         Err(error) => {
+            // The browser's own output names the cause; the sandbox gets its
+            // own remedy, because "install the shared libraries" never
+            // helps a browser that could not start its sandbox.
+            let probe = browser_stderr(
+                &path,
+                flashbrowse_cdp::launcher::resolve_no_sandbox(no_sandbox),
+            )
+            .await;
             return Check {
                 name: "chromium",
                 ok: !required,
                 level: fail_level,
-                detail: format!(
-                    "{} could not start a browser session: {error}. On Linux, install the browser's shared libraries (see the README).",
-                    path.display()
-                ),
+                detail: failure_detail(&path, &error.to_string(), probe.as_ref()),
             };
         }
     };
@@ -167,7 +272,7 @@ fn spawn_page(body: String) -> u16 {
 /// The answer is measured, not assumed: a parent page on `localhost` embeds
 /// a frame from `127.0.0.1`, and the browser is asked for its target list.
 /// A frame that got its own target was separated into another process.
-async fn cross_site_frame_check(chrome_path: &std::path::Path) -> Check {
+async fn cross_site_frame_check(chrome_path: &std::path::Path, no_sandbox: Option<bool>) -> Check {
     use flashbrowse_cdp::protocol::target;
 
     let child_port =
@@ -198,6 +303,7 @@ src=\"http://127.0.0.1:{child_port}/child\"></iframe></body></html>"
         base: SessionConfig {
             engine: BrowserEngine::Chrome,
             chrome_path: Some(chrome_path.to_path_buf()),
+            no_sandbox,
             ..SessionConfig::default()
         },
         ..EngineSessionConfig::default()
@@ -338,16 +444,41 @@ async fn firefox_check(firefox_override: Option<&PathBuf>, required: bool) -> Ch
     }
 }
 
-/// Run all diagnostics and print them. Returns `true` when nothing failed.
-pub async fn run(
-    json_output: bool,
-    engine: BrowserEngine,
-    chrome_path: Option<PathBuf>,
-    firefox_path: Option<PathBuf>,
-    wss_ca_file: Option<&std::path::Path>,
-    wss_insecure: bool,
-    chrome_variant: Option<flashbrowse_cdp::ChromeVariant>,
-) -> anyhow::Result<bool> {
+/// What the diagnostics run needs to know.
+///
+/// The checks are configured from the command line, so the inputs are
+/// collected in one place instead of being passed one by one.
+pub struct DoctorOptions<'a> {
+    /// Machine-readable output.
+    pub json_output: bool,
+    /// The engine the session would use.
+    pub engine: BrowserEngine,
+    /// An explicit Chrome binary.
+    pub chrome_path: Option<PathBuf>,
+    /// An explicit Firefox binary.
+    pub firefox_path: Option<PathBuf>,
+    /// A CA file for a wss endpoint.
+    pub wss_ca_file: Option<&'a std::path::Path>,
+    /// Whether an unverified wss endpoint is allowed.
+    pub wss_insecure: bool,
+    /// The managed Chrome variant to look for.
+    pub chrome_variant: Option<flashbrowse_cdp::ChromeVariant>,
+    /// Whether Chrome runs without its sandbox.
+    pub no_sandbox: Option<bool>,
+}
+
+/// Run all diagnostics and print them. Returns true when nothing failed.
+pub async fn run(options: DoctorOptions<'_>) -> anyhow::Result<bool> {
+    let DoctorOptions {
+        json_output,
+        engine,
+        chrome_path,
+        firefox_path,
+        wss_ca_file,
+        wss_insecure,
+        chrome_variant,
+        no_sandbox,
+    } = options;
     let mut checks: Vec<Check> = Vec::new();
 
     // --- browsers --------------------------------------------------------
@@ -355,6 +486,7 @@ pub async fn run(
         chrome_path.as_ref(),
         engine == BrowserEngine::Chrome,
         chrome_variant,
+        no_sandbox,
     )
     .await;
     checks.push(chromium.clone());
@@ -364,7 +496,7 @@ pub async fn run(
     // was found and the Chrome engine is the one in use.
     if engine == BrowserEngine::Chrome {
         if let Ok(path) = flashbrowse_cdp::find_chrome_for(chrome_path.as_ref(), chrome_variant) {
-            checks.push(cross_site_frame_check(&path).await);
+            checks.push(cross_site_frame_check(&path, no_sandbox).await);
         }
     }
 
@@ -780,7 +912,7 @@ mod tests {
         .expect("write fake browser");
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
-        let check = chromium_check(Some(&fake), true, None).await;
+        let check = chromium_check(Some(&fake), true, None, None).await;
         assert!(!check.ok, "version-only stub must fail the browser check");
         assert!(check.detail.contains(fake.to_string_lossy().as_ref()));
         assert!(check.detail.contains("could not start a browser session"));

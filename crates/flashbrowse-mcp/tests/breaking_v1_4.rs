@@ -120,6 +120,21 @@ async fn init_mcp() -> (
     (client_out, client_lines, server)
 }
 
+/// The action id of the first element whose line carries the needle.
+///
+/// The action ids are session scoped: every document gets its own block,
+/// so the ids of the second page are not 1..N. The test therefore reads
+/// the ids it needs from the tree it just got.
+fn action_id_for(tree: &str, needle: &str) -> u32 {
+    tree.lines()
+        .filter(|l| l.contains(needle) && l.trim_start().starts_with('['))
+        .find_map(|l| {
+            let rest = l.trim_start().strip_prefix('[')?;
+            let digits = rest.split(']').next()?;
+            digits.parse::<u32>().ok()
+        })
+        .unwrap_or_else(|| panic!("missing action_id for {needle} in:\n{tree}"))
+}
 #[tokio::test]
 async fn torture_50_field_fill_form_and_mid_batch_dom_removal() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
@@ -195,8 +210,12 @@ async fn torture_50_field_fill_form_and_mid_batch_dom_removal() {
     .await;
     assert_tool_ok(&open2);
 
+    let mutate_tree = tool_text(&open2);
     let fields2: Vec<Value> = (1..=20)
-        .map(|i| serde_json::json!({"action_id": i, "value": format!("m-{i}")}))
+        .map(|i| {
+            let id = action_id_for(&mutate_tree, &format!("Field {i}\""));
+            serde_json::json!({"action_id": id, "value": format!("m-{i}")})
+        })
         .collect();
     let fill2 = roundtrip(
         &mut out,
@@ -205,9 +224,16 @@ async fn torture_50_field_fill_form_and_mid_batch_dom_removal() {
     )
     .await;
     let txt2 = tool_text(&fill2);
+    let expected_completed: Vec<String> = (1..=14)
+        .map(|i| action_id_for(&mutate_tree, &format!("Field {i}\"")).to_string())
+        .collect();
+    let expected_stop = action_id_for(&mutate_tree, "Field 15\"");
     assert!(
-        txt2.contains("completed fields [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]; stopped at field 15:"),
-        "expected partial failure at [15] after f10 removed f15: {txt2}"
+        txt2.contains(&format!(
+            "completed fields [{}]; stopped at field {expected_stop}:",
+            expected_completed.join(", ")
+        )),
+        "expected partial failure at the removed field after f10 removed f15: {txt2}"
     );
     assert!(
         !txt2.contains("Field 15"),

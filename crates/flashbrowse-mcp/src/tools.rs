@@ -120,11 +120,11 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "browser_evaluate",
-            "description": "Evaluate a JavaScript expression in the live page and return the JSON-serialized result. Used for task success checks and diagnostics.",
+            "description": "Evaluate a JavaScript expression in the live page and return the JSON-serialized result. A promise the expression returns is awaited, so the resolved value is returned instead of a pending promise; a rejected promise is an error that carries the rejection. Used for task success checks and diagnostics.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "expression": {"type": "string", "description": "JS expression evaluated in the page (returnByValue)"}
+                    "expression": {"type": "string", "description": "JS expression evaluated in the page (returnByValue, a returned promise is awaited)"}
                 },
                 "required": ["expression"]
             }
@@ -357,14 +357,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         serde_json::json!({
             "name": "browser_network",
-            "description": "Lists captured network requests, reads a response body by request_id, clears logs, or sets extra HTTP headers.",
+            "description": "Lists captured network requests, reads a response body by request_id, clears logs, or sets extra HTTP headers. Every listed entry carries body_available, which tells whether its response body can still be fetched. A request id that is unknown, or that carries no fetchable body, is an error that names the id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "body", "clear", "set_headers"], "default": "list"},
                     "failed_only": {"type": "boolean", "default": false, "description": "Only return failed or >=400 responses (for action=list)"},
                     "request_id": {"type": "string", "description": "Request ID from list (for action=body)"},
-                    "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Key-value map of extra HTTP headers (for action=set_headers)"}
+                    "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Key-value map of extra HTTP headers (for action=set_headers). A header the browser owns (Host, Content-Length, Connection, Transfer-Encoding, Upgrade) is refused."}
                 }
             }
         }),
@@ -573,6 +573,137 @@ fn arg_string(args: &Value, key: &str) -> Result<String, McpError> {
 /// Parse optional string arg.
 fn arg_opt_string(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(|v| v.as_str()).map(str::to_string)
+}
+
+/// Parse an optional string arg and check that it is a usable timezone.
+///
+/// An invalid timezone is refused here, with a message that names the
+/// value. Chrome answers an unknown timezone with an error of its own, and
+/// that error does not say what the caller got wrong.
+fn arg_timezone(args: &Value, key: &str) -> Result<Option<String>, McpError> {
+    let Some(value) = arg_opt_string(args, key) else {
+        return Ok(None);
+    };
+    if !is_timezone_id(&value) {
+        return Err(McpError::InvalidParams(format!(
+            "'{key}' must be an IANA timezone ID such as Asia/Tokyo, got '{value}'"
+        )));
+    }
+    Ok(Some(value))
+}
+
+/// Whether a string has the shape of an IANA timezone ID.
+///
+/// The zones are an area and a location, where the area is a capitalised
+/// word and the location may have further slashes. That rules out the
+/// obvious mistakes without needing the zone database in the binary.
+fn is_timezone_id(value: &str) -> bool {
+    let mut parts = value.split('/');
+    let Some(area) = parts.next() else {
+        return false;
+    };
+    let area_ok = !area.is_empty()
+        && area.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && area.chars().all(|c| c.is_ascii_alphabetic());
+    if !area_ok {
+        return false;
+    }
+    let mut any = false;
+    for part in parts {
+        if part.is_empty()
+            || !part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '+')
+        {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// Parse an optional string arg and check that it is a usable locale.
+///
+/// A locale is a language tag such as en, en-US or de-CH. Chrome accepts a
+/// malformed one silently, so the check belongs here.
+fn arg_locale(args: &Value, key: &str) -> Result<Option<String>, McpError> {
+    let Some(value) = arg_opt_string(args, key) else {
+        return Ok(None);
+    };
+    if !is_locale_tag(&value) {
+        return Err(McpError::InvalidParams(format!(
+            "'{key}' must be a locale tag such as en-US, got '{value}'"
+        )));
+    }
+    Ok(Some(value))
+}
+
+/// Whether a string has the shape of a BCP 47 language tag.
+///
+/// The tag is a language, optionally a script, optionally a region and
+/// optionally a variant. The common forms are enough to catch a value that
+/// was never a locale.
+fn is_locale_tag(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let Some(language) = parts.next() else {
+        return false;
+    };
+    if language.len() < 2
+        || language.len() > 8
+        || !language.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    for part in parts {
+        if part.is_empty() || part.len() > 8 {
+            return false;
+        }
+        let all_alpha = part.chars().all(|c| c.is_ascii_alphabetic());
+        let all_digit = part.chars().all(|c| c.is_ascii_digit());
+        let script = part.len() == 4 && all_alpha;
+        let region = (part.len() == 2 && all_alpha) || (part.len() == 3 && all_digit);
+        if !script && !region && !all_digit {
+            return false;
+        }
+    }
+    true
+}
+
+/// The permission names the browser understands.
+///
+/// An unknown name is refused here: Chrome ignores a permission it does not
+/// know, so the caller would believe a grant it never got.
+const KNOWN_PERMISSIONS: &[&str] = &[
+    "accessibilityEvents",
+    "audioCapture",
+    "backgroundSync",
+    "backgroundFetch",
+    "camera",
+    "clipboardReadWrite",
+    "clipboardSanitizedWrite",
+    "displayCapture",
+    "durableStorage",
+    "geolocation",
+    "idleDetection",
+    "localFonts",
+    "midi",
+    "midiSysex",
+    "nfc",
+    "notifications",
+    "paymentHandler",
+    "periodicBackgroundSync",
+    "pointerLock",
+    "protectedMediaIdentifier",
+    "sensors",
+    "storageAccess",
+    "top-level-storage-access",
+    "videoCapture",
+    "window-management",
+];
+
+/// Whether a permission name is one the browser knows.
+fn is_known_permission(name: &str) -> bool {
+    KNOWN_PERMISSIONS.contains(&name)
 }
 
 /// Parse required integer arg (`action_id`), rejecting overflow.

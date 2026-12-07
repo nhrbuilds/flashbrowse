@@ -113,6 +113,15 @@ pub fn resolve(key: &str) -> Option<KeySpec> {
             vk: Some(91),
         },
         _ => {
+            // The function keys. F1 to F12 are a fixed block of virtual key
+            // codes on every keyboard layout.
+            if let Some(number) = function_key_number(k) {
+                return Some(KeySpec {
+                    key: format!("F{number}"),
+                    code: format!("F{number}"),
+                    vk: Some(111i64.saturating_add(i64::from(number))),
+                });
+            }
             // Single printable character -> letter/digit layout codes.
             let mut chars = k.chars();
             let c = chars.next()?;
@@ -132,6 +141,8 @@ pub fn resolve(key: &str) -> Option<KeySpec> {
                     code: format!("Digit{c}"),
                     vk: Some(c as i64),
                 }
+            } else if let Some((spec, _)) = punctuation_key(c) {
+                spec
             } else {
                 return None;
             }
@@ -140,6 +151,90 @@ pub fn resolve(key: &str) -> Option<KeySpec> {
     Some(spec)
 }
 
+/// The US layout punctuation keys, with the key that carries them.
+///
+/// Every entry is the character, the DOM code of the key that types it on a
+/// US layout, and whether Shift is needed to produce it. A character that
+/// needs Shift is sent as the shifted character with the Shift modifier, so
+/// the page receives the character the caller asked for.
+const PUNCTUATION: &[(char, &str, i64, bool)] = &[
+    ('!', "Digit1", 49, true),
+    ('@', "Digit2", 50, true),
+    ('#', "Digit3", 51, true),
+    ('$', "Digit4", 52, true),
+    ('%', "Digit5", 53, true),
+    ('^', "Digit6", 54, true),
+    ('&', "Digit7", 55, true),
+    ('*', "Digit8", 56, true),
+    ('(', "Digit9", 57, true),
+    (')', "Digit0", 48, true),
+    ('_', "Minus", 189, true),
+    ('+', "Equal", 187, true),
+    ('{', "BracketLeft", 219, true),
+    ('}', "BracketRight", 221, true),
+    ('|', "Backslash", 220, true),
+    (':', "Semicolon", 186, true),
+    (';', "Semicolon", 186, false),
+    ('"', "Quote", 222, true),
+    ('\'', "Quote", 222, false),
+    ('<', "Comma", 188, true),
+    (',', "Comma", 188, false),
+    ('>', "Period", 190, true),
+    ('.', "Period", 190, false),
+    ('?', "Slash", 191, true),
+    ('/', "Slash", 191, false),
+    ('-', "Minus", 189, false),
+    ('=', "Equal", 187, false),
+    ('[', "BracketLeft", 219, false),
+    (']', "BracketRight", 221, false),
+    ('\\', "Backslash", 220, false),
+    ('`', "Backquote", 192, false),
+];
+
+/// The key spec of a punctuation character, and whether it needs Shift.
+///
+/// The shifted characters need the Shift modifier, which the chord parser
+/// adds, so the character reaches the page as the caller wrote it.
+pub fn punctuation_key(character: char) -> Option<(KeySpec, bool)> {
+    let (_, code, vk, needs_shift) = PUNCTUATION
+        .iter()
+        .find(|(candidate, _, _, _)| *candidate == character)?;
+    Some((
+        KeySpec {
+            key: character.to_string(),
+            code: (*code).to_string(),
+            vk: Some(*vk),
+        },
+        *needs_shift,
+    ))
+}
+
+/// Whether a key has to be pressed with Shift to produce it.
+///
+/// The shifted punctuation is sent as the shifted character with the Shift
+/// modifier held, so the page receives the character the caller wrote.
+pub fn requires_shift(spec: &KeySpec) -> bool {
+    let mut chars = spec.key.chars();
+    let Some(character) = chars.next() else {
+        return false;
+    };
+    if chars.next().is_some() {
+        return false;
+    }
+    PUNCTUATION
+        .iter()
+        .any(|(candidate, _, _, needs_shift)| *candidate == character && *needs_shift)
+}
+/// The number of a function key name, F1 to F12.
+fn function_key_number(name: &str) -> Option<u8> {
+    let rest = name.strip_prefix('F').or_else(|| name.strip_prefix('f'))?;
+    let number: u8 = rest.parse().ok()?;
+    if (1..=12).contains(&number) {
+        Some(number)
+    } else {
+        None
+    }
+}
 /// A resolved key chord (optional modifiers + primary key).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyChord {
@@ -203,15 +298,34 @@ pub fn typed_text(chord: &KeyChord) -> Option<String> {
     }
     // With Shift held the key produces the shifted character, and Chrome
     // does not generate that character on its own, so the text has to carry
-    // it. Only a letter is shifted safely: a shifted digit needs a key map.
+    // it. A letter is uppercased, and a shifted punctuation character is
+    // already the character the caller asked for.
     let mut letters = text.chars();
     let letter = letters.next()?;
-    if !letter.is_ascii_alphabetic() {
-        return None;
+    if letter.is_ascii_alphabetic() {
+        return Some(letter.to_ascii_uppercase().to_string());
     }
-    Some(letter.to_ascii_uppercase().to_string())
+    if PUNCTUATION
+        .iter()
+        .any(|(candidate, _, _, needs_shift)| *candidate == letter && *needs_shift)
+    {
+        return Some(letter.to_string());
+    }
+    None
 }
 
+/// Hold Shift when the primary key needs it to produce its character.
+///
+/// A shifted punctuation character is produced by holding Shift, so the
+/// chord carries it. Without it the page would receive the unshifted key.
+fn add_shift_if_needed(chord: &mut KeyChord) -> Option<()> {
+    if !requires_shift(&chord.key) || chord.modifiers & 8 != 0 {
+        return Some(());
+    }
+    chord.modifiers |= 8;
+    chord.modifier_specs.push(resolve("Shift")?);
+    Some(())
+}
 /// Resolve a single key or `+`-delimited key chord (e.g. `"Control+K"`, `"Shift+Tab"`, `"Meta+Enter"`).
 pub fn resolve_chord(input: &str) -> Option<KeyChord> {
     let trimmed = input.trim();
@@ -220,11 +334,13 @@ pub fn resolve_chord(input: &str) -> Option<KeyChord> {
     }
     if !trimmed.contains('+') {
         let key = resolve(trimmed)?;
-        return Some(KeyChord {
+        let mut chord = KeyChord {
             modifiers: 0,
             modifier_specs: Vec::new(),
             key,
-        });
+        };
+        add_shift_if_needed(&mut chord)?;
+        return Some(chord);
     }
     let parts: Vec<&str> = trimmed.split('+').map(str::trim).collect();
     if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
@@ -241,11 +357,13 @@ pub fn resolve_chord(input: &str) -> Option<KeyChord> {
         }
     }
     let key = resolve(primary_raw)?;
-    Some(KeyChord {
+    let mut chord = KeyChord {
         modifiers,
         modifier_specs,
         key,
-    })
+    };
+    add_shift_if_needed(&mut chord)?;
+    Some(chord)
 }
 
 #[cfg(test)]
@@ -399,5 +517,59 @@ mod tests {
                 "modifier alias {alias:?} must map to the same WebDriver value as {canonical:?}"
             );
         }
+    }
+
+    /// Every printable punctuation character must be pressable.
+    #[test]
+    fn punctuation_is_pressable() {
+        for character in [
+            '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '{', '}', '|', ':', ';',
+            '"', '\'', '<', '>', '?', ',', '.', '/', '-', '=', '[', ']', '\\', '`',
+        ] {
+            let spec = resolve(&character.to_string())
+                .unwrap_or_else(|| panic!("the character {character:?} must be pressable"));
+            assert_eq!(&spec.key, &character.to_string());
+            assert!(
+                !spec.code.is_empty(),
+                "the character {character:?} needs a DOM code"
+            );
+        }
+    }
+
+    /// A shifted character is sent with Shift held, so the page receives the
+    /// character the caller wrote and not the unshifted key.
+    #[test]
+    fn shifted_punctuation_carries_shift() {
+        let chord = resolve_chord("!").expect("the character must resolve");
+        assert_eq!(chord.modifiers, 8, "Shift must be held");
+        assert_eq!(typed_text(&chord).as_deref(), Some("!"));
+        assert_eq!(chord.key.code, "Digit1");
+    }
+
+    /// An unshifted character must not carry Shift.
+    #[test]
+    fn unshifted_punctuation_has_no_modifier() {
+        let chord = resolve_chord(",").expect("the character must resolve");
+        assert_eq!(chord.modifiers, 0);
+        assert_eq!(typed_text(&chord).as_deref(), Some(","));
+    }
+
+    /// The function keys F1 to F12 must be pressable.
+    #[test]
+    fn function_keys_are_pressable() {
+        for number in 1..=12 {
+            let name = format!("F{number}");
+            let spec = resolve(&name).unwrap_or_else(|| panic!("{name} must resolve"));
+            assert_eq!(spec.key, name);
+            assert_eq!(spec.code, name);
+            assert_eq!(spec.vk, Some(111 + i64::from(number)));
+        }
+    }
+
+    /// A key outside the range is not a function key.
+    #[test]
+    fn a_function_key_out_of_range_is_refused() {
+        assert!(resolve("F0").is_none());
+        assert!(resolve("F13").is_none());
     }
 }

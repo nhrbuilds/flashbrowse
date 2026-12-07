@@ -37,6 +37,21 @@ where
     v
 }
 
+/// The action id of the first element whose line carries the needle.
+///
+/// The action ids are session scoped: every document gets its own block,
+/// so the ids of a later page are not 1..N. The tests therefore read the
+/// ids they need from the tree they just got.
+fn action_id_for(tree: &str, needle: &str) -> u32 {
+    tree.lines()
+        .filter(|l| l.contains(needle) && l.trim_start().starts_with('['))
+        .find_map(|l| {
+            let rest = l.trim_start().strip_prefix('[')?;
+            let digits = rest.split(']').next()?;
+            digits.parse::<u32>().ok()
+        })
+        .unwrap_or_else(|| panic!("missing action_id for {needle} in:\n{tree}"))
+}
 /// Spawn a Windows-safe test HTTP server that drains full request headers,
 /// handles concurrent preconnect sockets per thread, and performs a graceful write shutdown.
 fn spawn_raw_http<F>(handler: F) -> u16

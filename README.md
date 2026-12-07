@@ -184,6 +184,41 @@ See Microsoft's [latest supported Visual C++ Redistributable](https://learn.micr
 On Linux musl, Windows arm64, or another unsupported target, install a compatible
 `flashbrowse` executable separately, or build from source ([below](#build-from-source)).
 
+## The browser sandbox
+
+Chrome runs every page in an OS level sandbox, so renderer code that a page
+manages to run cannot reach the rest of the machine. flashbrowse keeps that
+sandbox on. When the sandbox cannot start, Chrome refuses to launch and says
+so:
+
+```
+No usable sandbox!
+```
+
+Two ways to turn it off, for containers and CI:
+
+- `--no-sandbox`, a global flag that every subcommand accepts. It reaches every
+  path that launches a browser: `open`, `dump`, `bench`, `mcp` and `doctor`.
+- `FLASHBROWSE_NO_SANDBOX=1`, the environment variable, for a shell that
+  cannot pass flags.
+
+The flag wins over the variable. `--no-sandbox=false` keeps the sandbox on
+even when `FLASHBROWSE_NO_SANDBOX=1` is set, and the variable is read only when
+the flag is absent.
+
+`act` attaches to a browser that is already running and launches nothing, so
+the flag changes nothing there. `setup`, `close` and `stats` launch no browser
+either.
+
+`flashbrowse doctor` reads the browser's own error text, so a session that
+failed because of the sandbox is reported as a sandbox failure with the
+remedy, not as a missing shared library.
+
+Ubuntu 24.04 ships glibc 2.39 and restricts unprivileged user namespaces with
+AppArmor. That restriction, not the glibc version, is what stops the Chrome
+sandbox from starting there: Chrome prints `No usable sandbox!`, and
+`--no-sandbox` is the workaround.
+
 ## Build from source
 
 ```sh
@@ -206,6 +241,70 @@ repository does not contain a matched v1.4.0 and v1.5.0 executable-size
 measurement, so it does not claim a measured release-to-release size reduction.
 See [release notes](https://github.com/nhrbuilds/flashbrowse/blob/main/CHANGELOG.md)
 and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.md).
+
+## What changed in v1.8.0
+
+- **Cross-site iframes are addressable.** A cross-site iframe runs in its own
+  renderer process, so the parent page session does not list it and its
+  content was missing from the tree. Each frame is now read from its own
+  session and spliced under the owner element in document order, so it has
+  action IDs like any other element and a click, a fill or a select inside
+  it reaches the element it names. A frame that could not be read, one
+  beyond the cap, one still loading and one that never loaded are all
+  counted in the tree, so nothing is dropped in silence.
+- **The full Chrome is a managed build now.** `flashbrowse setup --chrome
+  full` installs the full Chrome for Testing build next to the headless
+  shell, and `--chrome-variant full` (or `FLASHBROWSE_CHROME_VARIANT=full`)
+  selects it. That build is the one that separates a cross-site frame, so
+  the feature is reachable outside CI. `flashbrowse doctor` reports which
+  build is in use and measures whether it separates a cross-site frame.
+- **Coordinate mouse input.** The new `browser_mouse` tool clicks, double
+  clicks, right clicks, moves, presses, releases, drags and wheels at
+  viewport coordinates, so an agent can act on what a marked screenshot
+  shows. A canvas or a custom widget has no accessibility node, so there
+  was nothing to act on before.
+- **Stable targeting.** `browser_act` and `browser_fill_form` take a CSS
+  `selector` or a `role` with a `name` next to the action id, the new
+  `browser_locator` returns a verified locator, and the new `browser_find`
+  searches the tree for text or a regular expression. Ambiguity is always
+  an error, never a silent first pick.
+- **Opt-in geometry and depth.** A `geometry` flag adds per-node bounding
+  boxes and a `max_depth` limit drops nodes deeper than a level, both off
+  by default. A box is in viewport CSS pixels, the same space
+  `browser_mouse` uses, and a depth-limited tree states what it left out.
+- **Cookie and web storage operations.** The new `browser_cookies` and
+  `browser_web_storage` tools list, read, write, delete and clear the
+  cookies of the browser context and the `localStorage` and
+  `sessionStorage` of the current origin. A cookie value never reaches the
+  metrics trail.
+- **Verification tools.** The new `browser_verify` tool runs read-only
+  checks (`visible`, `text_visible`, `value`) and re-reads the page for
+  every call, so a tree from an earlier moment cannot make a check pass.
+- **Media, offline and touch emulation.** `browser_emulate` gains
+  `color_scheme`, `reduced_motion`, `forced_colors`, `offline` and `touch`,
+  and `tap` arrives on `browser_act` and `browser_mouse` as a real touch
+  event. Chrome carries every knob; Firefox has no WebDriver BiDi command
+  for them, so each one returns an explicit "not supported on this engine"
+  error there.
+- **Encrypted WebSocket endpoints.** `--cdp-url` and `--bidi-url` accept a
+  `wss://` endpoint with a certificate validating TLS backend. The scheme
+  is never downgraded, `--wss-insecure` accepts any certificate for a
+  self-signed development endpoint, and `--wss-ca-file` adds a certificate
+  authority.
+- **The touch point count is what the page sees.** Chrome does not report
+  the number of touch points in every build, so the session tells the page
+  which number was asked for, and `browser_emulate` reports the count the
+  page actually sees instead of claiming the requested one.
+- **A global `--no-sandbox` flag.** Every subcommand accepts it, and every
+  path that launches a browser gets it: `open`, `dump`, `bench`, `mcp` and
+  `doctor`. `FLASHBROWSE_NO_SANDBOX=1` does the same, and the flag wins over
+  the variable. `flashbrowse doctor` now names the sandbox as the cause when
+  Chrome says the sandbox could not start, and prints the remedy.
+- **The strict coverage floor is stated.** The coverage check needs 30 words
+  of page text to judge a ratio on. A page with fewer words is exempt from
+  `--strict`, and `dump` now says so on stderr, with the word count it found
+  and the floor it compared against. `--min-words N` sets a floor of its own
+  and applies to a page the coverage floor exempts.
 
 ## What changed in v1.7.2
 
@@ -316,9 +415,9 @@ for module responsibilities and change entry points.
   `--chrome-path` or `CHROME_PATH` still wins. `flashbrowse doctor`
   reports which build is in use and measures whether it separates a
   cross-site frame.
-- **Release evidence:** v1.7.0 paired per-engine reliability soak reports are
-  retained in [docs/benchmarks.md](docs/benchmarks.md). They are not a matched
-  performance or live-site accuracy benchmark.
+- **Release evidence:** the v1.8.0 paired per-engine reliability soak reports are
+  retained in [docs/benchmarks.md](docs/benchmarks.md), next to the earlier
+  ones. They are not a matched performance or live-site accuracy benchmark.
 
 ## Roadmap
 
@@ -328,68 +427,13 @@ release that carries the change.
 
 ### Maintainer roadmap
 
-**1.8.0 (minor release, new capability)**
+**Next minor release**
 
-- **Cross-site iframes become addressable.** Their content is missing from the
-  tree today, so nothing inside them has an action id. Ship the full Chrome
-  for Testing install as a managed option too, because the managed
-  `chrome-headless-shell` cannot put a cross-site frame in another process and
-  the feature would otherwise be reachable only in CI.
-- **Coordinate mouse input.** Canvas, WebGL, video players and custom-drawn
-  widgets have no accessibility node, so there is nothing to act on. The
-  `browser_mouse` tool arrives in 1.8.0 with click, double click, right
-  click, move, down, up, drag and wheel at viewport coordinates, so an agent
-  can act on what a marked screenshot shows.
-- **Stable targeting.** A CSS selector or a role and a name works as a target
-  alongside action ids: `browser_act` and `browser_fill_form` take
-  `selector` or `role` with `name` instead of `action_id`. The new
-  `browser_locator` returns a verified locator for an element, and
-  `browser_find` searches the current tree for text or a regular expression
-  so locating an element does not need the whole tree. Ambiguity is always an
-  error, never a silent first pick, and a locator is only reported as unique
-  when the page confirmed that it matches exactly that element.
-- **Opt-in geometry and depth in the snapshot.** Per-node bounding boxes and a
-  depth limit, both off by default so tree size and latency stay as they are.
-  Ask for them per call: `geometry` and `max_depth` on every tree-returning
-  MCP tool, `--geometry` and `--max-depth N` on `open` and `dump`. A box
-  is in viewport CSS pixels, the same space `browser_mouse` uses. A
-  depth-limited tree states how many nodes it left out, and `dump --strict`
-  fails on it.
-- **Cookie and web storage operations.** The new `browser_cookies` tool lists,
-  reads, writes, deletes and clears the cookies of the browser context, and
-  the new `browser_web_storage` tool does the same for `localStorage` and
-  `sessionStorage` of the current origin. A clear of cookies covers the whole
-  browser context, and a cookie value never reaches the metrics trail. The
-  existing `browser_storage_state` whole-state import and export is unchanged.
-- **Verification tools.** The new `browser_verify` tool runs read-only
-  checks: `visible` for an element, `text_visible` for the visible text of the
-  page, and `value` for the live value of a field. It re-reads the page for
-  every call, so a tree from an earlier moment cannot make a check pass, and
-  it returns one verdict per check and no tree. A wrong or ambiguous target is
-  an error, never a silent false.
-- **Media, offline and touch emulation.** `browser_emulate` gains
-  `color_scheme`, `reduced_motion`, `forced_colors`, `offline` and `touch`
-  with `max_touch_points`, and `tap` arrives on `browser_act` (target) and
-  `browser_mouse` (coordinates) as a real touch event. Each call changes only
-  the knobs it mentions, `reset` clears all of them, and the overrides are
-  re-applied on a tab switch because they belong to the browser session. An
-  offline session reports `navigator.onLine` as false, fails its requests and
-  fails a navigation with the network reason instead of waiting for the settle
-  deadline. Chrome carries every knob; Firefox has no WebDriver BiDi command
-  for them, so each one and `tap` return an explicit "not supported on this
-  engine" error there. Chrome answers the touch knob with `(pointer: coarse)`
-  and delivers touch events; `navigator.maxTouchPoints` stays 0 in the managed
-  headless Chrome, so `browser_emulate` reports the count the page actually
-  sees instead of claiming the requested one.
-- **Encrypted WebSocket endpoints.** `--cdp-url` and `--bidi-url` speak
-  plain `ws://` only, so a browser on another machine whose host supplies
-  `wss://` cannot be attached at all. A certificate validating TLS backend for
-  `wss://` arrives on both flags in 1.8.0, with an explicit
-  `--wss-insecure` opt-in for a self-signed development endpoint and a
-  handshake covered by a test server that terminates TLS.
+The list for the next release is the maintainer's to write. The eight items
+of 1.8.0 have shipped and are listed under "What changed in v1.8.0" above.
 
-Not planned for 1.8.0: video recording, tracing and action recording,
-arbitrary server-side code execution, and a device descriptor registry.
+Not planned: video recording, tracing and action recording, arbitrary
+server-side code execution, and a device descriptor registry.
 
 ### Contributor roadmap
 

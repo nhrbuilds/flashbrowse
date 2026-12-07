@@ -20,8 +20,6 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-const MAX_NAME_CHARS = 120;
-
 const NAME_BEARING = new Set([
   "statictext",
   "heading",
@@ -90,12 +88,6 @@ function parseArgs(argv) {
 
 function normalize(text) {
   return String(text).split(/\s+/).filter(Boolean).join(" ");
-}
-
-function truncate(text) {
-  const chars = [...text];
-  if (chars.length <= MAX_NAME_CHARS) return text;
-  return chars.slice(0, MAX_NAME_CHARS - 1).join("") + "…";
 }
 
 function isPunctuationOnly(text) {
@@ -170,7 +162,8 @@ function analyze(rawNodes, tree) {
     if (hasMeaningfulChild(node.nodeId)) continue;
     if (hasNamedAncestor(node.nodeId)) continue;
     if (hasValueAncestor(node.nodeId, text)) continue;
-    expected.push({ id: node.nodeId, text: truncate(text) });
+    // The tree renders a name in full, so the oracle compares the full text.
+    expected.push({ id: node.nodeId, text });
   }
 
   const missing = expected.filter((item) => !tree.includes(item.text));

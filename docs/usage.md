@@ -32,7 +32,7 @@ flashbrowse update --check           # check only, do not install
 Global flags: `--engine chrome|firefox`, `--chrome-path <p>`,
 `--firefox-path <p>`, `--chrome-variant shell|full`, `--text-only`,
 `--full-render`, `--resource-policy agent-default|text-only|full-render`,
-`--stealth-profile host-native|windows`, `--verbose`,
+`--stealth-profile host-native|windows`, `--no-sandbox`, `--verbose`,
 `--log-format text|json`.
 
 `open` launches a fresh browser on every call, so `--session-id` only keeps that
@@ -188,9 +188,12 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   one Chrome process without leaking cookies, `localStorage`, or background
   tasks.
 - **Emulation, permissions, element capture & PDF:** `browser_emulate`
-  (viewport/mobile/DPR, timezone, locale, geolocation, permissions, full
-  `reset`), `browser_screenshot` with `action_id` bounding-box clipping, and
-  `browser_pdf` confined under `--file-root/pdfs/`.
+  (viewport/mobile/DPR, timezone, locale, geolocation, permissions, color
+  scheme, reduced motion, forced colors, offline, touch, full `reset`),
+  `browser_screenshot` with `action_id` bounding-box clipping, and
+  `browser_pdf` confined under `--file-root/pdfs/`. The color scheme, motion,
+  forced colors, offline and touch knobs and `tap` are Chrome-only, and
+  Firefox reports an explicit error for them.
 
 ## Coordinate mouse input
 
@@ -279,6 +282,37 @@ The MCP result carries the same numbers as a JSON object on its last line:
 and exits non-zero, so an unattended run cannot mistake a truncated tree for
 a complete one.
 
+## Action ids belong to a document
+
+The numbers in the tree are the action ids. They belong to the document
+the tree was taken from: every document of a session gets its own block of
+ids, so an id printed for one page never points at an element of another
+page. Acting on an id of an earlier document fails with
+`action id [N] not in current action map` instead of writing into whatever
+element holds that number now.
+
+The ids of a page are stable for as long as that page is the one on
+screen. A tab switch back to a page keeps the ids the agent already has.
+A navigation to another page gives the new page its own block, so the ids
+of the old page are not valid there any more. Read the ids of the tree you
+act on.
+
+## The limits a request runs into
+
+- **A value of one megabyte is refused.** A fill text, an evaluate
+  expression and a route body larger than 1 MiB are refused before they
+  reach the browser, with an error that names the limit and the size that
+  was refused. The transport cannot carry such a value, so it would drop
+  the request without answering it and the call would never return.
+- **A frame of the MCP transport carries 1 MiB and 64 KiB.** A frame
+  larger than that is answered with a parse error that carries the id of
+  the request, so the caller is never left waiting for a reply that names
+  nothing.
+- **A capture above the pixel limit is refused.** An element clip that
+  covers more pixels than the budget allows fails with an error that names
+  the limit, and the session stays alive.
+- **A depth limit states what it left out.** The tree says how many nodes
+  it did not carry, so a limited tree is never read as a complete one.
 ## Stable targeting
 
 An element can be addressed in three ways: by the numbered action id of the
@@ -453,8 +487,9 @@ engine" error instead of doing nothing.
 **The touch point count is the one knob Chrome does not always answer.** The
 managed headless Chrome reports `navigator.maxTouchPoints` as 0 with touch
 emulation on, with mobile device metrics and with the `--touch-events`
-launch flag. `browser_emulate` reads the page back and says what it reports,
-so a caller is never told a count the page does not see. The touch support
+launch flag. The session therefore tells the page which count was asked
+for, and `browser_emulate` reads the page back and says what it reports, so
+a caller is never told a count the page does not see. The touch support
 itself is real: `(pointer: coarse)` matches and a `tap` delivers touch
 events.
 
@@ -586,6 +621,22 @@ unattended:
 Both write the payload to stdout first, so the caller can see what was
 extracted; the exit code is what an unattended workflow reads.
 
+**The coverage floor.** A coverage ratio needs enough text to mean something,
+so the check only applies to a page with at least **30 words** of page text.
+Under that floor `--strict` does not fail on coverage: a page with 12 words is
+exempt, because a ratio over 12 words says nothing about the extraction.
+When `--strict` exempts a page, `dump` says so on stderr, and never on stdout,
+so the payload stays clean for the caller that reads it:
+
+```
+flashbrowse: note: the strict coverage check was skipped: the page has 12 words, fewer than the 30-word floor, so the coverage ratio is not judged. --min-words N sets a floor of its own and applies to this page too.
+```
+
+`--min-words N` is a floor of its own, on the words the payload carries, and
+it applies to a page the coverage floor exempts. A workflow that wants a
+check on a short page asks for `--min-words N` instead of relying on
+`--strict`.
+
 ## URL handling and resource policy
 
 The scheme is optional, like an address bar: `flashbrowse open example.com`
@@ -681,16 +732,21 @@ popup open, and the rebuilt tree then describes the page with the popup open.
 This is a behavior change from v1.6.1, where a miss was only written to the
 stderr log and the call still returned a tree.
 
-Two cases do not work, and both are locked by
+One case does not work, and it is locked by
 `crates/flashbrowse-core/tests/select_limitations.rs` so the behaviour cannot
 change silently:
 
 - Options inside a **closed** shadow root: the option search cannot see them,
   so `select` fails with `no option matching ...`. Options inside an **open**
   shadow root do work.
-- An **out-of-process (cross-site)** iframe: its content never enters the
-  accessibility tree, so nothing inside it has an action ID and no action can
-  target it. `Page.getFrameTree` on the main session does not list such a frame.
+
+An **out-of-process (cross-site)** iframe is not a limitation any more. On the
+managed full Chrome build the frame is read from its own session and spliced
+under the owner element, so its content has action IDs and `select` reaches
+the option it names. See [Cross-site iframes](#cross-site-iframes) for what
+that costs: the walk reads at most 32 child frames, and a frame that could not
+be read, one still loading, one that never loaded and one beyond the cap are
+counted and stated in the tree rather than dropped in silence.
 
 A same-host cross-origin iframe is in-process and does work, for `select` and
 for a plain click; `crates/flashbrowse-core/tests/select_cross_origin.rs`
@@ -778,6 +834,45 @@ does not need the API at all: the releases page redirects to the tag it
 shows, so `flashbrowse update` still works on a machine whose anonymous
 limit is used up. When neither path works, the error names the reset time and
 the way out, instead of a bare `403`.
+
+## The browser sandbox
+
+Chrome runs every page in an OS level sandbox, so renderer code that a page
+manages to run cannot reach the rest of the machine. flashbrowse keeps that
+sandbox on. When the sandbox cannot start, Chrome refuses to launch and says
+so:
+
+```
+No usable sandbox!
+```
+
+`--no-sandbox` is a global flag, so every subcommand accepts it, and it
+reaches every path that launches a browser: `open`, `dump`, `bench`, `mcp` and
+`doctor`.
+
+```text
+flashbrowse --no-sandbox open https://example.com
+flashbrowse dump https://example.com --no-sandbox --format markdown
+flashbrowse doctor --no-sandbox
+```
+
+`FLASHBROWSE_NO_SANDBOX=1` does the same for a shell that cannot pass flags.
+The flag wins over the variable: `--no-sandbox=false` keeps the sandbox on
+even when `FLASHBROWSE_NO_SANDBOX=1` is set, and the variable is read only when
+the flag is absent.
+
+`act` attaches to a browser that is already running and launches nothing, so
+the flag changes nothing there. `setup`, `close` and `stats` launch no browser
+either.
+
+`flashbrowse doctor` reads the browser's own error text. A session that failed
+because the sandbox could not start is reported as a sandbox failure, with the
+remedy in the message, instead of the shared library advice that never helps.
+
+Ubuntu 24.04 ships glibc 2.39 and restricts unprivileged user namespaces with
+AppArmor. That restriction, not the glibc version, is what stops the Chrome
+sandbox from starting there: Chrome prints `No usable sandbox!`, and
+`--no-sandbox` is the workaround.
 
 ## `flashbrowse doctor`
 

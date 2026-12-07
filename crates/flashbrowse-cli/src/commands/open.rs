@@ -76,7 +76,16 @@ pub async fn run(
                     let metadata = session.detached_metadata();
                     let target_url = (metadata.engine == BrowserEngine::Firefox)
                         .then(|| session.current_url().to_string());
-                    write_session(&id, &metadata, owned_profile, target_url.as_deref())?;
+                    // The action IDs this run printed have to resolve in a
+                    // later `act`, which runs in another process.
+                    let action_space = session.action_space_snapshot();
+                    write_session(
+                        &id,
+                        &metadata,
+                        owned_profile,
+                        target_url.as_deref(),
+                        Some(action_space),
+                    )?;
                     let detached = match session.detach_async().await {
                         Ok(detached) => detached,
                         Err(error) => {

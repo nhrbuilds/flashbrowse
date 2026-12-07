@@ -272,7 +272,7 @@ async fn bounded_line_reader_drains_oversize_frame_and_resumes() {
     let mut reader = BufReader::with_capacity(3, reader);
     assert!(matches!(
         read_bounded_line(&mut reader, 8).await.unwrap(),
-        Some(BoundedLine::TooLong)
+        Some(BoundedLine::TooLong { prefix: _ })
     ));
     match read_bounded_line(&mut reader, 8).await.unwrap() {
         Some(BoundedLine::Line(bytes)) => assert_eq!(bytes, b"next"),

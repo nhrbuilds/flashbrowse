@@ -42,7 +42,7 @@ impl CdpSession {
         }
         let (chrome, client) = flashbrowse_cdp::launcher::launch_connected_chrome(LaunchOptions {
             chrome_path: config.chrome_path.clone(),
-            extra_args: config.extra_args.clone(),
+            extra_args: config.chrome_extra_args(),
             no_sandbox: config.no_sandbox,
             user_data_dir: config.user_data_dir.clone(),
             window_size: (1280, 800),
@@ -146,6 +146,8 @@ impl CdpSession {
             driver,
             net,
             action_map: ActionMap::new(),
+            action_space: ActionIdSpace::new(),
+            document_keyer: DocumentKeyer::new(),
             action_sessions: HashMap::new(),
             action_labels: ActionLabels::new(),
             title: String::new(),
@@ -322,6 +324,8 @@ impl CdpSession {
             driver,
             net,
             action_map: ActionMap::new(),
+            action_space: ActionIdSpace::new(),
+            document_keyer: DocumentKeyer::new(),
             action_sessions: HashMap::new(),
             action_labels: ActionLabels::new(),
             title: String::new(),

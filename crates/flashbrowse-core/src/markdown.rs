@@ -37,6 +37,13 @@ pub const EXTRACT_SCRIPT: &str = r#"
   const LIST_TAGS = new Set(['ul', 'ol']);
   const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
   const CELL_TAGS = new Set(['td', 'th']);
+  const EMPH_TAGS = new Set(['em', 'i']);
+  const STRONG_TAGS = new Set(['strong', 'b']);
+  // The emphasis markers are placeholders until the Markdown is assembled.
+  // A placeholder is not a markdown character, so a paragraph that starts
+  // with emphasis is not read as a list marker by the block escaper.
+  const EMPH_MARK = '\uE000';
+  const STRONG_MARK = '\uE001';
   const BLOCK_ROLES = new Set([
     'heading', 'listitem', 'list', 'row', 'cell', 'columnheader', 'rowheader', 'article',
     'region', 'group', 'table', 'definition', 'term'
@@ -116,14 +123,167 @@ pub const EXTRACT_SCRIPT: &str = r#"
     if (ctx.markerDepth > 0) {
       const indent = '  '.repeat(Math.max(0, ctx.markerDepth - 1));
       if (ctx.state.first) {
-        prefix = indent + '- ';
+        // An ordered list numbers its items, an unordered one marks them.
+        const marker = ctx.ordered ? (ctx.listCounter.n++) + '. ' : '- ';
+        prefix = indent + marker;
         kind = 'list';
         ctx.state.first = false;
       } else {
-        prefix = indent + '  ';
+        // The continuation lines line up under the text of the item.
+        prefix = indent + ' '.repeat(ctx.ordered ? 3 : 2);
       }
     }
     pushBlock(ctx.out, kind, prefix + body);
+  };
+  // An image keeps its alt text and its source, so a reader learns what
+  // the picture shows and where it comes from.
+  const imageMd = (el) => {
+    const alt = el.getAttribute('alt') || '';
+    const src = el.getAttribute('src') || '';
+    return '![' + escMd(alt) + '](' + escUrl(src) + ')';
+  };
+  // Ruby text and its annotation are two words, so the annotation is
+  // written in parentheses instead of being glued to the text.
+  const rubyMd = (el) => {
+    let base = '';
+    let ann = '';
+    for (const child of el.childNodes) {
+      if (child.nodeType === 1) {
+        const ctag = (child.tagName || '').toLowerCase();
+        if (ctag === 'rt') {
+          ann += collectInline(child).trim();
+          continue;
+        }
+        if (ctag === 'rp') continue;
+      }
+      base += collectNode(child);
+    }
+    base = base.trim();
+    ann = ann.trim();
+    if (!base) return ann;
+    if (!ann) return base;
+    return base + '(' + ann + ')';
+  };
+  // The text of a table cell, on one line, with the blocks it holds
+  // separated so two of them do not run into each other.
+  const cellText = (cell) => {
+    let out = '';
+    const children = cell.childNodes;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child.nodeType !== 1) {
+        out += collectNode(child);
+        continue;
+      }
+      const tag = (child.tagName || '').toLowerCase();
+      const role = (child.getAttribute('role') || '').toLowerCase();
+      out += collectNode(child);
+      if (BLOCK_TAGS.has(tag) || BLOCK_ROLES.has(role)) out += ' ';
+    }
+    return out.replace(/\s+/g, ' ').trim();
+  };
+  // The rows of a table, in document order, without the rows of a table
+  // that is nested inside one of its cells.
+  const tableRowEls = (el) => {
+    const rows = [];
+    const walk = (node) => {
+      const kids = node.children;
+      for (let i = 0; i < kids.length; i++) {
+        const child = kids[i];
+        const tag = (child.tagName || '').toLowerCase();
+        const role = (child.getAttribute('role') || '').toLowerCase();
+        if (tag === 'table' || role === 'table') continue;
+        if (tag === 'tr' || role === 'row') {
+          rows.push(child);
+          continue;
+        }
+        walk(child);
+      }
+    };
+    walk(el);
+    return rows;
+  };
+  const tableCellEls = (row) => {
+    const cells = [];
+    const kids = row.children;
+    for (let i = 0; i < kids.length; i++) {
+      const child = kids[i];
+      const tag = (child.tagName || '').toLowerCase();
+      const role = (child.getAttribute('role') || '').toLowerCase();
+      if (tag === 'td' || tag === 'th') {
+        cells.push(child);
+        continue;
+      }
+      if (role === 'cell' || role === 'gridcell' || role === 'columnheader' || role === 'rowheader') {
+        cells.push(child);
+      }
+    }
+    return cells;
+  };
+  // The cells of a table laid out in a grid. A cell that spans several
+  // columns or several rows keeps its own place in the grid, and the
+  // places it covers are filled with empty cells, so every row of the
+  // table ends up with the same number of cells.
+  const tableGrid = (rowEls) => {
+    const rows = [];
+    const spanning = new Map();
+    for (let r = 0; r < rowEls.length; r++) {
+      const row = [];
+      const ensure = (i) => {
+        while (row.length <= i) row.push('');
+      };
+      let col = 0;
+      const taken = spanning.get(r);
+      for (const cell of tableCellEls(rowEls[r])) {
+        if (!isVisible(cell)) {
+          hiddenSkipped += 1;
+          hiddenWords += wordsOf(cell.textContent || '').length;
+          continue;
+        }
+        const colspan = Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
+        const rowspan = Math.max(1, parseInt(cell.getAttribute('rowspan') || '1', 10) || 1);
+        while (taken && taken.has(col)) {
+          ensure(col);
+          row[col] = '';
+          col += 1;
+        }
+        ensure(col);
+        row[col] = cellText(cell);
+        for (let k = 1; k < colspan; k++) {
+          ensure(col + k);
+          row[col + k] = '';
+        }
+        if (rowspan > 1) {
+          for (let rr = r + 1; rr < r + rowspan; rr++) {
+            if (!spanning.has(rr)) spanning.set(rr, new Set());
+            const set = spanning.get(rr);
+            for (let k = 0; k < colspan; k++) set.add(col + k);
+          }
+        }
+        col += colspan;
+      }
+      rows.push(row);
+    }
+    let width = 0;
+    for (const row of rows) width = Math.max(width, row.length);
+    for (const row of rows) {
+      while (row.length < width) row.push('');
+    }
+    return { rows: rows, width: width };
+  };
+  const tableMarkdown = (grid) => {
+    const line = (row) => {
+      const cells = [];
+      for (const cell of row) cells.push(String(cell).replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim());
+      return '| ' + cells.join(' | ') + ' |';
+    };
+    const lines = [];
+    lines.push(line(grid.rows[0]));
+    const rule = [];
+    for (let i = 0; i < grid.width; i++) rule.push('---');
+    lines.push('| ' + rule.join(' | ') + ' |');
+    for (let r = 1; r < grid.rows.length; r++) lines.push(line(grid.rows[r]));
+    return lines.join('\n');
   };
   const hasBlockContent = (el) => {
     const children = el.children;
@@ -173,6 +333,19 @@ pub const EXTRACT_SCRIPT: &str = r#"
       hiddenSkipped += 1;
       hiddenWords += wordsOf(child.textContent || '').length;
       return '';
+    }
+    if (EMPH_TAGS.has(tag) || STRONG_TAGS.has(tag)) {
+      const mark = STRONG_TAGS.has(tag) ? STRONG_MARK : EMPH_MARK;
+      const inner = collectInline(child).trim();
+      return inner ? mark + inner + mark : '';
+    }
+    if (tag === 'img') return imageMd(child);
+    if (tag === 'ruby') return rubyMd(child);
+    if (tag === 'label') {
+      // The label and the control it labels are separate words, so the
+      // text of the label is followed by a separator.
+      const inner = collectInline(child).trim();
+      return inner ? inner + ' ' : '';
     }
     const role = (child.getAttribute('role') || '').toLowerCase();
     if (tag === 'a' && child.hasAttribute('href')) {
@@ -267,6 +440,31 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
     const isBlock = BLOCK_TAGS.has(tag) || BLOCK_ROLES.has(role);
     if (!isBlock) {
+      if (EMPH_TAGS.has(tag) || STRONG_TAGS.has(tag)) {
+        const mark = STRONG_TAGS.has(tag) ? STRONG_MARK : EMPH_MARK;
+        const sub = [];
+        renderInline(child, ctx, sub, false);
+        const text = sub.join('').trim();
+        if (text) buf.push(mark + text + mark);
+        return;
+      }
+      if (tag === 'img') {
+        buf.push(imageMd(child));
+        return;
+      }
+      if (tag === 'ruby') {
+        buf.push(rubyMd(child));
+        return;
+      }
+      if (tag === 'label') {
+        // The label and the control it labels are separate words, so the
+        // text of the label is followed by a separator.
+        const sub = [];
+        renderInline(child, ctx, sub, false);
+        const text = sub.join('').trim();
+        if (text) buf.push(text + ' ');
+        return;
+      }
       if (tag === 'a' && child.hasAttribute('href')) {
         const inner = collectInline(child).trim();
         if (inner) {
@@ -305,6 +503,39 @@ pub const EXTRACT_SCRIPT: &str = r#"
   const renderBlock = (el, ctx) => {
     const tag = (el.tagName || '').toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
+
+    // A horizontal rule is a rule in Markdown, not a missing line.
+    if (tag === 'hr') {
+      pushBlock(ctx.out, 'rule', '---');
+      return;
+    }
+
+    // A table is a Markdown table: every row carries the same number of
+    // cells and a separator row names the columns.
+    if (tag === 'table' || role === 'table') {
+      const rows = tableRowEls(el);
+      if (rows.length) {
+        const grid = tableGrid(rows);
+        if (grid.rows.length && grid.width > 0) {
+          pushBlock(ctx.out, 'table', tableMarkdown(grid));
+          return;
+        }
+      }
+    }
+
+    // A quote keeps its markers, so the reader sees what is quoted.
+    if (tag === 'blockquote') {
+      const quoted = [];
+      const inner = { listDepth: ctx.listDepth, markerDepth: ctx.markerDepth, state: ctx.state, out: quoted };
+      const buf = [];
+      renderInline(el, inner, buf, true);
+      flush(buf, inner);
+      for (const block of quoted) {
+        const text = block.text.split('\n').map((line) => '> ' + line).join('\n');
+        pushBlock(ctx.out, 'quote', text);
+      }
+      return;
+    }
 
     if (HEADING_TAGS.has(tag) || role === 'heading') {
       const buf = [];
@@ -359,7 +590,21 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
 
     if (LIST_TAGS.has(tag) || role === 'list') {
-      const inner = { listDepth: ctx.listDepth + 1, markerDepth: 0, state: { first: true }, out: ctx.out };
+      // An ordered list numbers its items, an unordered one marks them.
+      const ordered = tag === 'ol';
+      let start = 1;
+      if (ordered) {
+        const raw = parseInt(el.getAttribute('start') || '1', 10);
+        if (!isNaN(raw) && raw > 0) start = raw;
+      }
+      const inner = {
+        listDepth: ctx.listDepth + 1,
+        markerDepth: 0,
+        state: { first: true },
+        out: ctx.out,
+        ordered: ordered,
+        listCounter: { n: start }
+      };
       const buf = [];
       renderInline(el, inner, buf, true);
       flush(buf, inner);
@@ -368,7 +613,14 @@ pub const EXTRACT_SCRIPT: &str = r#"
 
     if (tag === 'li' || role === 'listitem') {
       const depth = Math.max(1, ctx.listDepth);
-      const inner = { listDepth: depth, markerDepth: depth, state: { first: true }, out: ctx.out };
+      const inner = {
+        listDepth: depth,
+        markerDepth: depth,
+        state: { first: true },
+        out: ctx.out,
+        ordered: ctx.ordered === true,
+        listCounter: ctx.listCounter || { n: 1 }
+      };
       const buf = [];
       renderInline(el, inner, buf, true);
       flush(buf, inner);
@@ -399,7 +651,11 @@ pub const EXTRACT_SCRIPT: &str = r#"
     parts.push(b.text);
     prevKind = b.kind;
   }
-  const markdown = parts.join('\n') + '\n';
+  // The emphasis markers are placeholders until the Markdown is assembled.
+  // A placeholder is not a Markdown character, so a paragraph that starts
+  // with emphasis is not read as a list marker by the block escaper.
+  let markdown = parts.join('\n') + '\n';
+  markdown = markdown.split(EMPH_MARK).join('*').split(STRONG_MARK).join('**');
 
   const plain = markdown.replace(/\\(.)/g, '$1');
   const browserText = (document.body && document.body.innerText) || '';

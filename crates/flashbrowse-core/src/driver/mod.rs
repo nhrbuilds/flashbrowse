@@ -132,6 +132,15 @@ pub trait BrowserDriver: Send + Sync {
             frames: FrameWalk::default(),
         })
     }
+    /// What the last accessibility walk left out because it hit a depth
+    /// limit: the nodes it did not read, and the nodes whose derived name it
+    /// could not read completely.
+    ///
+    /// The default reports nothing left out. An engine whose walk reads the
+    /// whole tree has no depth limit to state.
+    async fn last_omitted_nodes(&self) -> (usize, usize) {
+        (0, 0)
+    }
     /// Capture a PNG screenshot (base64).
     async fn capture_screenshot(&self, full_page: bool) -> Result<String, CoreError>;
     /// Capture a PNG screenshot (base64) with an optional clip viewport.
@@ -171,6 +180,9 @@ impl BrowserDriver for CdpDriver {
         CdpDriver::get_full_ax_tree_with_sessions(self).await
     }
 
+    async fn last_omitted_nodes(&self) -> (usize, usize) {
+        CdpDriver::last_omitted_nodes(self).await
+    }
     async fn capture_screenshot(&self, full_page: bool) -> Result<String, CoreError> {
         CdpDriver::capture_screenshot(self, full_page).await
     }

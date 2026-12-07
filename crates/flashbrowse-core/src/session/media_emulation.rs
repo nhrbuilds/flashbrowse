@@ -9,7 +9,7 @@
 //! them, so they fail there with an explicit error instead of doing nothing
 //! quietly.
 
-use flashbrowse_cdp::protocol::{emulation, network};
+use flashbrowse_cdp::protocol::{emulation, network, runtime};
 use serde::{Deserialize, Serialize};
 
 use super::{BidiSession, CdpSession, CoreError, EngineSession, SessionBackend};
@@ -163,6 +163,14 @@ impl CdpSession {
             touch.max_touch_points,
         )
         .await?;
+        if touch.enabled {
+            // Chrome does not report the number of touch points in every
+            // build, so the page is told which number the caller asked for.
+            let script = crate::session::touch_points_script(touch.max_touch_points);
+            if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &script).await {
+                tracing::warn!(target: "flashbrowse_core::session", %error, "could not tell the page how many touch points it has");
+            }
+        }
         self.media_emulation = state.clone();
         Ok(())
     }

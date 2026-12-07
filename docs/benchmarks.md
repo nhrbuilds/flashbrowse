@@ -88,6 +88,29 @@ drift, RSS of the flashbrowse process and of the browser, the orphan-browser
 count, and the error list.
 CI runs a 5-minute version of the same harness on every push.
 
+**Suites.** `--suite v15` serves a local fixture page and exercises the tool
+set of v1.5.0. `--suite v18` serves a local fixture page and exercises the
+tools v1.8.0 added: `browser_open` with geometry and with a depth limit,
+`browser_find`, `browser_locator`, `browser_act` by role and name,
+`browser_verify`, `browser_mouse` (move, click, wheel, drag, tap),
+`browser_cookies`, `browser_web_storage` and `browser_emulate`. The v18 suite
+also checks the answers, not only the calls: a verification that reports a
+failed check, a locator that is not unique, a cookie that does not read back
+and a depth-limited tree that does not say what it left out are all counted
+as failures. Firefox carries the viewport override but no media, offline or
+touch override, and it cannot deliver a touch event, so those calls are
+Chrome-only in the suite; asking Firefox for them would be an error, and a
+soak that counts errors as failures would then report a healthy engine as
+broken.
+
+**The drift gate is measured per tool.** The report keeps the global
+first-tenth versus last-tenth p50 ratio, but the gate uses the median of the
+per-tool drift ratios. A suite that mixes a few slow tools with many fast
+ones has a global p50 that measures the mix of tools rather than the health
+of the browser, so a change of mix reads as latency drift. Per tool, each
+tool is compared against itself, and the median of those ratios is the gate
+metric; the worst tool is reported next to it.
+
 Observed 90-minute mixed soak (`5,401 s`, 7 local + public URLs):
 - **Throughput:** 3,366 iterations, 13,152 tool calls (`2.435/s`), **0 errors** (`0.00%`)
 - **Latency & drift:** `p50 = 255 ms`, `p95 = 1,288 ms`, `drift_ratio = 0.985` (first-tenth `259 ms` -> last-tenth `255 ms`)
@@ -458,3 +481,93 @@ report records it as informational.
 **Firefox.** v1.5.0 has no Firefox engine at all: its CLI has no `--engine`
 flag and its source has no `FLASHBROWSE_ENGINE`, so there is no older build
 to compare a Firefox run against. Firefox arrived in v1.7.0.
+
+## v1.8.0 release evidence
+
+**Release-gate soaks (30 minutes each, `--suite v18`, sequential, one engine
+at a time, final release binary).** The v18 suite drives the tools v1.8.0 added
+and checks their answers, not only their exit codes: a verification that
+reports a failed check, a locator that is not unique, a cookie that does not
+read back, and a depth-limited tree that does not say what it left out are
+counted as failures.
+
+Chrome: 17,056 tool calls (533 iterations, 9.467 calls/s), **0 errors**,
+`p50 = 1 ms`, `p95 = 1,340 ms`, `max = 1,725 ms`, per-tool drift median
+`1.000x` (worst tool `browser_open`, the gate metric), leak gate passed
+(steady-state `11,908 kB` -> `11,928 kB`, ratio `1.002`, growth `+20 kB`,
+trend `+130 kB/h` with `r2 = 0.207` after a 60 s warm-up), Google Chrome
+147.0.7727.116 serving the calls
+([report](../eval/results/soak-v1.8.0-chrome.json)).
+
+Per-tool latency in that run (Chrome 147, `v18` suite, sequential):
+
+| tool | calls | p50 | p95 |
+|---|---|---|---|
+| `browser_open` | 1,066 | 1,342 ms | 1,349 ms |
+| `browser_act` | 1,066 | 61 ms | 64 ms |
+| `browser_mouse` | 2,132 | 31 ms | 167 ms |
+| `browser_verify` | 2,132 | 4 ms | 5 ms |
+| `browser_find` | 1,066 | 0 ms | 1 ms |
+| `browser_locator` | 533 | 1 ms | 2 ms |
+| `browser_cookies` | 2,132 | 0 ms | 1 ms |
+| `browser_web_storage` | 3,198 | 0 ms | 1 ms |
+| `browser_emulate` | 3,731 | 1 ms | 3 ms |
+
+The open dominates the wall clock because the suite opens the fixture page
+once per iteration and every tool after it works on the page that is already
+open. The new tools are cheap: a tree search, a locator, a verification, a
+cookie read and a storage read are all single-digit milliseconds.
+
+Firefox: 12,850 tool calls (514 iterations, 7.132 calls/s), **0 errors**,
+`p50 = 2 ms`, `p95 = 1,367 ms`, `max = 3,351 ms`, per-tool drift median
+`1.000x` (worst tool `browser_open`, the gate metric), leak gate passed
+(steady-state `12,240 kB` -> `12,352 kB`, ratio `1.009`, growth `+112 kB`,
+trend `+359 kB/h` with `r2 = 0.632` after a 60 s warm-up), Mozilla Firefox
+161.0 serving the calls ([report](../eval/results/soak-v1.8.0-firefox.json)).
+The Firefox managed-browser RSS fell from `975,368 kB` to `899,376 kB` over
+the run; that is the browser process tree, not flashbrowse, and the soak
+report records it as informational.
+
+Per-tool latency in the Firefox run (`v18` suite, sequential):
+
+| tool | calls | p50 | p95 |
+|---|---|---|---|
+| `browser_open` | 1,028 | 1,368 ms | 1,380 ms |
+| `browser_act` | 514 | 77 ms | 82 ms |
+| `browser_mouse` | 2,056 | 39 ms | 215 ms |
+| `browser_verify` | 1,542 | 8 ms | 15 ms |
+| `browser_emulate` | 1,028 | 18 ms | 20 ms |
+| `browser_locator` | 514 | 2 ms | 4 ms |
+| `browser_cookies` | 2,056 | 1 ms | 1 ms |
+| `browser_web_storage` | 3,084 | 1 ms | 1 ms |
+| `browser_find` | 1,028 | 0 ms | 1 ms |
+
+Neither 30-minute run was on an idle machine. The Chrome run started at a
+load average of 5.01 / 5.26 / 5.46 and ended at 2.72 / 2.37 / 2.76. The
+Firefox run started at 2.52 / 2.41 / 2.74 and ended at 2.84 / 2.88 / 2.88, so
+its load was flat. The error count, the drift gate and the leak gate do not
+depend on the load, but the latencies above are indicative rather than
+idle-machine measurements.
+
+Both runs used the same binary, `flashbrowse 1.8.0` with SHA-256
+`a82d8323711d9069ab0a1a38870f09f09be8965ad1fdbf97411b8a2622761c44`.
+Firefox calls fewer tools per iteration (the media, offline and touch calls
+are Chrome-only), which is why its call count is lower at the same duration.
+The `browser_verify` numbers are the honest cost of a check that re-reads the
+page: it is the one tool whose work grows with the page rather than with the
+tree it was given.
+
+**CI-style 5-minute soak** (the default suite, `example.com`, 200 ms
+interval, release binary): 558 tool calls (183 iterations, 1.85 calls/s), **0
+errors**, `p50 = 42 ms`, `p95 = 1,349 ms`, `max = 1,871 ms`, per-tool drift
+median `1.00x` (worst tool `browser_act`), leak gate passed (steady-state
+`12,140 kB` -> `10,700 kB`, ratio `0.881`), and **4** managed browser process
+lines still present at exit (informational, as the report states)
+([report](../eval/results/soak-v1.8.0-smoke.json)).
+
+**What this evidence does not say.** A soak measures repeated tool behavior
+on a local fixture. It does not establish live-site accuracy, feature parity
+between the two engines, or that every page renders the same way in a real
+browser. The Firefox run carries the viewport override but no media, offline
+or touch override, and it cannot deliver a touch event, so the suite keeps
+those calls Chrome-only.

@@ -1,9 +1,22 @@
 use super::*;
 
+/// How much of an oversized frame is kept to look for the request id.
+///
+/// The id of a JSON-RPC request is at the beginning of the frame, so a few
+/// kilobytes are enough to find it.
+const PREFIX_BYTES: usize = 8 * 1024;
+
 #[derive(Debug)]
 pub(super) enum BoundedLine {
     Line(Vec<u8>),
-    TooLong,
+    /// The frame was longer than the limit.
+    ///
+    /// The prefix carries the beginning of the frame, so the request id can
+    /// still be found and the caller is answered on the frame it sent
+    /// instead of waiting for a reply that never names its request.
+    TooLong {
+        prefix: Vec<u8>,
+    },
 }
 
 /// Read one newline-delimited frame without ever retaining more than `max`
@@ -18,13 +31,16 @@ where
 {
     let mut bytes = Vec::new();
     let mut too_long = false;
+    // The beginning of an oversized frame is kept, so the id of the request
+    // can still be read out of it.
+    let mut prefix: Vec<u8> = Vec::new();
 
     loop {
         let (consumed, ended) = {
             let available = reader.fill_buf().await?;
             if available.is_empty() {
                 return if too_long {
-                    Ok(Some(BoundedLine::TooLong))
+                    Ok(Some(BoundedLine::TooLong { prefix }))
                 } else if bytes.is_empty() {
                     Ok(None)
                 } else {
@@ -36,7 +52,15 @@ where
             let content_len = newline.unwrap_or(available.len());
             if !too_long {
                 if content_len > max.saturating_sub(bytes.len()) {
+                    // The frame is too long. The beginning of it is kept, so
+                    // the id of the request can still be read out of it.
                     too_long = true;
+                    if prefix.is_empty() {
+                        let keep = PREFIX_BYTES.min(bytes.len());
+                        if let Some(content) = bytes.get(..keep) {
+                            prefix.extend_from_slice(content);
+                        }
+                    }
                     bytes.clear();
                 } else {
                     let content = available.get(..content_len).ok_or_else(|| {
@@ -57,7 +81,7 @@ where
 
         if ended {
             return Ok(Some(if too_long {
-                BoundedLine::TooLong
+                BoundedLine::TooLong { prefix }
             } else {
                 BoundedLine::Line(bytes)
             }));

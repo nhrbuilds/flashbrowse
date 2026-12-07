@@ -146,11 +146,13 @@ async fn test_mcp_stdio_e2e() {
         &mut client_lines,
         serde_json::json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_open","arguments":{"url":popup_page}}}),
     ).await;
-    assert!(tool_text(&resp).contains("Open popup"));
+    let popup_tree = tool_text(&resp);
+    assert!(popup_tree.contains("Open popup"));
+    let popup_button = action_id_for(&popup_tree, "Open popup");
     let resp = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":1,"action":"click"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":popup_button,"action":"click"}}}),
     ).await;
     assert!(
         tool_text(&resp).contains("Popup content"),
@@ -205,12 +207,16 @@ async fn test_mcp_stdio_e2e() {
         &mut client_lines,
         serde_json::json!({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"browser_open","arguments":{"url":dialog_page}}}),
     ).await;
-    assert!(tool_text(&resp).contains("Dialog Test"), "{resp}");
+    let dialog_tree = tool_text(&resp);
+    assert!(dialog_tree.contains("Dialog Test"), "{resp}");
+    let alert_button = action_id_for(&dialog_tree, "\"Alert\"");
+    let confirm_button = action_id_for(&dialog_tree, "\"Confirm\"");
+    let prompt_button = action_id_for(&dialog_tree, "\"Prompt\"");
 
     let resp = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":1,"action":"click"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":alert_button,"action":"click"}}}),
     ).await;
     assert!(
         tool_text(&resp).contains("alert dialog: accepted (alert-note)"),
@@ -220,7 +226,7 @@ async fn test_mcp_stdio_e2e() {
     let resp = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":2,"action":"click"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":confirm_button,"action":"click"}}}),
     ).await;
     assert!(
         tool_text(&resp).contains("confirm dialog: dismissed (confirm-note)"),
@@ -234,7 +240,7 @@ async fn test_mcp_stdio_e2e() {
     let resp = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":3,"action":"click","dialog_action":"accept","prompt_text":"provided-value"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":prompt_button,"action":"click","dialog_action":"accept","prompt_text":"provided-value"}}}),
     ).await;
     assert!(
         tool_text(&resp).contains("prompt dialog: accepted (prompt-note)"),
@@ -335,13 +341,15 @@ async fn test_mcp_delayed_http_popup_and_opener_fallback() {
         serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_open","arguments":{"url":base_url}}}),
     )
     .await;
-    assert!(tool_text(&resp).contains("Main Opener"), "{resp}");
+    let opener_tree = tool_text(&resp);
+    assert!(opener_tree.contains("Main Opener"), "{resp}");
+    let opener_link = action_id_for(&opener_tree, "\"Open Delayed Popup\"");
 
     // Click <a target="_blank"> pointing to a 400ms-delayed HTTP endpoint.
     let resp = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":1,"action":"click"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":opener_link,"action":"click"}}}),
     )
     .await;
     assert!(
@@ -354,10 +362,11 @@ async fn test_mcp_delayed_http_popup_and_opener_fallback() {
     );
 
     // Act inside the newly-focused HTTP popup.
+    let popup_button = action_id_for(&tool_text(&resp), "Popup Btn");
     let resp = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":1,"action":"click"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":popup_button,"action":"click"}}}),
     )
     .await;
     assert!(

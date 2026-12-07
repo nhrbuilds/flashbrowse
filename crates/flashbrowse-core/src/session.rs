@@ -28,7 +28,8 @@ use crate::stealth::{
     build_ua_override, stealth_script, StealthProfile, SETTLE_DIAGNOSTICS_SCRIPT,
 };
 use crate::tree::{
-    compress, render_nested, ActionMap, SemanticNode, SnapshotMeta, SnapshotOptions,
+    compress, render_nested, shift_action_ids, shift_node_ids, ActionIdSpace, ActionMap,
+    ActionSpaceSnapshot, DocumentKeyer, SemanticNode, SnapshotMeta, SnapshotOptions,
 };
 
 mod actions;
@@ -38,9 +39,11 @@ mod cookies;
 mod dispatch;
 mod geometry;
 mod lifecycle;
+pub mod limits;
 mod media_emulation;
 mod mouse;
 mod navigation;
+mod navigation_identity;
 mod observability;
 mod select;
 mod select_scripts;
@@ -227,14 +230,43 @@ pub enum CoreError {
     Json(#[from] serde_json::Error),
     #[error("action id [{0}] not in current action map")]
     ActionNotFound(u32),
+    /// The session ran out of action IDs.
+    ///
+    /// Explicit and fatal on purpose: reusing an ID would point an action at
+    /// a different element, which is exactly what the session-scoped
+    /// allocator exists to prevent.
+    #[error("action id space exhausted: the session cannot bind more action ids")]
+    ActionIdSpaceExhausted,
     #[error("action id [{0}] has no backend node handle")]
     NoBackendId(u32),
     #[error("action id [{0}] has no box model")]
     NoBoxModel(u32),
     #[error("invalid scroll direction: {0}")]
     InvalidScrollDirection(String),
+    /// A key name the browser cannot be asked to press.
+    ///
+    /// The message names the key and says what is wrong with it, so a
+    /// caller that passed a typo or an unsupported key knows which one.
+    #[error("unsupported key: {0}")]
+    UnsupportedKey(String),
     #[error("navigation failed (browser error page): {0}")]
     NavigationFailed(String),
+    /// The navigation did not reach the document that was asked for.
+    ///
+    /// The browser is still showing the document it was showing before the
+    /// navigation, so the tree that navigation produced belongs to the
+    /// previous page. The error names the URL that was asked for and the one
+    /// the browser is showing, because the two are what makes the failure
+    /// readable.
+    #[error("navigation to {requested} did not reach a new document: {reason}")]
+    NavigationStale {
+        /// The URL that was asked for.
+        requested: String,
+        /// The URL the browser is showing.
+        shown: String,
+        /// Why the navigation was refused.
+        reason: String,
+    },
     #[error("unsupported browser engine: {0}")]
     UnsupportedEngine(String),
     /// A Firefox WebDriver BiDi failure. Kept separate from
@@ -292,6 +324,29 @@ pub enum CoreError {
     /// Chrome still reports an isolated browser context after disposal.
     #[error("isolated browser context was not disposed: {0}")]
     ContextNotDisposed(String),
+    /// The action cannot take effect, so it is refused instead of being
+    /// reported as a success that never happened.
+    ///
+    /// The reason names what the page actually does: a disabled control, a
+    /// readonly control, or an input type that cannot hold the value.
+    #[error("{action} on action id [{action_id}] cannot take effect: {reason}")]
+    ActionRefused {
+        action: String,
+        action_id: u32,
+        reason: String,
+    },
+    /// A request value is larger than the session accepts.
+    ///
+    /// The value is refused before it reaches the browser, because a
+    /// transport that cannot carry it drops the request without answering
+    /// it. The message names the limit and the refused size, so a caller
+    /// knows what to cut instead of waiting for a reply that never comes.
+    #[error("{kind} is too large: {size} bytes refused, the limit is {limit} bytes")]
+    RequestTooLarge {
+        kind: String,
+        size: usize,
+        limit: usize,
+    },
 }
 
 /// Session launch configuration.
@@ -599,6 +654,24 @@ impl SessionConfig {
         }
         Ok(())
     }
+
+    /// The browser arguments a Chrome session needs on top of the caller's.
+    ///
+    /// Chrome blocks the second and the later `window.open` of one click,
+    /// so a page that opens several windows at once loses all but the
+    /// first one. The popup tracker can only track the windows the browser
+    /// actually created, so the blocker is switched off for the session.
+    ///
+    /// The flag is Chrome specific: Firefox does not block popups and does
+    /// not know the flag, so the Firefox launch path is untouched.
+    pub fn chrome_extra_args(&self) -> Vec<String> {
+        const DISABLE_POPUP_BLOCKING: &str = "--disable-popup-blocking";
+        let mut args = self.extra_args.clone();
+        if !args.iter().any(|arg| arg == DISABLE_POPUP_BLOCKING) {
+            args.push(DISABLE_POPUP_BLOCKING.to_string());
+        }
+        args
+    }
 }
 
 type PopupTracker = Arc<std::sync::Mutex<Vec<target::TargetInfo>>>;
@@ -632,7 +705,10 @@ fn take_popup_from_tracker(
             && !existing.contains(&t.target_id)
     })?;
     let picked = list.remove(pos);
-    list.retain(|t| t.opener_id.as_deref() != Some(opener_id) || existing.contains(&t.target_id));
+    // Only the popup that was handed out leaves the tracker. The siblings
+    // stay, because a page can open several windows at once and every one
+    // of them has to be reachable.
+    list.retain(|t| !existing.contains(&t.target_id));
     Some(picked)
 }
 
@@ -983,6 +1059,13 @@ pub struct CdpSession {
     driver: Box<dyn BrowserDriver>,
     net: NetActivity,
     action_map: ActionMap,
+    /// Session-scoped action IDs.
+    ///
+    /// Every document gets its own block of IDs, so an ID from an earlier
+    /// document never resolves to an element of a later one.
+    action_space: ActionIdSpace,
+    /// The identity of the document the current tree belongs to.
+    document_keyer: DocumentKeyer,
     action_sessions: HashMap<u32, FrameSession>,
     /// Role and accessible name per action ID, captured with the action map so
     /// a marked screenshot can label each mark without re-parsing the rendered
@@ -1198,6 +1281,130 @@ fn build_action_sessions(
         }
     }
     out
+}
+
+/// Shift the keys of a frame session map onto the same block.
+pub(crate) fn shift_frame_sessions(
+    sessions: &mut HashMap<u32, FrameSession>,
+    offset: u32,
+) -> Result<(), CoreError> {
+    if offset == 0 {
+        return Ok(());
+    }
+    let previous = std::mem::take(sessions);
+    for (id, frame) in previous {
+        let shifted = id
+            .checked_add(offset)
+            .ok_or(CoreError::ActionIdSpaceExhausted)?;
+        sessions.insert(shifted, frame);
+    }
+    Ok(())
+}
+
+/// The JS that reads the identity of the current document.
+///
+/// `performance.timeOrigin` is the time the document was created. It
+/// changes on every document load and stays the same for the life of one
+/// document, so it tells two documents apart even when they are the same
+/// URL.
+pub(crate) const DOCUMENT_KEY_JS: &str = "performance.timeOrigin";
+
+/// The document identity carried by an evaluated value.
+fn time_origin(value: Option<&Value>) -> Option<f64> {
+    match value {
+        Some(Value::Number(number)) => number.as_f64(),
+        _ => None,
+    }
+}
+
+/// The identity of the document the page is showing, and the action ID block it owns.
+///
+/// The identity comes from the page, so two processes that read the same
+/// document agree on it. That is what lets a detached session resolve the
+/// action IDs another process printed.
+///
+/// A document the session has not seen before gets a fresh block of action
+/// IDs, above every ID the previous documents used. The same document keeps
+/// its block, so an element keeps its number for as long as its document
+/// lives.
+pub(crate) async fn document_block(
+    space: &mut ActionIdSpace,
+    keyer: &mut DocumentKeyer,
+    driver: &dyn BrowserDriver,
+    url: &str,
+) -> Result<(u64, u32), CoreError> {
+    let origin = driver
+        .evaluate(DOCUMENT_KEY_JS)
+        .await
+        .ok()
+        .and_then(|value| time_origin(Some(&value)));
+    let document = keyer.key(origin, url);
+    let offset = space.offset_for(document, url);
+    Ok((document, offset))
+}
+
+/// Whether the URL names the empty document.
+///
+/// `about:blank` is the empty document by definition, so a tree without
+/// nodes is the truth for it and not a broken extraction.
+pub(crate) fn is_about_blank(url: &str) -> bool {
+    url.trim().eq_ignore_ascii_case("about:blank")
+}
+
+/// The script that tells a page which locale it is in.
+///
+/// The browser override changes the locale of `Intl`, but the page keeps
+/// reporting the locale of the host, so a script that reads
+/// `navigator.language` sees the host locale and not the one the caller
+/// asked for. The page is told which locale it is in, so the emulation is
+/// visible to the page.
+pub(crate) fn locale_override_script(locale: &str) -> String {
+    let tag = serde_json::to_string(locale).unwrap_or_else(|_| "\"en-US\"".to_string());
+    let base = locale
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(locale)
+        .to_string();
+    let base = serde_json::to_string(&base).unwrap_or_else(|_| "\"en\"".to_string());
+    format!(
+        "(() => {{ try {{ Object.defineProperty(navigator, 'language', {{ configurable: true, get: () => {tag} }}); Object.defineProperty(navigator, 'languages', {{ configurable: true, get: () => [{tag}, {base}] }}); }} catch (_) {{}} }})()"
+    )
+}
+
+/// The script that tells a page how many touch points it has.
+///
+/// Chrome does not report the number of touch points in every build, so
+/// the page is told which number the caller asked for.
+pub(crate) fn touch_points_script(points: u32) -> String {
+    format!(
+        "(() => {{ try {{ Object.defineProperty(navigator, 'maxTouchPoints', {{ configurable: true, get: () => {points} }}); }} catch (_) {{}} }})()"
+    )
+}
+/// Put a compressed tree onto the action ID block of its document.
+///
+/// The compressor numbers a tree 1..N. Those numbers are local to one tree,
+/// so a number kept from an earlier document used to point at a completely
+/// different element. Every document gets its own block of IDs, so the IDs
+/// of two documents never overlap and an ID from an earlier document is
+/// simply not in the map any more.
+///
+/// The count is taken before the shift, when the IDs are still the local ones
+/// the compressor assigned, and it is the highest of them: the next block
+/// has to start above every ID this document ever used.
+pub(crate) fn shift_tree_into_block(
+    space: &mut ActionIdSpace,
+    offset: u32,
+    nodes: &mut [SemanticNode],
+    map: &mut ActionMap,
+    sessions: &mut HashMap<u32, FrameSession>,
+) -> Result<(), CoreError> {
+    let count = crate::tree::highest_local_id(nodes);
+    shift_action_ids(nodes, map, offset).map_err(|_| CoreError::ActionIdSpaceExhausted)?;
+    shift_frame_sessions(sessions, offset)?;
+    space
+        .commit(count)
+        .map_err(|_| CoreError::ActionIdSpaceExhausted)?;
+    Ok(())
 }
 
 /// Action ID to `(role, accessible name)`, rebuilt with every action map.

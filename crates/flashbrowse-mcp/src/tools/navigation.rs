@@ -1,4 +1,7 @@
 use super::*;
+use flashbrowse_core::observability_session::{
+    body_fetch_refusal, refused_browser_owned_header, refused_header_message,
+};
 
 pub(super) async fn call_navigate(
     arguments: &Value,
@@ -123,6 +126,13 @@ pub(super) async fn call_network(
         }
         "body" => {
             let request_id = arg_string(arguments, "request_id")?;
+            // The network log decides whether the body can be fetched at all,
+            // so an id that is unknown or that carries no body fails with an
+            // error that names the id instead of a raw protocol error.
+            let entries = session.network_entries(false);
+            if let Some(refusal) = body_fetch_refusal(&entries, &request_id) {
+                return Ok(ToolResult::error(refusal));
+            }
             match session.network_response_body(&request_id).await {
                 Ok(body) => Ok(ToolResult::text(body)),
                 Err(e) => Ok(ToolResult::error(e.to_string())),
@@ -156,6 +166,12 @@ pub(super) async fn call_network(
                     return Err(McpError::InvalidParams(format!(
                         "header '{k}' value must be ASCII without control characters"
                     )));
+                }
+                // A header the browser owns is refused before it is sent, so
+                // the caller learns that the header cannot be set instead of
+                // seeing a request that never carried it.
+                if let Some(canonical) = refused_browser_owned_header(k) {
+                    return Ok(ToolResult::error(refused_header_message(canonical)));
                 }
                 map.insert(k.clone(), s.to_string());
             }
@@ -483,8 +499,8 @@ pub(super) async fn call_emulate(
     };
     let opts = EmulationOptions {
         viewport,
-        timezone: arg_opt_string(arguments, "timezone"),
-        locale: arg_opt_string(arguments, "locale"),
+        timezone: arg_timezone(arguments, "timezone")?,
+        locale: arg_locale(arguments, "locale")?,
         geolocation,
     };
     let permissions = if let Some(perms) = arguments.get("permissions").and_then(Value::as_object) {
@@ -501,6 +517,11 @@ pub(super) async fn call_emulate(
             let perm = entry.as_str().ok_or_else(|| {
                 McpError::InvalidParams("each permissions.grants entry must be a string".into())
             })?;
+            if !is_known_permission(perm) {
+                return Err(McpError::InvalidParams(format!(
+                    "'{perm}' is not a permission the browser knows"
+                )));
+            }
             grants.push(perm.to_string());
         }
         Some((origin, grants))

@@ -587,9 +587,24 @@ impl EngineSession {
     }
 
     pub async fn evaluate(&self, expression: &str) -> Result<Value, CoreError> {
+        limits::check_request_size("evaluate expression", expression.len())?;
         match &self.backend {
             SessionBackend::Cdp(s) => s.evaluate(expression).await,
             SessionBackend::Bidi(s) => s.evaluate(expression).await,
+        }
+    }
+
+    /// Evaluate an expression in the page and resolve a promise it returns.
+    ///
+    /// The engine-neutral primitive resolves the promise before the value is
+    /// read, so a caller that evaluates an async expression gets the
+    /// resolved value instead of a pending promise object. A rejected
+    /// promise is an error, never an empty result.
+    pub async fn evaluate_awaiting_promise(&self, expression: &str) -> Result<Value, CoreError> {
+        limits::check_request_size("evaluate expression", expression.len())?;
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.driver.evaluate_awaiting_promise(expression).await,
+            SessionBackend::Bidi(s) => s.driver.evaluate_awaiting_promise(expression).await,
         }
     }
 
@@ -606,6 +621,43 @@ impl EngineSession {
             SessionBackend::Bidi(s) => s.rebuild_tree().await,
         }?;
         self.finish_tree(tree).await
+    }
+
+    /// The action ID space of the session, as it has to survive a process
+    /// boundary.
+    ///
+    /// The CLI detaches the browser after open and re-attaches it in a later
+    /// process for act. The action IDs the first process printed have to
+    /// resolve in the second one, so the space and the document identity
+    /// have to be remembered.
+    pub fn action_space_snapshot(&self) -> ActionSpaceSnapshot {
+        match &self.backend {
+            SessionBackend::Cdp(s) => ActionSpaceSnapshot {
+                space: s.action_space.state(),
+                keyer: s.document_keyer.state(),
+            },
+            SessionBackend::Bidi(s) => ActionSpaceSnapshot {
+                space: s.action_space.state(),
+                keyer: s.document_keyer.state(),
+            },
+        }
+    }
+
+    /// Restore the action ID space of a session that was detached earlier.
+    ///
+    /// The tree has to be rebuilt afterwards, so the printed IDs match the
+    /// block the earlier process used.
+    pub fn restore_action_space(&mut self, snapshot: ActionSpaceSnapshot) {
+        match &mut self.backend {
+            SessionBackend::Cdp(s) => {
+                s.action_space = ActionIdSpace::from_state(snapshot.space);
+                s.document_keyer = DocumentKeyer::from_state(snapshot.keyer);
+            }
+            SessionBackend::Bidi(s) => {
+                s.action_space = ActionIdSpace::from_state(snapshot.space);
+                s.document_keyer = DocumentKeyer::from_state(snapshot.keyer);
+            }
+        }
     }
 
     pub async fn click(&mut self, action_id: u32) -> Result<String, CoreError> {
@@ -634,6 +686,7 @@ impl EngineSession {
     }
 
     pub async fn fill(&mut self, action_id: u32, text: &str) -> Result<String, CoreError> {
+        limits::check_request_size("fill text", text.len())?;
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.fill(action_id, text).await,
             SessionBackend::Bidi(s) => s.fill(action_id, text).await,
@@ -645,6 +698,9 @@ impl EngineSession {
         &mut self,
         fields: &[(u32, String)],
     ) -> Result<FillFormOutcome, CoreError> {
+        for (_, text) in fields {
+            limits::check_request_size("fill text", text.len())?;
+        }
         let mut outcome = match &mut self.backend {
             SessionBackend::Cdp(s) => s.fill_form(fields).await,
             SessionBackend::Bidi(s) => s.fill_form(fields).await,
@@ -937,6 +993,7 @@ impl EngineSession {
     }
 
     pub async fn add_route(&self, rule: RouteRule) -> Result<(), CoreError> {
+        limits::check_request_size("route body", rule.body.len())?;
         match &self.backend {
             SessionBackend::Cdp(s) => s.add_route(rule).await,
             SessionBackend::Bidi(s) => s.add_route(rule).await,

@@ -274,7 +274,7 @@ pub(super) async fn call_evaluate(
     }
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
-    match session.evaluate(&expression).await {
+    match session.evaluate_awaiting_promise(&expression).await {
         Ok(value) => Ok(ToolResult::text(value.to_string())),
         Err(e) => Ok(ToolResult::error(e.to_string())),
     }

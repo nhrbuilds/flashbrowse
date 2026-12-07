@@ -1,5 +1,130 @@
 use super::*;
 
+/// Largest viewport width or height the capture path accepts.
+///
+/// A viewport beyond this cannot be rendered, so the request is refused with
+/// the offending value instead of being clamped silently.
+pub const MAX_VIEWPORT_SIDE: i32 = 16_384;
+
+/// Largest device scale factor the capture path accepts.
+pub const MAX_DEVICE_SCALE_FACTOR: f64 = 10.0;
+
+/// The viewport the browser actually applied, read back from the page.
+///
+/// The requested emulation values are what the caller asked for. These are
+/// what the page really got, so the capture geometry follows the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffectiveViewport {
+    /// Viewport width in CSS pixels.
+    pub width: i32,
+    /// Viewport height in CSS pixels.
+    pub height: i32,
+    /// Device pixel ratio the page renders at.
+    pub device_scale_factor: f64,
+}
+
+impl EffectiveViewport {
+    /// Pixels the viewport occupies on screen.
+    pub fn pixel_count(&self) -> f64 {
+        let width = f64::from(self.width.max(0));
+        let height = f64::from(self.height.max(0));
+        width
+            .mul_add(height, 0.0)
+            .mul_add(self.device_scale_factor.powi(2), 0.0)
+    }
+}
+
+/// The capture pixel limit, shared with the compositor.
+pub(super) fn max_capture_pixels() -> f64 {
+    crate::marks::MAX_CAPTURE_PIXELS as f64
+}
+
+/// Refuse a viewport request, naming the offending value.
+fn invalid_viewport(reason: String) -> CoreError {
+    CoreError::NavigationFailed(format!("invalid viewport: {reason}"))
+}
+
+/// Check a requested viewport before it is applied.
+///
+/// Every failure names the offending value: a silently clamped viewport would
+/// capture something else than what the caller asked for.
+pub fn validate_viewport(vp: &ViewportOptions) -> Result<(), CoreError> {
+    if vp.width <= 0 {
+        return Err(invalid_viewport(format!(
+            "width {} is not positive (expected 1..={MAX_VIEWPORT_SIDE})",
+            vp.width
+        )));
+    }
+    if vp.width > MAX_VIEWPORT_SIDE {
+        return Err(invalid_viewport(format!(
+            "width {} is above the maximum of {MAX_VIEWPORT_SIDE}",
+            vp.width
+        )));
+    }
+    if vp.height <= 0 {
+        return Err(invalid_viewport(format!(
+            "height {} is not positive (expected 1..={MAX_VIEWPORT_SIDE})",
+            vp.height
+        )));
+    }
+    if vp.height > MAX_VIEWPORT_SIDE {
+        return Err(invalid_viewport(format!(
+            "height {} is above the maximum of {MAX_VIEWPORT_SIDE}",
+            vp.height
+        )));
+    }
+    if !vp.device_scale_factor.is_finite() {
+        return Err(invalid_viewport(format!(
+            "device scale factor {} is not a finite number",
+            vp.device_scale_factor
+        )));
+    }
+    if vp.device_scale_factor <= 0.0 {
+        return Err(invalid_viewport(format!(
+            "device scale factor {} is not positive (expected 0 < dsf <= {MAX_DEVICE_SCALE_FACTOR})",
+            vp.device_scale_factor
+        )));
+    }
+    if vp.device_scale_factor > MAX_DEVICE_SCALE_FACTOR {
+        return Err(invalid_viewport(format!(
+            "device scale factor {} is above the maximum of {MAX_DEVICE_SCALE_FACTOR}",
+            vp.device_scale_factor
+        )));
+    }
+    let viewport = EffectiveViewport {
+        width: vp.width,
+        height: vp.height,
+        device_scale_factor: vp.device_scale_factor,
+    };
+    let pixels = viewport.pixel_count();
+    let limit = max_capture_pixels();
+    if pixels > limit {
+        return Err(invalid_viewport(format!(
+            "a {}x{} viewport at device scale factor {} is {pixels:.0} pixels, above the {limit:.0} pixel limit for a capture; use a smaller viewport",
+            vp.width, vp.height, vp.device_scale_factor
+        )));
+    }
+    Ok(())
+}
+
+/// Read the effective viewport out of an evaluated object.
+pub(super) fn parse_effective_viewport(value: &Value) -> Option<EffectiveViewport> {
+    let width = value.get("width").and_then(Value::as_f64)?;
+    let height = value.get("height").and_then(Value::as_f64)?;
+    let device_scale_factor = value.get("dpr").and_then(Value::as_f64)?;
+    if !width.is_finite() || !height.is_finite() || !device_scale_factor.is_finite() {
+        return None;
+    }
+    if width <= 0.0 || height <= 0.0 || device_scale_factor <= 0.0 {
+        return None;
+    }
+    Some(EffectiveViewport {
+        width: width.round() as i32,
+        height: height.round() as i32,
+        device_scale_factor,
+    })
+}
+
 impl CdpSession {
     /// Extract clean Markdown (boss-level `browser_extract_markdown`).
     pub async fn extract_markdown(&self) -> Result<String, CoreError> {
@@ -191,6 +316,8 @@ impl CdpSession {
             } else {
                 None
             };
+            self.check_capture_budget(clip.as_ref(), opts.full_page && clip.is_none())
+                .await?;
             let png = self
                 .driver
                 .capture_screenshot_clipped(opts.full_page && clip.is_none(), clip.clone())
@@ -220,6 +347,69 @@ impl CdpSession {
         let x = value.get("x").and_then(Value::as_f64).unwrap_or(0.0);
         let y = value.get("y").and_then(Value::as_f64).unwrap_or(0.0);
         Ok((x, y))
+    }
+
+    /// The viewport the browser actually applied, read back from the page.
+    ///
+    /// The page is the only authority: the requested emulation values can be
+    /// clamped by the browser, so the capture geometry follows what the page
+    /// reports rather than what was requested.
+    pub async fn effective_viewport(&self) -> Result<EffectiveViewport, CoreError> {
+        let value = self
+            .driver
+            .evaluate(
+                "({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio })",
+            )
+            .await?;
+        parse_effective_viewport(&value).ok_or_else(|| {
+            CoreError::NavigationFailed(
+                "could not read the effective viewport from the page".to_string(),
+            )
+        })
+    }
+
+    /// Refuse a capture that would need more pixels than the limit allows.
+    ///
+    /// The geometry comes from the page (the viewport is read back), not from
+    /// the request, so a clamped viewport cannot slip an oversized capture
+    /// through.
+    async fn check_capture_budget(
+        &self,
+        clip: Option<&page::Viewport>,
+        full_page: bool,
+    ) -> Result<(), CoreError> {
+        if full_page {
+            // A full page capture is as large as the document, and the page
+            // does not report its size before the capture. The compositor
+            // refuses an oversized picture afterwards.
+            return Ok(());
+        }
+        let (width, height, device_scale_factor) = match clip {
+            Some(viewport) => (
+                viewport.width,
+                viewport.height,
+                self.device_pixel_ratio().await?,
+            ),
+            None => {
+                let effective = self.effective_viewport().await?;
+                (
+                    f64::from(effective.width),
+                    f64::from(effective.height),
+                    effective.device_scale_factor,
+                )
+            }
+        };
+        let pixels = width
+            .max(0.0)
+            .mul_add(height.max(0.0), 0.0)
+            .mul_add(device_scale_factor.powi(2), 0.0);
+        let limit = max_capture_pixels();
+        if pixels > limit {
+            return Err(CoreError::NavigationFailed(format!(
+                "capture refused: a {width}x{height} capture at device scale factor {device_scale_factor} is {pixels:.0} pixels, above the {limit:.0} pixel limit; capture a smaller viewport or an element clip"
+            )));
+        }
+        Ok(())
     }
 
     /// Device pixel ratio the capture will be rendered at.
@@ -402,8 +592,18 @@ impl CdpSession {
     }
 
     /// Apply viewport, timezone, locale, and/or geolocation emulation overrides.
+    ///
+    /// A viewport is validated before it is applied: an invalid size, an
+    /// out-of-range device scale factor or an oversized capture is refused
+    /// with the offending value, never clamped silently.
+    ///
+    /// After the override the effective viewport is read back from the page,
+    /// because the browser may apply something else than what was asked for.
+    /// When the read-back fails the requested viewport stands and the
+    /// fallback is reported in the log.
     pub async fn emulate(&self, opts: EmulationOptions) -> Result<(), CoreError> {
         if let Some(vp) = opts.viewport {
+            validate_viewport(&vp)?;
             emulation::set_device_metrics_override(
                 &self.client,
                 &self.session_id,
@@ -415,12 +615,47 @@ impl CdpSession {
                 },
             )
             .await?;
+            match self.effective_viewport().await {
+                Ok(effective) => {
+                    let same_size = effective.width == vp.width && effective.height == vp.height;
+                    let same_scale =
+                        (effective.device_scale_factor - vp.device_scale_factor).abs() <= 0.001;
+                    if !same_size || !same_scale {
+                        tracing::warn!(
+                            target: "flashbrowse_core::session",
+                            requested_width = vp.width,
+                            requested_height = vp.height,
+                            requested_device_scale_factor = vp.device_scale_factor,
+                            effective_width = effective.width,
+                            effective_height = effective.height,
+                            effective_device_scale_factor = effective.device_scale_factor,
+                            "the browser applied a different viewport than requested"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "flashbrowse_core::session",
+                        %error,
+                        requested_width = vp.width,
+                        requested_height = vp.height,
+                        requested_device_scale_factor = vp.device_scale_factor,
+                        "could not read the effective viewport back; the capture falls back to the requested viewport"
+                    );
+                }
+            }
         }
         if let Some(tz) = opts.timezone {
             emulation::set_timezone_override(&self.client, &self.session_id, &tz).await?;
         }
         if let Some(loc) = opts.locale {
             emulation::set_locale_override(&self.client, &self.session_id, &loc).await?;
+            // The browser override does not change what the page reports,
+            // so the page is told which locale it is in.
+            let script = crate::session::locale_override_script(&loc);
+            if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &script).await {
+                tracing::warn!(target: "flashbrowse_core::session", %error, "could not tell the page which locale it is in");
+            }
         }
         if let Some(geo) = opts.geolocation {
             emulation::set_geolocation_override(

@@ -154,6 +154,13 @@ impl CdpSession {
             config,
         )
         .await?;
+        // The action ID space and the document identity belong to the
+        // session, not to the page that is attached. They are carried over,
+        // so the IDs of a document that is left and opened again still
+        // resolve, and so the next document gets a block above every ID the
+        // session has used.
+        replacement.action_space = std::mem::take(&mut self.action_space);
+        replacement.document_keyer = std::mem::take(&mut self.document_keyer);
         let restore = async {
             #[cfg(test)]
             if self.restore_fails_for_tests {
@@ -189,7 +196,10 @@ impl CdpSession {
         // inside it, destroy the context `self` is still attached to.
         replacement.browser_context_id = self.browser_context_id.take();
         *self = replacement;
-        Ok(self.last_tree.clone())
+        // The tree of the replacement was built with the block of a fresh
+        // space, so it is built again with the space of the session.
+        let tree = self.rebuild_tree().await?;
+        Ok(tree)
     }
 
     pub async fn close_tab(

@@ -31,7 +31,24 @@ impl CdpSession {
         let raw = tree.nodes;
         let node_sessions = tree.node_sessions;
         let frames = tree.frames;
-        let (nodes, map) = compress(&raw);
+        let (mut nodes, mut map) = compress(&raw);
+        // Every document has its own block of action IDs, so an ID from an
+        // earlier document cannot resolve to an element of this one.
+        let (_, offset) = document_block(
+            &mut self.action_space,
+            &mut self.document_keyer,
+            self.driver.as_ref(),
+            &self.url,
+        )
+        .await?;
+        let mut action_sessions = build_action_sessions(&nodes, &node_sessions);
+        shift_tree_into_block(
+            &mut self.action_space,
+            offset,
+            &mut nodes,
+            &mut map,
+            &mut action_sessions,
+        )?;
         let mut rendered = render_nested(&self.title, &self.url, &nodes);
         // A frame the walk could not read, or one the cap left out, is
         // content the tree does not carry. Say so, instead of letting the
@@ -53,7 +70,7 @@ impl CdpSession {
                 frames.empty
             ));
         }
-        self.action_sessions = build_action_sessions(&nodes, &node_sessions);
+        self.action_sessions = action_sessions;
         self.action_labels = build_action_labels(&nodes);
         self.last_nodes = nodes;
         self.action_map = map;
@@ -102,12 +119,17 @@ impl CdpSession {
     }
 
     /// `click(action_id)`: scroll → box → center → mouse events → rebuild.
+    ///
+    /// A disabled control takes no click, so the click is refused before it
+    /// is dispatched instead of being reported as a success that changed
+    /// nothing.
     pub async fn click(&mut self, action_id: u32) -> Result<String, CoreError> {
         let backend = *self
             .action_map
             .get(&action_id)
             .ok_or(CoreError::ActionNotFound(action_id))?;
         let (dom_sid, owner, out_of_process) = self.frame_for_action(action_id);
+        self.precheck_click(action_id, &dom_sid, backend).await?;
         self.click_at_backend(&dom_sid, owner, out_of_process, backend)
             .await?;
         self.post_action_settle(Duration::from_millis(400)).await?;
@@ -170,6 +192,117 @@ impl CdpSession {
         self.rebuild_tree().await
     }
 
+    /// Read the real state of the element behind an action id.
+    ///
+    /// The page is the only witness of what an element accepts, so the state
+    /// is read from the page and not from the accessibility tree. A read
+    /// that fails returns `None`: the check then stays out of the way
+    /// rather than blocking an action it cannot judge.
+    pub(super) async fn element_state(
+        &self,
+        dom_sid: &str,
+        backend: i64,
+    ) -> Option<crate::actions::guard::ElementState> {
+        let resolved = dom::resolve_node(&self.client, dom_sid, backend)
+            .await
+            .ok()?;
+        let object_id = resolved.object.object_id?;
+        let response = runtime::call_function_on(
+            &self.client,
+            dom_sid,
+            &object_id,
+            crate::actions::guard::ELEMENT_STATE_JS,
+            Vec::new(),
+        )
+        .await
+        .ok()?;
+        if response.exception_details.is_some() {
+            return None;
+        }
+        let raw = response.result.value.as_ref()?.as_str()?;
+        let state: crate::actions::guard::ElementState = serde_json::from_str(raw).ok()?;
+        // A read that could not name the element says nothing about it, so
+        // the check stays out of the way rather than judging on nothing.
+        if state.tag.is_empty() {
+            return None;
+        }
+        Some(state)
+    }
+
+    /// Refuse an action that cannot possibly have taken effect.
+    ///
+    /// The reason names what the page enforces, so the caller can fix the
+    /// action instead of retrying it.
+    fn refuse(&self, action: &str, action_id: u32, reason: String) -> CoreError {
+        CoreError::ActionRefused {
+            action: action.to_string(),
+            action_id,
+            reason,
+        }
+    }
+
+    /// The pre-check of a `fill`: read the element state and refuse an
+    /// element that cannot hold the value.
+    pub(super) async fn precheck_fill(
+        &self,
+        action_id: u32,
+        dom_sid: &str,
+        backend: i64,
+    ) -> Result<Option<crate::actions::guard::ElementState>, CoreError> {
+        let Some(state) = self.element_state(dom_sid, backend).await else {
+            return Ok(None);
+        };
+        if let Some(reason) = crate::actions::guard::fill_refusal(&state) {
+            return Err(self.refuse("fill", action_id, reason));
+        }
+        Ok(Some(state))
+    }
+
+    /// The pre-check of a `click`: a disabled control takes no click.
+    pub(super) async fn precheck_click(
+        &self,
+        action_id: u32,
+        dom_sid: &str,
+        backend: i64,
+    ) -> Result<(), CoreError> {
+        let Some(state) = self.element_state(dom_sid, backend).await else {
+            return Ok(());
+        };
+        if let Some(reason) = crate::actions::guard::click_refusal(&state) {
+            return Err(self.refuse("click", action_id, reason));
+        }
+        Ok(())
+    }
+
+    /// The post-check of a `fill`: the value must have changed, unless the
+    /// field already held the wanted value.
+    pub(super) async fn postcheck_fill(
+        &self,
+        action_id: u32,
+        dom_sid: &str,
+        backend: i64,
+        before: Option<&crate::actions::guard::ElementState>,
+        text: &str,
+    ) -> Result<(), CoreError> {
+        let Some(before) = before else {
+            return Ok(());
+        };
+        if !before.text_field {
+            return Ok(());
+        }
+        let Some(after) = self.element_state(dom_sid, backend).await else {
+            return Ok(());
+        };
+        if let Some(reason) = crate::actions::guard::fill_post_refusal(
+            before.value.as_deref(),
+            after.value.as_deref(),
+            text,
+        ) {
+            return Err(self.refuse("fill", action_id, reason));
+        }
+        Ok(())
+    }
+
     pub(super) async fn fill_backend(
         &self,
         dom_sid: &str,
@@ -192,13 +325,21 @@ impl CdpSession {
     }
 
     /// `fill(action_id, text)`: focus → Ctrl+A → Backspace → insert → rebuild.
+    ///
+    /// An element that cannot hold the value (disabled, readonly, or an
+    /// input type that takes no free text) is refused before the action is
+    /// dispatched, and the value is read back afterwards so a fill that
+    /// changed nothing is an error too.
     pub async fn fill(&mut self, action_id: u32, text: &str) -> Result<String, CoreError> {
         let backend = *self
             .action_map
             .get(&action_id)
             .ok_or(CoreError::ActionNotFound(action_id))?;
         let (dom_sid, owner, out_of_process) = self.frame_for_action(action_id);
+        let before = self.precheck_fill(action_id, &dom_sid, backend).await?;
         self.fill_backend(&dom_sid, owner, out_of_process, backend, text)
+            .await?;
+        self.postcheck_fill(action_id, &dom_sid, backend, before.as_ref(), text)
             .await?;
         self.post_action_settle(Duration::from_millis(200)).await?;
         self.rebuild_tree().await
@@ -222,8 +363,24 @@ impl CdpSession {
                 break;
             };
             let (dom_sid, owner, out_of_process) = self.frame_for_action(*action_id);
+            // The pre-check runs per field, so the batch stops at the field
+            // that cannot take the value and names it.
+            let before = match self.precheck_fill(*action_id, &dom_sid, backend).await {
+                Ok(before) => before,
+                Err(err) => {
+                    failed = Some((*action_id, err.to_string()));
+                    break;
+                }
+            };
             if let Err(err) = self
                 .fill_backend(&dom_sid, owner, out_of_process, backend, value)
+                .await
+            {
+                failed = Some((*action_id, err.to_string()));
+                break;
+            }
+            if let Err(err) = self
+                .postcheck_fill(*action_id, &dom_sid, backend, before.as_ref(), value)
                 .await
             {
                 failed = Some((*action_id, err.to_string()));
@@ -332,6 +489,11 @@ impl CdpSession {
     }
 
     /// `drag_and_drop(source_id, target_id)`: smooth pointer drag from source to target -> rebuild.
+    ///
+    /// The page is the only witness of a drag, so a probe is installed in
+    /// the page before the drag and read back afterwards. A source element
+    /// that is HTML5 draggable but that never received a `drop` did not get
+    /// its drop, and that is an explicit error rather than a silent success.
     pub async fn drag_and_drop(
         &mut self,
         source_id: u32,
@@ -340,6 +502,12 @@ impl CdpSession {
         if !self.action_map.contains_key(&target_id) {
             return Err(CoreError::ActionNotFound(target_id));
         }
+        if !self.action_map.contains_key(&source_id) {
+            return Err(CoreError::ActionNotFound(source_id));
+        }
+        self.driver
+            .evaluate(crate::actions::drag::INSTALL_DRAG_PROBE)
+            .await?;
         let (sx, sy) = self.resolve_action_center(source_id).await?;
         input::dispatch_mouse_event(
             &self.client,
@@ -414,8 +582,54 @@ impl CdpSession {
         )
         .await?;
         self.post_action_settle(Duration::from_millis(300)).await?;
+        self.verify_drag_delivered(source_id, target_id, (sx, sy))
+            .await?;
         self.refresh_title_url().await;
         self.rebuild_tree().await
+    }
+
+    /// Read the drag probe back and refuse a drag the page never received.
+    ///
+    /// The page is the only witness, so the probe it carries is the verdict.
+    /// A draggable source that never received a `drop` is an error: the
+    /// engine delivered a pointer drag, not the HTML5 drop the page asked
+    /// for.
+    async fn verify_drag_delivered(
+        &mut self,
+        source_id: u32,
+        target_id: u32,
+        source_point: (f64, f64),
+    ) -> Result<(), CoreError> {
+        let value = self
+            .driver
+            .evaluate(crate::actions::drag::READ_DRAG_PROBE)
+            .await
+            .unwrap_or(serde_json::Value::Null);
+        let Some(outcome) = crate::actions::drag::DragOutcome::from_value(&value) else {
+            // The page did not keep the probe. It was probably replaced by a
+            // navigation, which means the drag did reach the page.
+            return Ok(());
+        };
+        // The probe reads the source point, so it is told where the
+        // drag started.
+        let source_point = format!(
+            "window.__flashbrowseDragX = {}; window.__flashbrowseDragY = {}; true",
+            source_point.0, source_point.1
+        );
+        let _ = self.driver.evaluate(&source_point).await;
+        let source_draggable = self
+            .driver
+            .evaluate(crate::actions::drag::SOURCE_IS_DRAGGABLE)
+            .await
+            .ok()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if let Some(reason) = outcome.refusal(source_draggable) {
+            return Err(CoreError::NavigationFailed(format!(
+                "the drag from action {source_id} to action {target_id} did not reach the page: {reason}"
+            )));
+        }
+        Ok(())
     }
 
     /// `scroll(direction, amount_px)`: synthetic `mouseWheel` -> rebuild.
@@ -462,7 +676,7 @@ impl CdpSession {
     /// `press_key(key)`: single key or modifier chord (e.g. `"Control+K"`, `"Shift+Tab"`) -> rebuild.
     pub async fn press_key(&mut self, key: &str) -> Result<String, CoreError> {
         let chord = crate::actions::keys::resolve_chord(key)
-            .ok_or_else(|| CoreError::InvalidScrollDirection(format!("unsupported key: {key}")))?;
+            .ok_or_else(|| CoreError::UnsupportedKey(key.to_string()))?;
         for m in &chord.modifier_specs {
             input::dispatch_key_event(
                 &self.client,

@@ -34,6 +34,14 @@ impl BidiSession {
         &self,
         request_id: &str,
     ) -> Result<String, CoreError> {
+        // A stale request id is an explicit error, not a protocol failure
+        // the caller has to decode.
+        if let Some(reason) = crate::observability_session::body_fetch_refusal(
+            &self.network_entries(false),
+            request_id,
+        ) {
+            return Err(CoreError::NavigationFailed(reason));
+        }
         let (body, is_base64) = network::get_data(&self.client, request_id, "response").await?;
         let text = if is_base64 {
             match fetch::decode_base64(&body) {
@@ -72,6 +80,7 @@ impl BidiSession {
     }
 
     pub(in crate::session) async fn add_route(&self, rule: RouteRule) -> Result<(), CoreError> {
+        crate::session::limits::check_request_size("route body", rule.body.len())?;
         self.intercept.add_route(rule).await
     }
 

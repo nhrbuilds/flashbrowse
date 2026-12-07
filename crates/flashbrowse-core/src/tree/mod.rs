@@ -1,11 +1,16 @@
 //! AXTree compression pipeline (`compress` → `render`).
 
+pub mod action_ids;
 pub mod compressor;
 pub mod formatter;
 pub mod node;
 pub mod search;
 pub mod snapshot;
 
+pub use action_ids::{
+    highest_local_id, shift_action_ids, shift_node_ids, ActionIdError, ActionIdSpace,
+    ActionIdSpaceState, ActionSpaceSnapshot, DocumentKeyer, DocumentKeyerState,
+};
 pub use compressor::{compress, compress_with_options, CompressOptions};
 pub use formatter::{
     render, render_nested, render_nested_with_options, render_with_options, RenderedTree,

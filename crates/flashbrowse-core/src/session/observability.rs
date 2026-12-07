@@ -1,4 +1,7 @@
 use super::*;
+use crate::observability_session::{
+    body_fetch_refusal, refused_browser_owned_header, refused_header_message,
+};
 
 impl CdpSession {
     /// Captured console messages and uncaught page exceptions (bounded to 200 entries).
@@ -17,7 +20,15 @@ impl CdpSession {
     }
 
     /// Fetch the response body for a captured `request_id` (capped at 64 KiB text).
+    ///
+    /// A request id that the session does not know, or one whose response
+    /// carries no body the browser still holds, fails with an error that
+    /// names the id and points at the network log. The raw protocol error
+    /// would not say which id was wrong.
     pub async fn network_response_body(&self, request_id: &str) -> Result<String, CoreError> {
+        if let Some(refusal) = body_fetch_refusal(&self.network_log.list(false), request_id) {
+            return Err(CoreError::NavigationFailed(refusal));
+        }
         let resp = network::get_response_body(&self.client, &self.session_id, request_id).await?;
         let text = if resp.base64_encoded {
             match flashbrowse_cdp::protocol::fetch::decode_base64(&resp.body) {
@@ -45,10 +56,21 @@ impl CdpSession {
     }
 
     /// Set extra HTTP headers sent on every subsequent request in this session.
+    ///
+    /// A header the browser owns is refused before it is sent: Chrome would
+    /// ignore it or reject the request, so a caller must learn that instead
+    /// of seeing a header that never reaches the network.
     pub async fn set_extra_headers(
         &mut self,
         headers: HashMap<String, String>,
     ) -> Result<(), CoreError> {
+        for name in headers.keys() {
+            if let Some(canonical) = refused_browser_owned_header(name) {
+                return Err(CoreError::NavigationFailed(refused_header_message(
+                    canonical,
+                )));
+            }
+        }
         network::set_extra_http_headers(&self.client, &self.session_id, &headers).await?;
         self.extra_headers = headers;
         Ok(())
@@ -56,6 +78,7 @@ impl CdpSession {
 
     /// Add a lazy `Fetch` route mock or abort rule.
     pub async fn add_route(&self, rule: RouteRule) -> Result<(), CoreError> {
+        limits::check_request_size("route body", rule.body.len())?;
         self.routes
             .add_rule(&self.client, &self.session_id, rule)
             .await?;

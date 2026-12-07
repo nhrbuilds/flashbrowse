@@ -166,3 +166,39 @@ fn url_wildcard_and_substring_matching() {
     ));
     assert!(url_matches("*a*b", "http://127.0.0.1/a_first_b_second_ab"));
 }
+
+/// The password must not reach the log, and the URL must still tell the
+/// two requests apart.
+#[test]
+fn a_url_with_credentials_is_stripped() {
+    let stripped = super::strip_url_credentials("http://alice:s3cr3t-pw@example.com/path?q=1");
+    assert!(
+        !stripped.contains("s3cr3t-pw"),
+        "the password must not be kept: {stripped}"
+    );
+    assert!(
+        stripped.contains("example.com/path?q=1"),
+        "the rest of the URL must survive: {stripped}"
+    );
+}
+
+/// A URL without credentials is returned unchanged.
+#[test]
+fn a_url_without_credentials_is_unchanged() {
+    for url in [
+        "https://example.com/",
+        "http://example.com:8080/path",
+        "/relative/path",
+        "data:text/plain,hello",
+        "about:blank",
+    ] {
+        assert_eq!(super::strip_url_credentials(url), url);
+    }
+}
+
+/// A URL with a user name but no password keeps the user name.
+#[test]
+fn a_user_name_without_a_password_is_kept() {
+    let stripped = super::strip_url_credentials("http://alice@example.com/");
+    assert_eq!(stripped, "http://alice:[redacted]@example.com/");
+}

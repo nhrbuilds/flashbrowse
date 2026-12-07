@@ -222,6 +222,13 @@ struct Cli {
     #[arg(long, global = true)]
     wss_insecure: bool,
 
+    /// Disable the browser sandbox (containers, CI, or a host where the
+    /// sandbox cannot start). Env `FLASHBROWSE_NO_SANDBOX=1` does the same,
+    /// and this flag wins over that variable: `--no-sandbox=false` keeps the
+    /// sandbox on even when the variable says otherwise.
+    #[arg(long, global = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    no_sandbox: Option<bool>,
+
     /// Enable debug logging to stderr.
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -398,6 +405,37 @@ fn flag_was_explicit(matches: &clap::ArgMatches, id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The session configuration every browser-launching command shares.
+///
+/// `--no-sandbox` is set here, so every path that launches or attaches a
+/// browser gets it. `None` leaves the decision to `FLASHBROWSE_NO_SANDBOX`,
+/// which the launcher reads when the flag is absent.
+fn build_session_config(
+    cli: &Cli,
+    engine: flashbrowse_core::BrowserEngine,
+    chrome_variant: Option<flashbrowse_cdp::ChromeVariant>,
+    resource_policy: flashbrowse_core::ResourcePolicy,
+    stealth_profile: flashbrowse_core::StealthProfile,
+) -> flashbrowse_core::EngineSessionConfig {
+    flashbrowse_core::EngineSessionConfig {
+        base: flashbrowse_core::SessionConfig {
+            engine,
+            chrome_path: cli.chrome_path.clone(),
+            chrome_variant,
+            resource_policy,
+            stealth_profile,
+            wss_ca_file: cli.wss_ca_file.clone(),
+            wss_insecure: cli.wss_insecure || env_wss_insecure(),
+            // The flag wins over the environment variable: `Some(false)` keeps
+            // the sandbox on even when `FLASHBROWSE_NO_SANDBOX=1` is set.
+            no_sandbox: cli.no_sandbox,
+            ..Default::default()
+        },
+        firefox_path: cli.firefox_path.clone(),
+        ..Default::default()
+    }
+}
+
 async fn run_cli() -> anyhow::Result<()> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
@@ -513,20 +551,13 @@ async fn run_cli() -> anyhow::Result<()> {
 
     let op_name = command_op_name(&cli.command);
 
-    let base_config = flashbrowse_core::EngineSessionConfig {
-        base: flashbrowse_core::SessionConfig {
-            engine,
-            chrome_path: cli.chrome_path.clone(),
-            chrome_variant,
-            resource_policy,
-            stealth_profile,
-            wss_ca_file: cli.wss_ca_file.clone(),
-            wss_insecure: cli.wss_insecure || env_wss_insecure(),
-            ..Default::default()
-        },
-        firefox_path: cli.firefox_path.clone(),
-        ..Default::default()
-    };
+    let base_config = build_session_config(
+        &cli,
+        engine,
+        chrome_variant,
+        resource_policy,
+        stealth_profile,
+    );
 
     let run = async {
         match cli.command {
@@ -614,15 +645,16 @@ async fn run_cli() -> anyhow::Result<()> {
                 commands::setup::run(force, variant).await
             }
             Commands::Doctor { json } => {
-                let ok = commands::doctor::run(
-                    json,
+                let ok = commands::doctor::run(commands::doctor::DoctorOptions {
+                    json_output: json,
                     engine,
-                    cli.chrome_path,
-                    cli.firefox_path,
-                    cli.wss_ca_file.as_deref(),
-                    cli.wss_insecure || env_wss_insecure(),
+                    chrome_path: cli.chrome_path,
+                    firefox_path: cli.firefox_path,
+                    wss_ca_file: cli.wss_ca_file.as_deref(),
+                    wss_insecure: cli.wss_insecure || env_wss_insecure(),
                     chrome_variant,
-                )
+                    no_sandbox: cli.no_sandbox,
+                })
                 .await?;
                 if !ok {
                     std::process::exit(1);
@@ -704,5 +736,83 @@ fn command_op_name(cmd: &Commands) -> String {
         Commands::Stats { .. } => "stats".into(),
         Commands::Update { .. } => "update".into(),
         Commands::Close { .. } => "close".into(),
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::{build_session_config, Cli};
+    use clap::{CommandFactory, FromArgMatches};
+
+    /// Parse a command line the way `main` does.
+    fn cli_from(args: &[&str]) -> Cli {
+        let matches = Cli::command()
+            .try_get_matches_from(args)
+            .expect("the command line must parse");
+        Cli::from_arg_matches(&matches).expect("the command line must be usable")
+    }
+
+    /// The flag is global, so it has to work on more than one subcommand,
+    /// before the subcommand and after it.
+    #[test]
+    fn the_no_sandbox_flag_is_accepted_on_more_than_one_subcommand() {
+        for args in [
+            vec!["flashbrowse", "--no-sandbox", "open", "https://example.com"],
+            vec!["flashbrowse", "open", "https://example.com", "--no-sandbox"],
+            vec!["flashbrowse", "dump", "https://example.com", "--no-sandbox"],
+            vec!["flashbrowse", "doctor", "--no-sandbox"],
+            vec![
+                "flashbrowse",
+                "bench",
+                "https://example.com",
+                "--no-sandbox",
+            ],
+        ] {
+            let cli = cli_from(&args);
+            assert_eq!(
+                cli.no_sandbox,
+                Some(true),
+                "the flag was not accepted for {args:?}"
+            );
+        }
+    }
+
+    /// An absent flag stays absent, so the environment variable can decide.
+    #[test]
+    fn an_absent_no_sandbox_flag_stays_absent() {
+        let cli = cli_from(&["flashbrowse", "open", "https://example.com"]);
+        assert_eq!(cli.no_sandbox, None);
+    }
+
+    /// An explicit `--no-sandbox=false` is a choice, not an absence, so it
+    /// can turn the sandbox back on.
+    #[test]
+    fn an_explicit_false_is_kept() {
+        let cli = cli_from(&[
+            "flashbrowse",
+            "--no-sandbox=false",
+            "open",
+            "https://example.com",
+        ]);
+        assert_eq!(cli.no_sandbox, Some(false));
+    }
+
+    /// The flag has to reach the configuration every browser-launching
+    /// command shares.
+    #[test]
+    fn the_no_sandbox_flag_reaches_the_session_config() {
+        let cli = cli_from(&["flashbrowse", "--no-sandbox", "open", "https://example.com"]);
+        let config = build_session_config(
+            &cli,
+            flashbrowse_core::BrowserEngine::Chrome,
+            None,
+            flashbrowse_core::ResourcePolicy::AgentDefault,
+            flashbrowse_core::StealthProfile::HostNative,
+        );
+        assert_eq!(
+            config.base.no_sandbox,
+            Some(true),
+            "the flag did not reach the session config"
+        );
     }
 }

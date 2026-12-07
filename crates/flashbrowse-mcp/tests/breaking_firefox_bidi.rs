@@ -60,7 +60,8 @@ fn assert_tool_ok(resp: &Value) {
     assert_ne!(
         is_error,
         Some(true),
-        "tool returned isError: {}",
+        "tool returned isError (request id {:?}): {}",
+        resp.get("id"),
         tool_text(resp)
     );
 }
@@ -80,10 +81,12 @@ fn evaluated_value(resp: &Value) -> Value {
 
 fn action_id_for(tree: &str, needle: &str) -> u32 {
     tree.lines()
-        .find(|l| l.contains(needle))
-        .and_then(|l| l.trim_start().strip_prefix('['))
-        .and_then(|r| r.split(']').next())
-        .and_then(|s| s.parse().ok())
+        .filter(|l| l.contains(needle) && l.trim_start().starts_with('['))
+        .find_map(|l| {
+            let rest = l.trim_start().strip_prefix('[')?;
+            let digits = rest.split(']').next()?;
+            digits.parse::<u32>().ok()
+        })
         .unwrap_or_else(|| panic!("missing action_id for {needle} in:\n{tree}"))
 }
 

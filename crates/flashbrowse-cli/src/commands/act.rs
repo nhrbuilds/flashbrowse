@@ -11,7 +11,9 @@ use flashbrowse_core::{
     actions::ScrollDirection, BrowserEngine, EngineSession, EngineSessionConfig, SessionConfig,
 };
 
-use super::session_file::{effective_resource_policy, read_session, update_session_target};
+use super::session_file::{
+    effective_resource_policy, read_session, update_session_action_space, update_session_target,
+};
 use flashbrowse_core::observability;
 
 #[derive(Debug)]
@@ -155,6 +157,14 @@ pub async fn run(
         )
         .await?;
 
+        // The IDs `open` printed have to resolve here. The action ID blocks
+        // of that run are stored in the session file, so the tree is rebuilt
+        // on the same blocks.
+        if let Some(snapshot) = persisted.action_space.clone() {
+            session.restore_action_space(snapshot);
+            session.rebuild_tree().await?;
+        }
+
         let action_result = perform_action(&mut session, action_id, request).await;
         let update_result = match (&action_result, persisted.engine) {
             (Ok(_), BrowserEngine::Firefox) => {
@@ -162,10 +172,17 @@ pub async fn run(
             }
             _ => Ok(()),
         };
+        // The action moved the session forward in the ID space, so the
+        // blocks have to be stored again for the next run.
+        let space_result = match &action_result {
+            Ok(_) => update_session_action_space(&session_id, session.action_space_snapshot()),
+            Err(_) => Ok(()),
+        };
         // End the BiDi session after every attached act, including invalid
         // action ids and browser errors, so the next CLI process can attach.
         session.shutdown().await;
         update_result?;
+        space_result?;
         action_result
     }
     .await;

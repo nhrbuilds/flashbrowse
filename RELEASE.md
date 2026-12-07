@@ -1,5 +1,46 @@
 # Release checklist - flashbrowse
 
+## The v1.8.0 release, in order
+Every step below is the maintainer's. Nothing here pushes for you, and
+nothing publishes for you.
+
+1. Merge the release branch into `main` and push `main`:
+   `git checkout main && git merge --no-ff v1.8.0 && git push origin main`.
+   The merge conflicts in four files, and the conflict is real rather than
+   cosmetic: `main` carries `4dfc14f`, a later re-run of the v1.7.2
+   soaks, while the release branch carries `9b08101`, the earlier one.
+   Resolve it by hand: take the v1.7.2 numbers and both
+   `eval/results/soak-v1.7.2-*.json` files from `main`, and take the
+   v1.8.0 rows of `README.md` and the v1.8.0 release-evidence section of
+   `docs/benchmarks.md` from the release branch. Then check that every
+   v1.7.2 number quoted in the merged README and benchmarks file matches the
+   report files that ship beside them.
+2. Wait for the Linux, Windows and macOS CI jobs and the release-build
+   matrix to pass. The release workflow itself only runs after a tag is
+   pushed, so nothing is published yet at this point.
+3. Re-run the gates on the merged `main`: `cargo fmt --all --check`,
+   `cargo clippy --workspace --all-targets -- -D warnings` and
+   `cargo test --workspace`.
+4. Tag the verified `main` commit: `git tag v1.8.0 <verified-sha>`, check
+   that `git rev-parse 'v1.8.0^{commit}'` returns the same SHA, then
+   `git push origin v1.8.0`. The five-target `release.yml` workflow builds
+   the release assets and publishes the GitHub release from that tag.
+5. The npm wrapper needs the published assets. In the `flashbrowse-js`
+   repository, first commit the prepared wrapper changes (the update guard
+   that knows `--chrome-variant` and `--wss-ca-file`, the new global
+   options, the release-pin script and its test), because
+   `scripts/bump-version.mjs` refuses to run with unrelated changes in the
+   working tree. Then run `npm run pin:native -- v1.8.0` to pin the
+   published archive sizes and digests, `npm run prepare:native` to fetch
+   the verified binaries, `npm run version:bump --minor` to take the wrapper
+   to 1.4.0, and `npm run publish:all` to publish. The pin step takes the
+   wrapper version it belongs to: `npm run pin:native -- v1.8.0 --wrapper-version
+   1.4.0`. The publish script refuses to publish a wrapper version against the
+   native release of another one, so the pin and the wrapper version have to
+   agree. The publish step needs the npm 2FA one-time password.
+6. The site update (`nhrdev.com/portfolio`) is prepared for 1.8.0 and can
+   go out once the release is published.
+
 ## Pre-flight
 - [ ] `git status` clean, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (incl. stress)
 - [ ] `cargo build --release --workspace` to verify the optimized release
@@ -7,10 +48,17 @@
 - [ ] Compute and record the final binary's SHA-256. Use that same binary for
       both engine soaks and keep the reports with the release evidence.
 - [ ] Run a 30-minute sequential Chrome soak on an idle machine:
-      `FLASHBROWSE_ENGINE=chrome node scripts/soak.mjs --minutes 30 --suite v15 --screenshot 5 --interval 250 --bin target/release/flashbrowse --out eval/results/soak-vX.Y.Z-chrome.json`.
+      `FLASHBROWSE_ENGINE=chrome node scripts/soak.mjs --minutes 30 --suite v18 --screenshot 5 --interval 250 --bin target/release/flashbrowse --out eval/results/soak-vX.Y.Z-chrome.json`.
+      The `v18` suite covers the tools of v1.8.0 (mouse, targeting,
+      verification, cookies, web storage, emulation, geometry and depth) and
+      checks their answers, not only their exit codes. The older `v15` suite
+      still exists and still runs.
 - [ ] Run a separate 30-minute sequential Firefox soak with Firefox 161.0 (or
       record the exact compatible version used):
-      `FLASHBROWSE_ENGINE=firefox FIREFOX_PATH=/path/to/firefox node scripts/soak.mjs --minutes 30 --suite v15 --screenshot 5 --interval 250 --bin target/release/flashbrowse --out eval/results/soak-vX.Y.Z-firefox.json`.
+      `FLASHBROWSE_ENGINE=firefox FIREFOX_PATH=/path/to/firefox node scripts/soak.mjs --minutes 30 --suite v18 --screenshot 5 --interval 250 --bin target/release/flashbrowse --out eval/results/soak-vX.Y.Z-firefox.json`.
+      Firefox carries the viewport override but no media, offline or touch
+      override and cannot deliver a touch event, so the suite keeps those
+      calls Chrome-only and says so in the report.
 - [ ] Check each report's recorded engine, suite, browser version, binary
       SHA-256, host and load averages, error rate, drift, and memory gate. The
       browser process count is report-only and does not fail the soak;
@@ -99,8 +147,9 @@ variable is unset and fail in CI if Firefox discovery fails.
 
 ## Observability at release time
 - [ ] `flashbrowse stats --json` shows a healthy error rate (< 1%)
-- [ ] The soak report shows no latency drift (last-tenth p50 within ~1.2x of
-      the first-tenth p50) and no orphan browsers at exit
+- [ ] The soak report shows no latency drift (the median of the per-tool
+      drift ratios within ~1.2x; the report also keeps the global last-tenth
+      p50 ratio) and no orphan browsers at exit
 
 ## About signing (why it is optional, not required)
 

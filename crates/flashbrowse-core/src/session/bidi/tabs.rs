@@ -37,19 +37,39 @@ impl BidiSession {
 
     pub(in crate::session) async fn list_tabs(&self) -> Result<Vec<TargetInfo>, CoreError> {
         let tree = browsing_context::get_tree(&self.client, None, Some(0)).await?;
-        Ok(tree
+        let mut out = Vec::new();
+        for c in tree
             .into_iter()
             .filter(|c| c.parent.is_none())
             .filter(|c| c.user_context == self.target_user_context)
-            .map(|c| TargetInfo {
+        {
+            let title = Self::tab_title(&self.client, &c.context).await;
+            out.push(TargetInfo {
                 target_id: c.context,
                 kind: "page".to_string(),
                 url: c.url,
-                title: String::new(),
+                title,
                 opener_id: c.original_opener,
                 browser_context_id: c.user_context,
-            })
-            .collect())
+            });
+        }
+        Ok(out)
+    }
+
+    /// Title of a Firefox tab.
+    ///
+    /// The browsing context tree does not report a title, so it is read from the
+    /// document itself. A context that cannot be read (a print preview, a context
+    /// that was closed while the tree was fetched) reports an empty title instead
+    /// of failing the whole listing.
+    async fn tab_title(client: &BidiClient, context: &str) -> String {
+        match script::evaluate(client, context, "document.title", false).await {
+            Ok(result) => match result.value {
+                Value::String(title) => title,
+                _ => String::new(),
+            },
+            Err(_) => String::new(),
+        }
     }
 
     pub(in crate::session) async fn recover_closed_active_tab(
@@ -132,6 +152,13 @@ impl BidiSession {
                 return Err(error);
             }
         };
+        // The action ID space and the document identity belong to the
+        // session, not to the page that is attached. They are carried over,
+        // so the IDs of a document that is left and opened again still
+        // resolve, and so the next document gets a block above every ID the
+        // session has used.
+        replacement.action_space = std::mem::take(&mut self.action_space);
+        replacement.document_keyer = std::mem::take(&mut self.document_keyer);
         switch_guard.intercept = Some(replacement.intercept.clone());
         replacement.owned_user_context = self.owned_user_context.clone();
         let setup_result = async {
