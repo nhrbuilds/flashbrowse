@@ -15,6 +15,13 @@ nothing publishes for you.
    `docs/benchmarks.md` from the release branch. Then check that every
    v1.7.2 number quoted in the merged README and benchmarks file matches the
    report files that ship beside them.
+   The v1.8.0 fix commit (`24b8c04`) rewrites the v1.8.0 evidence section of
+   `docs/benchmarks.md` and the v1.8.0 section of `CHANGELOG.md` with the
+   numbers of the soaks that ran with the final binary, and it replaces both
+   `eval/results/soak-v1.8.0-chrome.json` and
+   `eval/results/soak-v1.8.0-firefox.json`. Take the release branch side of
+   those files, and check that the binary SHA-256 quoted in the evidence
+   section matches the SHA-256 recorded in both reports.
 2. Wait for the Linux, Windows and macOS CI jobs and the release-build
    matrix to pass. The release workflow itself only runs after a tag is
    pushed, so nothing is published yet at this point.
