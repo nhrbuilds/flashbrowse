@@ -189,12 +189,45 @@ pub const STEALTH_SCRIPT: &str = r#"(() => {
   // of its own. The objects carry the PluginArray / MimeTypeArray tag and
   // the item() and namedItem() methods of the real thing.
   try {
+    // The object is built on the browser's own PluginArray prototype, so it
+    // is a real PluginArray: the tag, the prototype chain and the
+    // instanceof check all agree with a browser that has plugins. An
+    // object that only carries the tag is still an ordinary object, and a
+    // detector that asks for the prototype sees the difference.
+    // One plugin, built on the browser's own Plugin prototype so that
+    // it reports '[object Plugin]' and carries the accessors a real
+    // plugin has.
+    const plugin = (name, filename, description) => {
+      const item = typeof Plugin === 'function' ? Object.create(Plugin.prototype) : {};
+      Object.defineProperty(item, 'name', { value: name, configurable: true });
+      Object.defineProperty(item, 'filename', { value: filename, configurable: true });
+      Object.defineProperty(item, 'description', { value: description, configurable: true });
+      Object.defineProperty(item, 'length', { value: 1, configurable: true });
+      Object.defineProperty(item, Symbol.toStringTag, { value: 'Plugin', configurable: true });
+      item.item = function (index) { return index === 0 ? this : null; };
+      item.namedItem = function (wanted) { return wanted === name ? this : null; };
+      return item;
+    };
+    const mimeType = (type, suffixes, description) => {
+      const item = typeof MimeType === 'function' ? Object.create(MimeType.prototype) : {};
+      Object.defineProperty(item, 'type', { value: type, configurable: true });
+      Object.defineProperty(item, 'suffixes', { value: suffixes, configurable: true });
+      Object.defineProperty(item, 'description', { value: description, configurable: true });
+      Object.defineProperty(item, Symbol.toStringTag, { value: 'MimeType', configurable: true });
+      return item;
+    };
     const pluginArray = () => {
       const list = [
-        { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-        { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbpisiamfdolgcggjagofn', description: '' }
+        plugin('Chrome PDF Plugin', 'internal-pdf-viewer', 'Portable Document Format'),
+        plugin('Chrome PDF Viewer', 'mhjfbmdgcfjbpisiamfdolgcggjagofn', '')
       ];
-      const target = { length: list.length };
+      const target = typeof PluginArray === 'function'
+        ? Object.create(PluginArray.prototype)
+        : {};
+      // The prototype carries the accessor that reads the internal slot of
+      // a real PluginArray, and there is no such slot here, so the length
+      // is an own property of this object.
+      Object.defineProperty(target, 'length', { value: list.length, configurable: true });
       Object.defineProperty(target, Symbol.toStringTag, { value: 'PluginArray', configurable: true });
       list.forEach((plugin, index) => { target[index] = plugin; target[plugin.name] = plugin; });
       target.item = function (index) { return this[index] === undefined ? null : this[index]; };
@@ -203,10 +236,11 @@ pub const STEALTH_SCRIPT: &str = r#"(() => {
       return Object.freeze(target);
     };
     const mimeTypeArray = () => {
-      const list = [
-        { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }
-      ];
-      const target = { length: list.length };
+      const list = [mimeType('application/pdf', 'pdf', 'Portable Document Format')];
+      const target = typeof MimeTypeArray === 'function'
+        ? Object.create(MimeTypeArray.prototype)
+        : {};
+      Object.defineProperty(target, 'length', { value: list.length, configurable: true });
       Object.defineProperty(target, Symbol.toStringTag, { value: 'MimeTypeArray', configurable: true });
       list.forEach((mime, index) => { target[index] = mime; target[mime.type] = mime; });
       target.item = function (index) { return this[index] === undefined ? null : this[index]; };

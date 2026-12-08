@@ -202,3 +202,146 @@ fn a_user_name_without_a_password_is_kept() {
     let stripped = super::strip_url_credentials("http://alice@example.com/");
     assert_eq!(stripped, "http://alice:[redacted]@example.com/");
 }
+
+// Adversarial inputs: a URL can be shaped in ways a caller never intends.
+#[test]
+fn the_credentials_of_a_hostile_url_are_never_kept() {
+    use super::strip_url_credentials;
+    let cases = [
+        // A password that itself contains the separator characters.
+        "http://user:pa:ss@host/p",
+        "http://user:p@ss:word@host/p",
+        // Several at signs: the last one starts the host.
+        "http://a@b:c@host/p",
+        // No password, only a user name.
+        "http://alice@host/p",
+        // An empty password.
+        "http://alice:@host/p",
+        // An empty user name.
+        "http://:secret@host/p",
+        // An at sign in the path or the query is not a credential.
+        "http://host/p@th",
+        "http://host/p?mail=a@b.com",
+        "http://host/p#frag@ment",
+        // A port that looks like a password.
+        "http://host:8080/p",
+        // Percent-encoded and unicode user info.
+        "http://us%40er:sec%40ret@host/p",
+        "http://üser:sécret@host/p",
+        // An IPv6 literal authority.
+        "http://user:secret@[::1]:8080/p",
+        // An uppercase scheme.
+        "HTTP://user:secret@host/p",
+        // No scheme at all: nothing to strip, and nothing to leak.
+        "user:secret@host/p",
+        // A data URL carries no authority.
+        "data:text/html,<p>a@b</p>",
+    ];
+    for url in cases {
+        let stripped = strip_url_credentials(url);
+        assert!(
+            !stripped.contains("secret") && !stripped.contains("sécret"),
+            "a credential survived in {url}: {stripped}"
+        );
+    }
+}
+
+#[test]
+fn a_url_without_credentials_is_left_byte_identical() {
+    use super::strip_url_credentials;
+    let cases = [
+        "http://host/p",
+        "https://host:8443/p?q=1#f",
+        "http://[::1]:8080/p",
+        "data:text/html,<p>hi</p>",
+        "about:blank",
+        "",
+        "not a url at all",
+        "http://host/p?mail=a@b.com",
+    ];
+    for url in cases {
+        assert_eq!(strip_url_credentials(url), url, "{url} must not change");
+    }
+}
+
+#[test]
+fn the_stripped_url_still_names_the_host_and_the_path() {
+    use super::strip_url_credentials;
+    let stripped = strip_url_credentials("https://alice:s3cr3t@example.com:8443/a/b?q=1#f");
+    assert!(stripped.contains("example.com:8443"), "{stripped}");
+    assert!(stripped.contains("/a/b"), "{stripped}");
+    assert!(stripped.contains("q=1"), "{stripped}");
+    assert!(stripped.contains("#f"), "{stripped}");
+}
+
+#[test]
+fn a_cleared_console_log_drops_nothing() {
+    use super::ConsoleTracker;
+    // The count of the dropped entries belongs to the log the caller
+    // reads, so clearing the log forgets it too.
+    let tracker = ConsoleTracker::for_tests();
+    for index in 0..(super::MAX_LOG_ENTRIES + 50) {
+        tracker.push_for_tests(super::ConsoleEntry {
+            level: "log".to_string(),
+            text: format!("entry-{index}"),
+            url: None,
+            line: None,
+        });
+    }
+    assert_eq!(tracker.dropped(), 50, "the cap must report what it dropped");
+    tracker.clear();
+    assert_eq!(tracker.list(None).len(), 0, "the log must be empty");
+    assert_eq!(
+        tracker.dropped(),
+        0,
+        "a cleared log has dropped nothing of its own"
+    );
+}
+
+#[test]
+fn a_scheme_less_url_reports_its_credentials_the_way_a_url_with_a_scheme_does() {
+    use super::strip_url_credentials;
+    // The user name with no password is reported the same way in both
+    // branches, so the two cannot drift apart.
+    assert_eq!(
+        strip_url_credentials("user@host/p"),
+        strip_url_credentials("http://user@host/p")
+            .strip_prefix("http://")
+            .unwrap_or_default()
+    );
+    assert_eq!(
+        strip_url_credentials("user:secret@host/p"),
+        "user:[redacted]@host/p"
+    );
+}
+
+#[test]
+fn a_path_with_an_at_sign_is_not_a_credential() {
+    use super::strip_url_credentials;
+    for url in ["docs/a@b.txt", "p?mail=a@b.com", "p#frag@ment"] {
+        // A path or a query with an at sign carries no authority, so there
+        // is nothing to strip.
+        let stripped = strip_url_credentials(url);
+        assert!(
+            !stripped.contains("[redacted]"),
+            "{url} must not be read as a credential: {stripped}"
+        );
+    }
+}
+
+#[test]
+fn a_string_that_looks_like_a_scheme_with_a_credential_is_redacted() {
+    use super::strip_url_credentials;
+    // `user:secret@host/p` and `mailto:someone@example.com` have the same
+    // shape, and the first one carries a password. A string that cannot be
+    // told apart from a credential is redacted, because redacting a mail
+    // address costs nothing and leaking a password costs everything.
+    assert_eq!(
+        strip_url_credentials("user:secret@host/p"),
+        "user:[redacted]@host/p"
+    );
+    assert!(
+        strip_url_credentials("mailto:someone@example.com").contains("[redacted]"),
+        "an opaque scheme string is redacted rather than trusted"
+    );
+}

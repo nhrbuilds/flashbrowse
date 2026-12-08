@@ -10,7 +10,20 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   text, and the file was readable by every user on the machine. The
   credentials are now removed from every URL in the trail, the file is
   created with the owner-only mode, and a trail that already exists is
-  tightened to the same mode on the next write.
+  tightened to the same mode on the next write. A string with no scheme is
+  redacted too, because the URL policy refuses it and the refused string
+  was still recorded as the target of the operation.
+- **A cleared console log says nothing was dropped.** The count of the
+  entries the cap dropped belongs to the log the caller reads, so clearing
+  the log forgets it.
+- **A table caption no longer leaks a script.** The caption text is
+  collected the way the rest of the page is, so a script or a style inside
+  a caption is not emitted as visible text, and a table that does not
+  render as a Markdown table does not emit its caption twice.
+- **The plugin objects are real instances.** `navigator.plugins` is a real
+  `PluginArray` and each entry is a real `Plugin`, built on the browser's
+  own prototypes, so the shape, the prototype chain and an `instanceof`
+  check all agree with a browser that has plugins.
 - **The Firefox network log redacts credentials.** The Chrome network log
   already removed them; the Firefox one kept them in clear text.
 - **A table caption is kept in the Markdown.** The caption is visible text

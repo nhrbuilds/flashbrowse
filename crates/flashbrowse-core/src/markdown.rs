@@ -294,13 +294,16 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
     return { rows: rows, width: width };
   };
-  // The caption of a table, if it carries text.
+  // The caption of a table, if it carries visible text.
+  //
+  // The text is collected the way the rest of the page is: a script or a
+  // style inside the caption is not visible text and must not be emitted.
   const tableCaption = (el) => {
     for (const child of el.children) {
       const tag = (child.tagName || '').toLowerCase();
       const role = (child.getAttribute('role') || '').toLowerCase();
       if (tag === 'caption' || role === 'caption') {
-        const text = normSpace(child.textContent || '');
+        const text = normSpace(collectInline(child)).trim();
         if (text) return text;
       }
     }
@@ -550,14 +553,17 @@ pub const EXTRACT_SCRIPT: &str = r#"
     // A table is a Markdown table: every row carries the same number of
     // cells and a separator row names the columns.
     if (tag === 'table' || role === 'table') {
-      // The caption is visible text of the table, so it is kept. It is
-      // rendered before the table, the way a reader sees it.
-      const caption = tableCaption(el);
-      if (caption) pushBlock(ctx.out, 'caption', caption);
       const rows = tableRowEls(el);
       if (rows.length) {
         const grid = tableGrid(rows);
         if (grid.rows.length && grid.width > 0) {
+          // The caption is visible text of the table, so it is kept. It is
+          // rendered before the table, the way a reader sees it. A table
+          // that does not render as a Markdown table is walked normally,
+          // and the walk emits the caption itself, so it is not emitted
+          // here as well.
+          const caption = tableCaption(el);
+          if (caption) pushBlock(ctx.out, 'caption', caption);
           pushBlock(ctx.out, 'table', tableMarkdown(grid));
           return;
         }

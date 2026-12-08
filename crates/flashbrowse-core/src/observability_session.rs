@@ -75,7 +75,11 @@ pub struct NetworkEntry {
 /// them is stated, rather than the secret being kept in the log.
 pub fn strip_url_credentials(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
-        return url.to_string();
+        // A string with no scheme can still carry a credential, as in
+        // user:secret@host/p. The URL policy refuses it, but the string
+        // is still recorded as the target of the operation, so the
+        // password must not reach the trail.
+        return strip_schemeless_credentials(url);
     };
     let authority_start = scheme_end.saturating_add("://".len());
     let rest = url.get(authority_start..).unwrap_or("");
@@ -101,6 +105,37 @@ pub fn strip_url_credentials(url: &str) -> String {
     out.push('@');
     out.push_str(host);
     out.push_str(rest.get(authority_len..).unwrap_or(""));
+    out
+}
+
+/// Remove the credentials of a string that carries no scheme.
+///
+/// The userinfo ends at the last at sign before the path, and the rule is
+/// the one the scheme branch uses: the credentials are removed and the fact
+/// that the URL carried them is stated, so a user name with no password is
+/// reported the same way in both branches.
+fn strip_schemeless_credentials(url: &str) -> String {
+    let authority_len = url.find(['/', '?', '#']).unwrap_or(url.len());
+    let authority = url.get(..authority_len).unwrap_or("");
+    let Some(at) = authority.rfind('@') else {
+        return url.to_string();
+    };
+    let userinfo = authority.get(..at).unwrap_or("");
+    let user = userinfo
+        .split_once(':')
+        .map(|(user, _)| user)
+        .unwrap_or(userinfo);
+    let host = authority.get(at.saturating_add(1)..).unwrap_or("");
+    let mut out = String::with_capacity(url.len());
+    if user.is_empty() {
+        out.push_str("[redacted]");
+    } else {
+        out.push_str(user);
+        out.push_str(":[redacted]");
+    }
+    out.push('@');
+    out.push_str(host);
+    out.push_str(url.get(authority_len..).unwrap_or(""));
     out
 }
 /// Headers the browser owns and does not let a client set.

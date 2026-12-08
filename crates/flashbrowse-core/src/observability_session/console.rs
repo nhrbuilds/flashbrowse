@@ -172,9 +172,32 @@ impl ConsoleTracker {
             .collect()
     }
 
+    /// A tracker with no browser behind it, for the tests.
+    #[cfg(test)]
+    pub(super) fn for_tests() -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(VecDeque::new())),
+            dropped: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    /// Push an entry, the way a browser event does.
+    #[cfg(test)]
+    pub(super) fn push_for_tests(&self, entry: ConsoleEntry) {
+        push_bounded_counting(&self.entries, Some(&self.dropped), entry);
+    }
+
+    /// Empty the log and forget what the cap dropped before.
+    ///
+    /// The count belongs to the log the caller reads, so a cleared log
+    /// has dropped nothing: a caller that clears the console and then
+    /// lists it must not be told that older entries are missing.
     pub fn clear(&self) {
         if let Ok(mut guard) = self.entries.lock() {
             guard.clear();
+        }
+        if let Ok(mut count) = self.dropped.lock() {
+            *count = 0;
         }
     }
 }
