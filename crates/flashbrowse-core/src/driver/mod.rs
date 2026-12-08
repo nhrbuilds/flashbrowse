@@ -80,6 +80,11 @@ pub struct FrameWalk {
     pub pending: usize,
     /// Child frames that still had no content when the walk stopped waiting.
     pub empty: usize,
+    /// Child frames of this page that live inside another frame of this page.
+    ///
+    /// They are recognised and counted, not read: a coordinate inside one
+    /// needs the offset of the frame it lives in composed with its own.
+    pub nested: usize,
 }
 
 /// A fetched accessibility tree, its per-node frame sessions, and what the

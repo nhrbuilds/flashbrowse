@@ -1111,6 +1111,14 @@ pub struct CdpSession {
     target_context_id: Option<String>,
     /// Isolated context created and owned by this session, if any.
     browser_context_id: Option<String>,
+    /// The permissions this session granted, per origin.
+    ///
+    /// The browser replaces the whole set of an origin on every grant, so
+    /// the set this session granted before has to be granted again with the
+    /// new ones. Without it, granting one permission silently denied every
+    /// other permission of that origin.
+    pub(crate) granted_permissions:
+        Arc<std::sync::Mutex<HashMap<String, std::collections::BTreeSet<String>>>>,
     /// The media, offline and touch overrides the session carries.
     ///
     /// They belong to the browser session, not to the page, so a tab switch

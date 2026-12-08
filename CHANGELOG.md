@@ -5,6 +5,29 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 ## [Unreleased]
 
 ### Fixed
+- **A frame of another page no longer consumes this page's frame budget.**
+  The candidates of the frame walk came from four sources, and two of them
+  are not scoped to this page: the target list names every iframe target in
+  the browser, and the registry keeps what the events reported, including a
+  frame of a page this session left. Ownership is now decided before the cap
+  is applied, so a page with eight frames of its own reads all eight instead
+  of nothing.
+- **The frame completeness note is usable.** It counts only the frames of
+  this page, it is printed by `browser_open` as well as by the action path,
+  and it separates the reasons: unreadable, beyond the cap, still loading,
+  empty, and nested inside another frame.
+- **A frame nested inside another frame is no longer dropped in silence.**
+  Such a frame is recognised and counted in the note. It is not read yet: a
+  coordinate inside it needs the offset of the frame it lives in composed
+  with its own, and a click that misses would be reported as a success.
+- **A permission grant adds to the set instead of replacing it.** The
+  browser replaces the whole set of an origin on every call, so granting one
+  permission turned every other permission of that origin into a denial. An
+  empty list now adds nothing, and a reset clears every grant.
+- **A cookie can only be planted for the host the page is on, or one of its
+  parent domains.** A cookie for a domain the page never opened was accepted
+  into the shared jar, through the cookie tool and through a storage-state
+  import alike. Both are refused with the domain and the page named.
 - **The metrics trail no longer keeps a password.** A URL that carries a
   user name and a password had both written to the metrics trail in clear
   text, and the file was readable by every user on the machine. The

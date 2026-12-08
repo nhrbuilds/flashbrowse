@@ -1,5 +1,27 @@
 use super::*;
 
+/// What the tree says about the frames of this page it does not carry.
+///
+/// The note counts only the frames of this page: a frame of another page is
+/// not content of this tree, so it is never blamed here. The counts are the
+/// ones the walk actually produced, so a caller can tell a frame the cap
+/// left out from one the browser could not read.
+pub(super) fn frame_note(frames: &crate::driver::FrameWalk) -> String {
+    let missing = frames
+        .failed
+        .saturating_add(frames.skipped)
+        .saturating_add(frames.pending)
+        .saturating_add(frames.empty)
+        .saturating_add(frames.nested);
+    if missing == 0 {
+        return String::new();
+    }
+    format!(
+        "\n[flashbrowse: {missing} of this page's child frame(s) are not in this tree: {} could not be read, {} beyond the {MAX_CHILD_FRAMES} frame cap, {} still loading, {} empty, {} nested inside another frame]\n",
+        frames.failed, frames.skipped, frames.pending, frames.empty, frames.nested
+    )
+}
+
 impl CdpSession {
     /// Raw (uncompressed) AX tree nodes, for debugging the compressor.
     pub async fn raw_ax_nodes(
@@ -50,26 +72,7 @@ impl CdpSession {
             &mut action_sessions,
         )?;
         let mut rendered = render_nested(&self.title, &self.url, &nodes);
-        // A frame the walk could not read, or one the cap left out, is
-        // content the tree does not carry. Say so, instead of letting the
-        // caller read a tree that looks complete.
-        if frames.failed > 0 || frames.skipped > 0 || frames.pending > 0 || frames.empty > 0 {
-            rendered.push_str(&format!(
-                "
-[flashbrowse: {} child frame(s) not in this tree ({} could not be read, {} beyond the {} frame cap, {} still loading, {} empty)]
-",
-                frames
-                    .failed
-                    .saturating_add(frames.skipped)
-                    .saturating_add(frames.pending)
-                    .saturating_add(frames.empty),
-                frames.failed,
-                frames.skipped,
-                MAX_CHILD_FRAMES,
-                frames.pending,
-                frames.empty
-            ));
-        }
+        rendered.push_str(&frame_note(&frames));
         self.action_sessions = action_sessions;
         self.action_labels = build_action_labels(&nodes);
         self.last_nodes = nodes;

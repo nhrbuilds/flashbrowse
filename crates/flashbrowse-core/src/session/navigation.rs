@@ -135,6 +135,9 @@ impl CdpSession {
         let mut nodes: Vec<crate::tree::SemanticNode> = Vec::new();
         let mut map = ActionMap::new();
         let mut action_sessions: HashMap<u32, FrameSession> = HashMap::new();
+        // What the frame walk did for the tree that is finally accepted, so
+        // the result can say which frames of this page are missing from it.
+        let mut last_frames = crate::driver::FrameWalk::default();
         let mut fingerprint = 0u64;
         // Separate stage timers are reported through
         // `SettleBreakdown` so a speedup claim can be checked against evidence.
@@ -408,6 +411,7 @@ impl CdpSession {
             let tree = self.driver.get_full_ax_tree_with_sessions().await?;
             let fresh = tree.nodes;
             let node_sessions = tree.node_sessions;
+            last_frames = tree.frames;
             ax_fetch_ms = ax_fetch_ms.saturating_add(t_fetch.elapsed().as_millis() as u64);
             ax_fetches = ax_fetches.saturating_add(1);
             let t_compress = std::time::Instant::now();
@@ -657,6 +661,11 @@ impl CdpSession {
         )?;
         let t_render = std::time::Instant::now();
         let mut rendered = render_nested(&self.title, &self.url, &nodes);
+        // A frame this page owns that is not in the tree is content the
+        // caller does not see, so the tree says so. The note is the same
+        // one the action path prints, so a caller reads one sentence
+        // whichever way the tree was produced.
+        rendered.push_str(&crate::session::actions::frame_note(&last_frames));
         if nodes.is_empty() {
             // The document is empty on purpose. The tree says so, so an
             // agent does not read the empty tree as a broken extraction.

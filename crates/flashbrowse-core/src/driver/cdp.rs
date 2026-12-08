@@ -15,6 +15,13 @@ use crate::interceptor;
 use crate::resource_policy::ResourcePolicy;
 use crate::CoreError;
 
+/// How many frame owners are resolved at once.
+///
+/// Ownership is decided before the cap is applied, so every candidate needs
+/// one answer from the browser. The answers are cheap and independent, so a
+/// handful at a time keeps the page from stalling.
+const MAX_OWNER_CONCURRENCY: usize = 8;
+
 /// The DOM probe that finds the elements the accessibility tree does not
 /// describe on its own.
 ///
@@ -751,13 +758,62 @@ impl CdpDriver {
             });
         }
 
+        // Ownership is decided before the cap is applied.
+        //
+        // The candidates come from four sources, and two of them are not
+        // scoped to this page: the target list names every iframe target in
+        // the browser, and the registry keeps what the events reported,
+        // including a frame of a page this session left. A frame of another
+        // page is not content of this page, so it must not consume the budget
+        // of the frames that are: a page with eight frames of its own used to
+        // read nothing when thirty-two foreign frames came first.
+        let mut nested: Vec<FrameCandidate> = Vec::new();
+        let owned: Vec<FrameCandidate> = stream::iter(candidates)
+            .map(|candidate| async move {
+                let owner = match candidate.owner_backend {
+                    Some(owner) => Some(owner),
+                    None => {
+                        match dom::get_frame_owner(
+                            &self.client,
+                            &self.session_id,
+                            &candidate.frame_id,
+                        )
+                        .await
+                        {
+                            Ok(response) => response.backend_node_id,
+                            // The frame tree lists it, so it is ours even
+                            // when the owner cannot be resolved yet.
+                            Err(_) if candidate.in_parent_tree => None,
+                            Err(_) => return (None, Some(candidate)),
+                        }
+                    }
+                };
+                if owner.is_none() && !candidate.in_parent_tree {
+                    return (None, Some(candidate));
+                }
+                let mut owned = candidate;
+                owned.owner_backend = owner;
+                (Some(owned), None)
+            })
+            .buffer_unordered(MAX_OWNER_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .filter_map(|(owned, foreign)| {
+                if let Some(foreign) = foreign {
+                    nested.push(foreign);
+                }
+                owned
+            })
+            .collect();
+
         // Cap the walk so an ad-heavy page cannot stall a navigation, and say
-        // how many frames the cap left out.
+        // how many frames of this page the cap left out.
         const MAX_FRAME_CONCURRENCY: usize = 4;
-        let reported = candidates.len();
-        let walkable: Vec<FrameCandidate> = candidates.into_iter().take(MAX_CHILD_FRAMES).collect();
-        // Every frame that was reported beyond the cap is counted, so the
-        // result can say what it left out.
+        let reported = owned.len();
+        let walkable: Vec<FrameCandidate> = owned.into_iter().take(MAX_CHILD_FRAMES).collect();
+        // Every frame of this page that was reported beyond the cap is
+        // counted, so the result can say what it left out.
         frames.skipped = reported.saturating_sub(walkable.len());
         let mut fetched: Vec<FetchedFrame> = stream::iter(walkable.into_iter().enumerate())
             .map(|(idx, candidate)| async move {
@@ -805,6 +861,10 @@ impl CdpDriver {
         }
         fetched.sort_by_key(|f| (f.owner_index.unwrap_or(usize::MAX), f.idx));
 
+        // The sessions of the frames that were read, so a frame nested inside
+        // one of them can be attributed to it.
+        let mut walked_sessions: Vec<(String, String)> = Vec::new();
+
         for frame in fetched {
             let (nodes, session_id, out_of_process) = match frame.outcome {
                 FrameOutcome::Walked {
@@ -836,14 +896,42 @@ impl CdpDriver {
             // An in-process cross-origin frame cannot walk its own frame chain
             // from inside the page, so its owner offset has to come from here.
             let fs = FrameSession {
-                session_id,
+                session_id: session_id.clone(),
                 owner_backend: frame.owner_backend,
                 out_of_process,
             };
+            walked_sessions.push((frame.frame_id.clone(), session_id));
             for n in &nodes {
                 node_sessions.insert(format!("{prefix}{}", n.node_id), fs.clone());
             }
             splice_frame_nodes(&mut all_nodes, nodes, &prefix, frame.owner_backend);
+        }
+
+        // Second pass: a frame nested inside a frame of this page.
+        //
+        // The main session cannot name the owner of such a frame, because the
+        // owner lives inside the outer frame's own document. The outer
+        // frame's session can name it, so the frame is recognised as content
+        // of this page and counted.
+        //
+        // The frame is not spliced: a coordinate inside it needs the offset
+        // of the outer frame composed with its own, and until that is done a
+        // click would land somewhere else and be reported as a success. A
+        // frame that is counted and named is better than one that is read
+        // and then missed.
+        for candidate in nested.into_iter().take(MAX_CHILD_FRAMES) {
+            for (_outer_frame_id, outer_session) in &walked_sessions {
+                let Ok(response) =
+                    dom::get_frame_owner(&self.client, outer_session, &candidate.frame_id).await
+                else {
+                    continue;
+                };
+                if response.backend_node_id.is_none() {
+                    continue;
+                }
+                frames.nested = frames.nested.saturating_add(1);
+                break;
+            }
         }
 
         Ok(AxTree {

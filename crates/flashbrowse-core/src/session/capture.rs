@@ -743,6 +743,12 @@ impl CdpSession {
         remember(
             browser::reset_permissions(&self.client, self.browser_context_id.as_deref()).await,
         );
+        // The reset takes every grant away, so the set this session
+        // remembers is empty again: a later grant must not bring back the
+        // permissions the caller just reset.
+        if let Ok(mut granted) = self.granted_permissions.lock() {
+            granted.clear();
+        }
         match first_err {
             Some(err) => Err(err),
             None => Ok(()),
@@ -750,15 +756,40 @@ impl CdpSession {
     }
 
     /// Grant browser permissions (e.g. `geolocation`, `notifications`, `clipboardReadWrite`).
+    /// Grant permissions, keeping the ones this session already granted.
+    ///
+    /// The browser replaces the whole set of an origin on every call, so a
+    /// caller that grants one permission would silently turn every other
+    /// permission of that origin into a denial. The set this session granted
+    /// before is therefore granted again alongside the new ones, so a grant
+    /// adds to the set instead of replacing it.
+    ///
+    /// An empty list adds nothing: it does not deny anything. A caller that
+    /// wants no grants at all asks for a reset.
     pub async fn grant_permissions(
         &self,
         origin: Option<&str>,
         permissions: &[String],
     ) -> Result<(), CoreError> {
+        if permissions.is_empty() {
+            return Ok(());
+        }
+        let key = origin.unwrap_or_default().to_string();
+        let granted: std::collections::BTreeSet<String> = {
+            let Ok(mut map) = self.granted_permissions.lock() else {
+                return Err(CoreError::NavigationFailed(
+                    "the granted permissions could not be read".to_string(),
+                ));
+            };
+            let entry = map.entry(key.clone()).or_default();
+            entry.extend(permissions.iter().cloned());
+            entry.clone()
+        };
+        let all: Vec<String> = granted.into_iter().collect();
         browser::grant_permissions(
             &self.client,
             origin,
-            permissions,
+            &all,
             self.browser_context_id.as_deref(),
         )
         .await?;

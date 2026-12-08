@@ -126,6 +126,27 @@ impl CdpSession {
 
     /// Set one cookie in Chrome.
     async fn set_cookie_cdp(&self, spec: &CookieSpec) -> Result<(), CoreError> {
+        // The page decides which domain a cookie may belong to. A cookie for
+        // a domain the page is not on is refused here, before the browser
+        // sees it.
+        if let Some(page_host) = host_of(&self.url) {
+            if let Some(domain) = spec.domain.as_deref() {
+                if !cookie_domain_allowed(&page_host, domain) {
+                    return Err(CoreError::NavigationFailed(format!(
+                        "a cookie for '{domain}' was refused: the page is on '{page_host}', and a cookie may only be set for that host or one of its parent domains"
+                    )));
+                }
+            }
+            if let Some(url) = spec.url.as_deref() {
+                if let Some(host) = host_of(url) {
+                    if !cookie_domain_allowed(&page_host, &host) {
+                        return Err(CoreError::NavigationFailed(format!(
+                            "a cookie for '{host}' was refused: the page is on '{page_host}', and a cookie may only be set for that host or one of its parent domains"
+                        )));
+                    }
+                }
+            }
+        }
         // Chrome wants either a URL or a domain and a path, never both. A
         // caller that gave a URL gets the cookie for exactly that URL.
         let (url, domain, path) = match spec.url.as_ref() {
@@ -210,6 +231,26 @@ impl BidiSession {
 
     /// Set one cookie in Firefox.
     async fn set_cookie_bidi(&self, spec: &CookieSpec) -> Result<(), CoreError> {
+        // The same rule the Chrome path applies: a cookie belongs to the host
+        // the page is on or to one of its parent domains.
+        if let Some(page_host) = host_of(&self.url) {
+            if let Some(domain) = spec.domain.as_deref() {
+                if !cookie_domain_allowed(&page_host, domain) {
+                    return Err(CoreError::NavigationFailed(format!(
+                        "a cookie for '{domain}' was refused: the page is on '{page_host}', and a cookie may only be set for that host or one of its parent domains"
+                    )));
+                }
+            }
+            if let Some(url) = spec.url.as_deref() {
+                if let Some(host) = host_of(url) {
+                    if !cookie_domain_allowed(&page_host, &host) {
+                        return Err(CoreError::NavigationFailed(format!(
+                            "a cookie for '{host}' was refused: the page is on '{page_host}', and a cookie may only be set for that host or one of its parent domains"
+                        )));
+                    }
+                }
+            }
+        }
         let domain = spec.domain.clone().or_else(|| host_of(&self.url));
         let mut cookie = serde_json::Map::from_iter([
             ("name".into(), Value::String(spec.name.clone())),
@@ -293,6 +334,39 @@ fn same_site_value(same_site: &str) -> Option<&'static str> {
 }
 
 /// The host of a URL, for the default cookie domain.
+/// The host of a URL, for the cookie rule.
+pub(crate) fn host_of_url(url: &str) -> Option<String> {
+    host_of(url)
+}
+
+/// Whether a cookie may be planted for a domain.
+///
+/// The page is the authority: a cookie belongs to the host the page is on or
+/// to one of its parent domains, exactly as a browser would accept from that
+/// page. A domain the page is not on is refused, so an agent cannot plant a
+/// cookie for a site it never opened.
+///
+/// A leading dot is the cookie syntax for "this domain and its subdomains"
+/// and does not change which host the cookie belongs to.
+pub(crate) fn cookie_domain_allowed(page_host: &str, cookie_domain: &str) -> bool {
+    let page = page_host
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    let wanted = cookie_domain
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if page.is_empty() || wanted.is_empty() {
+        return false;
+    }
+    if page == wanted {
+        return true;
+    }
+    // A parent domain of the page: the page is on `wanted` or below it.
+    page.ends_with(&format!(".{wanted}"))
+}
+
 fn host_of(url: &str) -> Option<String> {
     let rest = url.split_once("://").map(|(_, rest)| rest)?;
     let host = rest.split(['/', '?', '#']).next()?;
@@ -413,5 +487,34 @@ impl EngineSession {
         );
         self.evaluate(&script).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::cookie_domain_allowed;
+
+    #[test]
+    fn the_page_host_and_its_parents_are_allowed() {
+        assert!(cookie_domain_allowed("www.example.com", "www.example.com"));
+        assert!(cookie_domain_allowed("www.example.com", "example.com"));
+        assert!(cookie_domain_allowed("www.example.com", "com"));
+        // The leading dot is the cookie syntax for a domain and its
+        // subdomains, and does not change which host it is.
+        assert!(cookie_domain_allowed("www.example.com", ".example.com"));
+        assert!(cookie_domain_allowed("www.example.com", "EXAMPLE.COM"));
+        assert!(cookie_domain_allowed("127.0.0.1", "127.0.0.1"));
+    }
+
+    #[test]
+    fn a_domain_the_page_is_not_on_is_refused() {
+        assert!(!cookie_domain_allowed("www.example.com", "evil.example"));
+        assert!(!cookie_domain_allowed("www.example.com", "another.example"));
+        // A suffix that only looks like a parent domain.
+        assert!(!cookie_domain_allowed("127.0.0.1", "127.0.0.1.evil.com"));
+        assert!(!cookie_domain_allowed("example.com", "www.example.com"));
+        assert!(!cookie_domain_allowed("example.com", "notexample.com"));
+        assert!(!cookie_domain_allowed("example.com", ""));
+        assert!(!cookie_domain_allowed("", "example.com"));
     }
 }

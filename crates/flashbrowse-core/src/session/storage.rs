@@ -51,6 +51,23 @@ impl CdpSession {
             .ok_or_else(|| {
                 CoreError::NavigationFailed("storage state must contain an origins array".into())
             })?;
+        // Every cookie of the imported state is judged against the page, the
+        // same way a cookie set through the tool is: an imported state is not
+        // a way around the rule, because the browser would accept a cookie
+        // for any domain from it.
+        if let Some(page_host) = super::cookies::host_of_url(&self.url) {
+            for cookie in cookies {
+                let domain = cookie.get("domain").and_then(Value::as_str).unwrap_or("");
+                if domain.is_empty() {
+                    continue;
+                }
+                if !super::cookies::cookie_domain_allowed(&page_host, domain) {
+                    return Err(CoreError::NavigationFailed(format!(
+                        "the storage state carries a cookie for '{domain}', and the page is on '{page_host}': a cookie may only be set for that host or one of its parent domains"
+                    )));
+                }
+            }
+        }
         let _: Value = self
             .client
             .send(
