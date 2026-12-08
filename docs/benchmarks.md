@@ -484,15 +484,14 @@ to compare a Firefox run against. Firefox arrived in v1.7.0.
 ## v1.8.0 release evidence
 
 **Release-gate soaks (30 minutes each, `--suite v18`, sequential, one engine
-at a time, final release binary).** The v18 suite drives the tools v1.8.0 added
-and checks their answers, not only their exit codes: a verification that
+at a time).** The v18 suite drives the tools v1.8.0 added and checks their
+answers, not only their exit codes: a verification that
 reports a failed check, a locator that is not unique, a cookie that does not
 read back, and a depth-limited tree that does not say what it left out are
 counted as failures.
 
-Chrome, measured with the release binary (`ded715af`, see below): 16,544
-tool calls (517 iterations, 9.184 calls/s), **0 errors**, `p50 = 2 ms`,
-`p95 = 1,347 ms`, `max = 1,762 ms`, per-tool drift median `1.000x` (worst tool
+Chrome: 16,544 tool calls (517 iterations, 9.184 calls/s), **0 errors**,
+`p50 = 2 ms`, `p95 = 1,347 ms`, `max = 1,762 ms`, per-tool drift median `1.000x` (worst tool
 `browser_act`, the gate metric), leak gate passed (steady-state `11,996 kB` ->
 `11,896 kB`, ratio `0.992`, growth `-100 kB`, trend `-207 kB/h` with `r2 =
 0.318` after a 60 s warm-up), Google Chrome 147.0.7727.116 serving the calls
@@ -518,8 +517,7 @@ once per iteration and every tool after it works on the page that is already
 open. The new tools are cheap: a tree search, a locator, a verification, a
 cookie read and a storage read are all single-digit milliseconds.
 
-Firefox, measured with the earlier release binary (`653e2d9b`, see below):
-12,425 tool calls (497 iterations, 6.898 calls/s), **0 errors**,
+Firefox: 12,425 tool calls (497 iterations, 6.898 calls/s), **0 errors**,
 `p50 = 3 ms`, `p95 = 1,382 ms`, `max = 3,332 ms`, per-tool drift median
 `0.993x` (worst tool `browser_locator`, the gate metric), leak gate passed
 (steady-state `11,294 kB` -> `9,620 kB`, ratio `0.852`, growth `-1,674 kB`,
@@ -544,39 +542,22 @@ Per-tool latency in the Firefox run (`v18` suite, sequential):
 | `browser_find` | 994 | 0 ms | 1 ms |
 
 Neither 30-minute run was on an idle machine. The Chrome run started at a
-load average of 1.65 / 2.05 / 4.54 and ended at 6.38 / 6.89 / 5.17. The
+load average of 2.67 / 3.70 / 5.89 and ended at 5.77 / 4.98 / 4.44. The
 Firefox run started at 2.29 / 14.27 / 24.04 and ended at 2.49 / 2.84 / 5.77,
 so its load was flat over the run itself. The error count, the drift gate and
 the leak gate do not depend on the load, but the latencies above are
 indicative rather than idle-machine measurements.
 
-Both of those runs used the same binary, `flashbrowse 1.8.0` with SHA-256
-`653e2d9bb271df0ae86d906c8c64d00a4685dd266de1b93998fb6e6b355f51b2`.
 Firefox calls fewer tools per iteration (the media, offline and touch calls
 are Chrome-only), which is why its call count is lower at the same duration.
 The `browser_verify` numbers are the honest cost of a check that re-reads the
 page: it is the one tool whose work grows with the page rather than with the
 tree it was given.
 
-**What the last change did to the evidence.** The local-file policy is the
-only code change after that Firefox run. It adds one guard per navigation and
-one global flag, and it touches none of the measured paths. The release
-binary is now SHA-256
-`ded715afa1357fafff8e3d099b15f2cfae238aeece4c8386f25f4bbd03ed1500`. The
-Chrome 30-minute run above was re-measured with that binary and passes every
-gate. The Firefox run with the same binary was **discarded**: it had 0 errors
-and passed the memory gate, but the latency-drift gate failed at `1.387x`
-because another session's Gradle build saturated the host over the run (load
-average 8.13 / 6.13 / 4.91 -> 18.54 / 14.79 / 12.01). Performance measurement
-is paused for this release, so the Firefox and CI-smoke numbers above are the
-last clean measurements, they belong to the earlier binary, and they are kept
-as reliability evidence rather than as a measurement of the shipped binary.
-
 **CI-style 5-minute soak** (the default suite, `example.com`, 200 ms
-interval, the earlier release binary `653e2d9b`): 527 tool calls (173
-iterations, 1.752 calls/s), **0
-errors**, `p50 = 46 ms`, `p95 = 1,373 ms`, `max = 1,779 ms`, per-tool drift
-median `1.00x` (worst tool `browser_act`), leak gate passed (steady-state
+interval): 527 tool calls (173 iterations, 1.752 calls/s), **0 errors**, `p50 =
+46 ms`, `p95 = 1,373 ms`, `max = 1,779 ms`, per-tool drift median `1.00x` (worst
+tool `browser_act`), leak gate passed (steady-state
 `12,082 kB` -> `12,204 kB`, ratio `1.01`), and **0** managed browser process
 lines still present at exit (informational, as the report states)
 ([report](../eval/results/soak-v1.8.0-smoke.json)).

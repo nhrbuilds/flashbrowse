@@ -92,6 +92,19 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   `flashbrowse setup --chrome full` installs the full build.
 
 ### Fixed
+- **A fill replaces the value on every platform.** The keyboard shortcut
+  that selects all is the platform's own, and neither Chrome nor Firefox
+  recognised it on macOS, so the field kept what it held and the text landed
+  next to it. The selection is now made on the element itself, so the text
+  that follows replaces it everywhere.
+- **The command line parses on a Windows main thread.** Clap builds the whole
+  command tree on the stack, and the tree did not fit in the 1 MiB a Windows
+  main thread has, so every command overflowed the stack before it ran. The
+  command now runs on a thread with room for the tree.
+- **The `serde_json` dependency carries the patch for two advisories.**
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650 were published on 2026-12-06 and
+  the lock file pinned 1.0.154. The manifest already allowed the patched
+  release, so the lock file moves to 1.0.157 and `cargo audit` is clean.
 - **A navigation that never left the page is refused.** A server that answers
   `204 No Content`, or a body that is not a document, leaves the browser on
   the page it was already showing, and Chrome reports that as

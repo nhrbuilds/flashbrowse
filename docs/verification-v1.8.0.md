@@ -36,15 +36,15 @@ measurement):
 |---|---|---|---|
 | A1 | Stale action ids retarget across pages | Fixed | `crates/flashbrowse-core/src/tree/action_ids.rs` gives every document its own id block and keeps it for the life of the session. `crates/flashbrowse-core/tests/stale_action_id.rs`: `a_stale_action_id_does_not_act_on_another_element`, `the_same_document_keeps_its_action_ids`. An id from an earlier document returns `ActionNotFound`. |
 | A2 | A navigation that produces no document returns the previous page | Fixed | `crates/flashbrowse-core/src/session/navigation_identity.rs` compares the document identity before and after the navigation. `crates/flashbrowse-core/tests/navigation_stale.rs`: `a_navigation_that_never_left_the_page_is_refused`, `a_navigation_that_reaches_a_new_page_still_works`, `a_fragment_navigation_still_works`; `navigation_stale_firefox.rs` for Firefox. |
-| A3 | A server that is not speaking HTTP is reported as a successful page | Fixed | `crates/flashbrowse-core/src/session/navigation.rs:125` detects the browser error page and refuses it. `crates/flashbrowse-core/tests/fault_navigation.rs`: `a_truncated_response_does_not_hang_the_session`, `a_server_that_stops_does_not_poison_later_navigations`. |
+| A3 | A server that is not speaking HTTP is reported as a successful page | Fixed | The navigation is refused instead of returning a tree. `crates/flashbrowse-core/src/session/navigation.rs:125` detects the browser error page, and `crates/flashbrowse-core/tests/fault_navigation.rs` covers `a_truncated_response_does_not_hang_the_session` and `a_server_that_stops_does_not_poison_later_navigations`. Measured on this tree against a raw TCP server that answers `NOT-HTTP AT ALL`: the command fails with `page did not reach a stable accessibility tree within 15 seconds` and prints no tree. It costs the settle deadline, but it is no longer a silent success. |
 | A4 | `browser_evaluate` does not await promises | Fixed | `awaitPromise` in the CDP runtime call; `crates/flashbrowse-mcp/tests/evaluate_promise.rs`. |
 | A5 | `fill` on a disabled, readonly or `fieldset[disabled]` input reports success | Fixed | `crates/flashbrowse-core/src/session/actions.rs:261` and `crates/flashbrowse-core/src/actions/guard.rs`. `crates/flashbrowse-core/tests/round4_act_refusals.rs`: `fill_on_a_disabled_input_is_refused`, `fill_on_a_readonly_input_is_refused`, `fill_on_an_input_in_a_disabled_fieldset_is_refused`; `round4_act_refusals_firefox.rs` for Firefox. |
 | A6 | `click` on a disabled button reports success | Fixed | `crates/flashbrowse-core/src/actions/guard.rs:188` refuses the click and names the reason. `round4_act_refusals.rs`: `click_on_a_disabled_button_is_refused`; `round4_act_refusals_firefox.rs`: `firefox_refuses_a_click_on_a_disabled_button`. |
 | A7 | `fill` on `input[type=range]` and on date spinbuttons reports success | Fixed | `round4_act_refusals.rs`: `fill_on_a_range_input_is_refused`, `fill_on_a_date_input_is_refused`; `round4_act_refusals_firefox.rs`: `firefox_refuses_a_fill_on_a_date_input`. |
 | A8 | Action ids are advertised for elements that cannot be clicked | Partial | The disabled case is refused (A6). The geometric cases are not: `crates/flashbrowse-core/src/actions/guard.rs:188` checks the disabled state only, so `pointer-events: none`, an off-screen element, a zero-size element, an overlay and `inert` still report success. |
-| A9 | `drag_and_drop` is a silent no-op on Firefox | Fixed | `crates/flashbrowse-bidi/src/protocol/input.rs:228` delivers the drop or returns an explicit error. Recorded in the v1.8.0 changelog. No dedicated regression test is in this tree. |
-| A10 | `set_headers {Host: ...}` permanently poisons a Chrome session | Fixed | `crates/flashbrowse-core/src/observability_session.rs:115` refuses a browser owned header before it is applied, so the session is never poisoned. |
-| A11 | Failed tab operations return success-shaped results | Fixed | `crates/flashbrowse-core/src/session/tabs.rs:235` returns an explicit error instead of an empty result. |
+| A9 | `drag_and_drop` is a silent no-op on Firefox | Fixed | The page is the witness: `crates/flashbrowse-core/src/actions/drag.rs` installs a probe, performs the drag and reads the drop count back, so a drag is only reported as done when the page received it. |
+| A10 | `set_headers {Host: ...}` permanently poisons a Chrome session | Fixed | `Host` is one of the five browser owned headers in `crates/flashbrowse-core/src/observability_session.rs:105`, and `refused_browser_owned_header` refuses it before it is applied, so the session is never poisoned. |
+| A11 | Failed tab operations return success-shaped results | Fixed | `crates/flashbrowse-mcp/src/tools/navigation.rs:765` turns a failed `select_tab` into an `InvalidParams` error instead of a result that carries the failure as text. |
 
 ## B. Hangs (S1)
 
@@ -101,8 +101,8 @@ measurement):
 | F4 | Chrome silently accepts an invalid timezone and a bogus locale | Partial | The MCP layer refuses an unknown timezone or locale with a message that names the value (`crates/flashbrowse-mcp/src/tools.rs:580`). The core path still forwards the value to Chrome, which accepts it. |
 | F5 | `about:blank` cannot open on Chrome | Fixed | `about:blank` settles as an empty tree with a note. `crates/flashbrowse-core/tests/empty_document.rs`; `crates/flashbrowse-core/src/session.rs` (`is_about_blank`). |
 | F6 | Cross-site iframe content is invisible on Chrome | Fixed | The v1.8.0 frame work finds a frame through the four ways the page reports it and splices it under its owner in document order. `crates/flashbrowse-core/tests/oopif.rs` and `crates/flashbrowse-mcp/tests/mcp_firefox_v18_tools.rs`. |
-| F7 | Firefox tab titles are empty | Fixed | The tab list reports the real title of a Firefox tab. Recorded in the v1.8.0 changelog. |
-| F8 | `select multiple` cannot accumulate | Fixed | `crates/flashbrowse-core/src/session/select_scripts.rs:56` selects every match when the element is a multiple select. |
+| F7 | Firefox tab titles are empty | Fixed | The browsing context tree does not report a title, so `crates/flashbrowse-core/src/session/bidi/tabs.rs:65` reads `document.title` for every tab. |
+| F8 | `select multiple` cannot accumulate | Partial | Within one call every matching option is selected (`crates/flashbrowse-core/src/session/select_scripts.rs:56`), but a second call replaces the first. Measured on this tree: after selecting Alpha and then Beta, only Beta is selected. |
 | F9 | `input[type=color]` has no action id on Chrome | Open | No code path in the compressor or the driver gives the colour input an action id on Chrome. |
 | F10 | Date and time spinbuttons have duplicate accessible names on Chrome | Open | No code path disambiguates the duplicated names on Chrome. |
 | F11 | File inputs render as an ordinary button | Open | No code path changes the role or the accessible name of a file input. |
@@ -117,8 +117,8 @@ measurement):
 | G2 | A missing `jsonrpc` field is accepted and answered | Fixed | `crates/flashbrowse-mcp/src/server/request.rs:153` refuses a request without the field. |
 | G3 | A bogus `protocolVersion` is silently negotiated down | Fixed | `crates/flashbrowse-mcp/src/server/request.rs:181` validates the version and refuses one that is not a version. |
 | G4 | Raw CDP errors leak as user-facing messages | Partial | The MCP layer refuses what it cannot carry: an unknown timezone or locale, a permission the browser does not know, a malformed request. Other CDP errors can still reach the caller as the raw browser text. |
-| G5 | Invalid enum values exit 1 while invalid flags exit 2 | Open | The CLI still exits 1 for its own validation errors and 2 for a flag error. Nothing in this tree unifies them. |
-| G6 | `bench` exits 0 on an unreachable URL | Fixed | `crates/flashbrowse-cli/src/commands/bench.rs:61` returns the error, so the command exits non-zero. |
+| G5 | Invalid enum values exit 1 while invalid flags exit 2 | Open | Measured on this tree: `--resource-policy bogus` exits 1 and an unknown flag exits 2. Nothing in this tree unifies them. |
+| G6 | `bench` exits 0 on an unreachable URL | Open | Measured on this tree: `flashbrowse bench http://127.0.0.1:9/` prints a `FAIL` row and exits 0. Only a URL that cannot be resolved at all fails the command. |
 | G7 | A 300 character pdf or storage state name leaks a raw OS error | Open | `crates/flashbrowse-mcp/src/tools/files.rs:178` validates the characters of a name but not its length, so a very long name still reaches the file system and its error is shown raw. |
 | G8 | `--strict` has an undocumented 30-word floor | Fixed | The floor is documented in the README and in `docs/usage.md`, and the run that the floor exempts says so on stderr. `crates/flashbrowse-cli/tests/strict_floor_note.rs`. |
 | G9 | `--strict` genuinely fails on Wikipedia | Not re-measured | The coverage rule changed in v1.8.0, so the old 94.4 percent result does not carry over. A live run against Wikipedia was not part of this pass. |
@@ -145,22 +145,29 @@ measurement):
 These are the issues that are real in this tree. None of them is a silent wrong
 result that an agent cannot see, and none of them stops the release.
 
+Two kinds of evidence sit behind this list. A3, F8, G5 and G6 were measured
+on this tree with the release binary. The rest were searched for in the source
+and no code path that answers them was found, so they are reported as open
+rather than as reproduced.
+
 | id | what an agent sees |
 |---|---|
+| A8 | An element that cannot be clicked because of its geometry still reports success. |
 | B3 | A `data:` URL of about one megabyte costs the settle deadline and fails with a timeout. |
 | C11 | A console with more than 200 entries does not say how many were left out. |
 | D4 | A full page capture of a very tall page fails with the browser error. |
+| E4 | The stealth shape is fixed, but the bot detector was not re-run. |
 | F4 | An invalid timezone is refused by the MCP layer but still accepted by the core path on Chrome. |
+| F8 | A second `select` on a multiple select replaces the first, so a multi-selection cannot be built. |
 | F9 | A colour input is unreachable on Chrome. |
 | F10 | The date and time spinbuttons carry duplicate accessible names on Chrome. |
 | F11 | A file input reads as an ordinary button. |
+| F14 | The lazy content prepare scrolls, but does not wait for an observer to assign a source. |
 | G5 | A bad enum value and a bad flag exit with different codes. |
+| G6 | `bench` prints a FAIL row for an unreachable URL and still exits 0. |
 | G7 | A very long pdf or storage state name shows the raw file system error. |
+| G9 | The strict mode result against Wikipedia was not re-measured. |
 | G10 | A basic auth challenge cannot be answered. |
 | H7 | A tag can cover the first characters of the element it marks. |
 | H9 | The Firefox download byte counter reads 0.0. |
 | H11 | A draggable element without a role cannot be targeted. |
-| A8 | An element that cannot be clicked because of its geometry still reports success. |
-| E4 | The stealth shape is fixed, but the bot detector was not re-run. |
-| F14 | The lazy content prepare scrolls, but does not wait for an observer to assign a source. |
-| G9 | The strict mode result against Wikipedia was not re-measured. |

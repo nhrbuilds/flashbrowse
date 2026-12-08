@@ -226,14 +226,12 @@ async fn chrome_reduced_motion_and_forced_colors_flip() {
 
     let motion = "window.matchMedia('(prefers-reduced-motion: reduce)').matches";
     let colors = "window.matchMedia('(forced-colors: active)').matches";
-    assert!(
-        !page_bool(&session, motion).await,
-        "the page starts without the reduced motion preference"
-    );
-    assert!(
-        !page_bool(&session, colors).await,
-        "the page starts without forced colors"
-    );
+    // The host may already ask for reduced motion, so the test reads the
+    // page's own preference first and compares against it. Asserting a
+    // fixed default would fail on a machine whose system setting asks for
+    // reduced motion, and it would say nothing about the emulation.
+    let motion_before = page_bool(&session, motion).await;
+    let colors_before = page_bool(&session, colors).await;
 
     session
         .set_media_emulation(MediaEmulation {
@@ -251,6 +249,22 @@ async fn chrome_reduced_motion_and_forced_colors_flip() {
     assert!(
         page_bool(&session, colors).await,
         "the page must see the forced colors preference"
+    );
+
+    // Clearing the override gives the page its own preference back.
+    session
+        .set_media_emulation(MediaEmulation::default())
+        .await
+        .expect("clear the preferences");
+    assert_eq!(
+        page_bool(&session, motion).await,
+        motion_before,
+        "clearing the override must give the page its own motion preference back"
+    );
+    assert_eq!(
+        page_bool(&session, colors).await,
+        colors_before,
+        "clearing the override must give the page its own colors preference back"
     );
 
     session.shutdown().await;
@@ -473,7 +487,16 @@ async fn chrome_reset_restores_the_defaults() {
     session.open(&url).await.expect("open");
 
     let dark = "window.matchMedia('(prefers-color-scheme: dark)').matches";
+    let motion = "window.matchMedia('(prefers-reduced-motion: reduce)').matches";
+    let colors = "window.matchMedia('(forced-colors: active)').matches";
+    let pointer = "window.matchMedia('(pointer: coarse)').matches";
     let baseline = page_bool(&session, dark).await;
+    // The preferences the host asks for are read first, because a host that
+    // already asks for reduced motion must still pass: the reset has to
+    // give the page back the preference it had, not a fixed default.
+    let motion_before = page_bool(&session, motion).await;
+    let colors_before = page_bool(&session, colors).await;
+    let pointer_before = page_bool(&session, pointer).await;
 
     session
         .set_media_emulation(MediaEmulation {
@@ -500,25 +523,20 @@ async fn chrome_reset_restores_the_defaults() {
         baseline,
         "the reset must clear the color scheme"
     );
-    assert!(
-        !page_bool(
-            &session,
-            "window.matchMedia('(prefers-reduced-motion: reduce)').matches"
-        )
-        .await,
-        "the reset must clear the reduced motion preference"
+    assert_eq!(
+        page_bool(&session, motion).await,
+        motion_before,
+        "the reset must give the page its own motion preference back"
     );
-    assert!(
-        !page_bool(
-            &session,
-            "window.matchMedia('(forced-colors: active)').matches"
-        )
-        .await,
-        "the reset must clear the forced colors preference"
+    assert_eq!(
+        page_bool(&session, colors).await,
+        colors_before,
+        "the reset must give the page its own colors preference back"
     );
-    assert!(
-        !page_bool(&session, "window.matchMedia('(pointer: coarse)').matches").await,
-        "the reset must clear the touch support"
+    assert_eq!(
+        page_bool(&session, pointer).await,
+        pointer_before,
+        "the reset must give the page its own pointer preference back"
     );
 
     session.shutdown().await;

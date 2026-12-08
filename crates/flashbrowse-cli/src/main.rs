@@ -53,48 +53,7 @@ fn main() -> std::process::ExitCode {
         }
     }));
 
-    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-    }));
-    let runtime = match built {
-        Ok(Ok(runtime)) => runtime,
-        Ok(Err(err)) => {
-            write_stderr(format_args!(
-                "flashbrowse: could not start the async runtime: {err}"
-            ));
-            return std::process::ExitCode::FAILURE;
-        }
-        Err(payload) => {
-            flashbrowse_core::async_runtime::discard_panic_payload(payload);
-            write_stderr(format_args!(
-                "flashbrowse: could not start the async runtime because of an internal failure"
-            ));
-            return std::process::ExitCode::FAILURE;
-        }
-    };
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(run_cli())));
-    let result = match result {
-        Ok(result) => Some(result),
-        Err(payload) => {
-            flashbrowse_core::async_runtime::discard_panic_payload(payload);
-            None
-        }
-    };
-    let shutdown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
-    }));
-    if let Err(payload) = shutdown {
-        flashbrowse_core::async_runtime::discard_panic_payload(payload);
-        write_stderr(format_args!(
-            "flashbrowse: async runtime shutdown had an internal failure"
-        ));
-        return std::process::ExitCode::FAILURE;
-    }
-
-    let Some(result) = result else {
+    let Some(result) = run_command() else {
         return std::process::ExitCode::FAILURE;
     };
     match result {
@@ -113,6 +72,82 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// The stack the command runs on.
+///
+/// Clap builds the whole command tree on the stack, and a Windows main
+/// thread has 1 MiB of it. The tree does not fit there, and the overflow
+/// happens while the command line is parsed, before the command runs at
+/// all. The command therefore runs on a thread with room for the tree, so
+/// the command line parses the same way on every platform.
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Run the command and shut the runtime down.
+///
+/// Returns the result of the command, or `None` when the runtime, the
+/// command or the shutdown failed in a way the caller reports as a failure.
+fn run_command() -> Option<Result<(), anyhow::Error>> {
+    let spawned = std::thread::Builder::new()
+        .name("flashbrowse".to_string())
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(|| {
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+            }));
+            let runtime = match built {
+                Ok(Ok(runtime)) => runtime,
+                Ok(Err(err)) => {
+                    write_stderr(format_args!(
+                        "flashbrowse: could not start the async runtime: {err}"
+                    ));
+                    return None;
+                }
+                Err(payload) => {
+                    flashbrowse_core::async_runtime::discard_panic_payload(payload);
+                    write_stderr(format_args!(
+                        "flashbrowse: could not start the async runtime because of an internal failure"
+                    ));
+                    return None;
+                }
+            };
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(run_cli())));
+            let result = match result {
+                Ok(result) => Some(result),
+                Err(payload) => {
+                    flashbrowse_core::async_runtime::discard_panic_payload(payload);
+                    None
+                }
+            };
+            let shutdown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+            }));
+            if let Err(payload) = shutdown {
+                flashbrowse_core::async_runtime::discard_panic_payload(payload);
+                write_stderr(format_args!(
+                    "flashbrowse: async runtime shutdown had an internal failure"
+                ));
+                return None;
+            }
+            result
+        });
+    match spawned {
+        Ok(handle) => match handle.join() {
+            Ok(result) => result,
+            Err(payload) => {
+                flashbrowse_core::async_runtime::discard_panic_payload(payload);
+                None
+            }
+        },
+        Err(error) => {
+            write_stderr(format_args!(
+                "flashbrowse: could not start the worker thread: {error}"
+            ));
+            None
+        }
+    }
+}
 #[derive(Debug)]
 struct OutputError(std::io::Error);
 

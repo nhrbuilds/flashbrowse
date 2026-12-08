@@ -229,6 +229,42 @@ impl CdpSession {
         Some(state)
     }
 
+    /// Select the text of the element an action points at.
+    ///
+    /// The keyboard shortcut that selects all is the platform's own and Chrome
+    /// only recognises it on some platforms, so the selection is made on the
+    /// element itself. Returns whether the selection was made.
+    pub(super) async fn select_text_on_element(&self, dom_sid: &str, backend: i64) -> bool {
+        let Ok(resolved) = dom::resolve_node(&self.client, dom_sid, backend).await else {
+            return false;
+        };
+        let Some(object_id) = resolved.object.object_id else {
+            return false;
+        };
+        let Ok(response) = runtime::call_function_on(
+            &self.client,
+            dom_sid,
+            &object_id,
+            crate::actions::guard::SELECT_TEXT_JS,
+            Vec::new(),
+        )
+        .await
+        else {
+            return false;
+        };
+        if response.exception_details.is_some() {
+            return false;
+        }
+        matches!(
+            response
+                .result
+                .value
+                .as_ref()
+                .and_then(|value| value.as_str()),
+            Some("ok")
+        )
+    }
+
     /// Refuse an action that cannot possibly have taken effect.
     ///
     /// The reason names what the page enforces, so the caller can fix the
@@ -313,12 +349,18 @@ impl CdpSession {
     ) -> Result<(), CoreError> {
         self.click_at_backend(dom_sid, owner, out_of_process, backend)
             .await?;
-        for ev in [select_all_event(), backspace_event()] {
-            let down = ev.clone();
-            input::dispatch_key_event(&self.client, &self.session_id, &down).await?;
-            let mut up = down;
-            up.type_ = "keyUp".to_string();
-            input::dispatch_key_event(&self.client, &self.session_id, &up).await?;
+        // The text that follows replaces the selection. The selection is made
+        // on the element itself, because the keyboard shortcut that selects
+        // all is the platform's own and Chrome does not recognise it on
+        // every platform. The shortcut is the fallback for an element that
+        // cannot be selected that way.
+        if !self.select_text_on_element(dom_sid, backend).await {
+            for ev in crate::actions::fill::select_all_events()
+                .into_iter()
+                .chain(crate::actions::fill::backspace_events())
+            {
+                input::dispatch_key_event(&self.client, &self.session_id, &ev).await?;
+            }
         }
         input::insert_text(&self.client, &self.session_id, text).await?;
         Ok(())

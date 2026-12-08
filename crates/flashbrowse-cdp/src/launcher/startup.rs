@@ -1,3 +1,7 @@
+// Only the Unix pipe launch below resolves the browser, so the import is
+// Unix only. On Windows the name is never used, and an unused import is a
+// hard error under `clippy -D warnings`.
+#[cfg(unix)]
 use super::discovery::find_chrome_for;
 use super::process::remove_profile;
 use super::profile::{

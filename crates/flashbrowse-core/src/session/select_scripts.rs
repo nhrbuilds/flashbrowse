@@ -235,6 +235,27 @@ pub(super) const FOCUS_INPUT_JS: &str = r#"function(a) {
   return document.activeElement === input ? 'ok' : 'none';
 }"#;
 
+/// The script that selects the text of the editable input of a combobox.
+///
+/// The keyboard shortcut that selects all is the platform's own and Chrome
+/// only recognises it on some platforms, so the selection is made on the
+/// input itself.
+pub(super) const SELECT_INPUT_TEXT_JS: &str = r#"function(a) {
+  const el = (this && this.tagName) ? this : a;
+  if (!el) return 'none';
+  const input = el.matches && el.matches('input')
+    ? el
+    : (el.querySelector
+      ? el.querySelector('input:not([type="hidden"])')
+      : null);
+  if (!input) return 'none';
+  try { input.focus(); } catch (_) { return 'none'; }
+  if (typeof input.select === 'function') {
+    try { input.select(); return 'ok'; } catch (_) { return 'none'; }
+  }
+  return 'none';
+}"#;
+
 /// A short description of what the target actually is, for the error message.
 pub(super) const DESCRIBE_JS: &str = r#"function(a) {
   const el = (this && this.tagName) ? this : a;

@@ -447,7 +447,17 @@ async fn the_wheel_scrolls_the_page(engine: BrowserEngine) {
         .await
         .expect("wheel");
 
-    let scrolled = session.evaluate_scroll_y().await;
+    // A wheel scroll can be animated: Chrome animates it on macOS, so the
+    // page is read again for a moment instead of once. The scroll still has
+    // to happen.
+    let mut scrolled = session.evaluate_scroll_y().await;
+    for _ in 0..40 {
+        if scrolled > 0.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        scrolled = session.evaluate_scroll_y().await;
+    }
     assert!(
         scrolled > 0.0,
         "the wheel must have scrolled the page down, scrollY was {scrolled}"

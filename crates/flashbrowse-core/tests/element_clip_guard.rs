@@ -6,7 +6,7 @@
 //! has to cover the clip path too, and it has to be checked BEFORE the
 //! capture is requested, so the pixels are never allocated.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 
 use flashbrowse_core::{BrowserSession, ScreenshotOptions, SessionConfig};
@@ -24,6 +24,25 @@ fn spawn_server() -> u16 {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
+            // Drain the request head before responding: without it, Chrome
+            // can see the response before it has finished writing the
+            // request and the connection stalls on some platforms.
+            let mut buf = [0u8; 4096];
+            let mut request = String::new();
+            loop {
+                let n = match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(_) => break,
+                };
+                request.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if request.contains("\r\n\r\n") || request.contains("\n\n") {
+                    break;
+                }
+            }
+            if request.is_empty() {
+                continue;
+            }
             let body = PAGE.as_bytes();
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

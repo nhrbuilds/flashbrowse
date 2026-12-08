@@ -13,7 +13,7 @@ use flashbrowse_cdp::protocol::{
 use flashbrowse_cdp::{CdpClient, CdpError, ChromeProcess, LaunchOptions};
 use serde_json::Value;
 
-use crate::actions::fill::{backspace_event, escape_event, select_all_event};
+use crate::actions::fill::escape_event;
 use crate::actions::{box_center, ScrollDirection};
 use crate::driver::{BrowserDriver, CdpDriver, FrameRegistry, FrameSession, MAX_CHILD_FRAMES};
 use crate::engine::BrowserEngine;

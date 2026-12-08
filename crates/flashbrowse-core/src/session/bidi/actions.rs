@@ -1,6 +1,16 @@
 use super::*;
 use crate::session::{document_block, shift_tree_into_block};
 
+/// The chord that selects the text of a field.
+///
+/// The shortcut is the platform's own: `Cmd+A` on macOS and `Ctrl+A`
+/// elsewhere. WebDriver names the Command key `Meta`, so the chord differs
+/// by platform.
+#[cfg(target_os = "macos")]
+const SELECT_ALL_CHORD: &str = "Meta+a";
+#[cfg(not(target_os = "macos"))]
+const SELECT_ALL_CHORD: &str = "Control+a";
+
 impl BidiSession {
     pub(in crate::session) async fn raw_ax_nodes(&self) -> Result<Vec<AXNode>, CoreError> {
         self.driver.get_full_ax_tree().await
@@ -257,16 +267,25 @@ impl BidiSession {
         let x = cx.round() as i64;
         let y = cy.round() as i64;
         input::click_at(&self.client, &target.context_id, x, y, 0, 1).await?;
-        let _ = self
+        // The text that follows replaces the selection. The selection is made
+        // on the element itself, because the shortcut that selects all is the
+        // platform's own and Firefox does not recognise the same chord
+        // everywhere. The shortcut is the fallback for an element that cannot
+        // be selected that way.
+        let selected = self
             .driver
             .call_backend_function(
                 backend,
-                "function(el) { if (el && el.focus) el.focus({ preventScroll: true }); }",
+                "function(el) { if (el && el.focus) el.focus({ preventScroll: true }); if (el && el.select) { el.select(); return 'ok'; } return 'none'; }",
                 vec![],
             )
-            .await;
-        input::press_key(&self.client, &target.context_id, "Control+a").await?;
-        input::press_key(&self.client, &target.context_id, "Backspace").await?;
+            .await
+            .ok()
+            .and_then(|result| result.value.as_str().map(str::to_string));
+        if selected.as_deref() != Some("ok") {
+            input::press_key(&self.client, &target.context_id, SELECT_ALL_CHORD).await?;
+            input::press_key(&self.client, &target.context_id, "Backspace").await?;
+        }
         let mut buf = String::new();
         for ch in text.chars() {
             if ch == '\n' {

@@ -24,7 +24,8 @@
 //! action map so the ids the caller holds still describe the page.
 
 use super::select_scripts::{
-    CLASSIFY_JS, DESCRIBE_JS, FIND_OPTIONS_JS, FOCUS_INPUT_JS, NATIVE_SELECT_JS, VERIFY_JS,
+    CLASSIFY_JS, DESCRIBE_JS, FIND_OPTIONS_JS, FOCUS_INPUT_JS, NATIVE_SELECT_JS,
+    SELECT_INPUT_TEXT_JS, VERIFY_JS,
 };
 use super::*;
 
@@ -382,12 +383,21 @@ impl CdpSession {
                 "the combobox has no editable input to type into".to_string(),
             ));
         }
-        for ev in [select_all_event(), backspace_event()] {
-            let down = ev.clone();
-            input::dispatch_key_event(&self.client, &self.session_id, &down).await?;
-            let mut up = down;
-            up.type_ = "keyUp".to_string();
-            input::dispatch_key_event(&self.client, &self.session_id, &up).await?;
+        // The text that follows replaces the selection. The selection is
+        // made on the input itself, because the keyboard shortcut that
+        // selects all is the platform's own and Chrome does not recognise
+        // it on every platform. The shortcut is the fallback.
+        let selected = self
+            .call_on_element(dom_sid, object_id, SELECT_INPUT_TEXT_JS, Vec::new())
+            .await
+            .unwrap_or_default();
+        if selected != "ok" {
+            for ev in crate::actions::fill::select_all_events()
+                .into_iter()
+                .chain(crate::actions::fill::backspace_events())
+            {
+                input::dispatch_key_event(&self.client, &self.session_id, &ev).await?;
+            }
         }
         input::insert_text(&self.client, &self.session_id, text).await?;
         Ok(())

@@ -123,6 +123,11 @@ async fn emulate_knobs_reach_the_page_and_reset_clears_them() {
 
     let dark = "window.matchMedia('(prefers-color-scheme: dark)').matches";
     let motion = "window.matchMedia('(prefers-reduced-motion: reduce)').matches";
+    // The host may already ask for reduced motion, so the test reads the
+    // preference the page has and compares against it. Asserting a fixed
+    // default would fail on a machine whose system setting asks for reduced
+    // motion, and it would say nothing about the emulation.
+    let motion_before = page_bool(&handle, motion).await;
 
     let emulated = call(
         &handle,
@@ -162,9 +167,10 @@ async fn emulate_knobs_reach_the_page_and_reset_clears_them() {
     )
     .await;
     assert!(!failed(&emulated), "{}", text_of(&emulated));
-    assert!(
-        !page_bool(&handle, motion).await,
-        "the reset must clear the reduced motion preference"
+    assert_eq!(
+        page_bool(&handle, motion).await,
+        motion_before,
+        "the reset must give the page its own motion preference back"
     );
 }
 

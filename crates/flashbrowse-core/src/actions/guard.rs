@@ -90,6 +90,29 @@ pub const NON_TEXT_INPUT_TYPES: [&str; 8] = [
 /// `this` and passes the remaining arguments positionally, WebDriver BiDi
 /// passes the element as the first argument. The `value` it returns is the
 /// element's current value, or `null` when the element has none.
+/// The script that selects the text of a field.
+///
+/// The keyboard shortcut that selects all is the platform's own, and Chrome
+/// only recognises it on some platforms: on macOS the field keeps what it
+/// held and the text that follows lands next to it. The selection is made
+/// on the element itself, so the text that follows replaces it everywhere.
+pub const SELECT_TEXT_JS: &str = r#"function(a) {
+  const el = (this && this.tagName) ? this : a;
+  if (!el || !el.tagName) return 'none';
+  try { el.focus(); } catch (_) { return 'none'; }
+  if (typeof el.select === 'function') {
+    try { el.select(); return 'ok'; } catch (_) { return 'none'; }
+  }
+  if (typeof el.setSelectionRange === 'function') {
+    try {
+      el.setSelectionRange(0, (el.value || '').length);
+      return 'ok';
+    } catch (_) { return 'none'; }
+  }
+  return 'none';
+}"#;
+
+/// The script that reads the state of the element an action points at.
 pub const ELEMENT_STATE_JS: &str = r#"function(a) {
   const el = (this && this.tagName) ? this : a;
   if (!el || !el.tagName) return JSON.stringify({ ok: false });
