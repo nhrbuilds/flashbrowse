@@ -277,13 +277,15 @@ pub fn record_op_with_extras(
     extras: RecordExtras,
 ) -> MetricRecord {
     let ms = started.elapsed().as_millis() as u64;
-    // A browser endpoint can carry a credential, so it is redacted before it
-    // reaches the metrics trail. A page URL is the reader's own input and is
-    // kept as it was typed.
+    // A browser endpoint can carry a credential in its query, so it is
+    // redacted whole. A page URL can carry a user name and a password in its
+    // authority, and the metrics trail is written to disk, so those are
+    // stripped too. The rest of the URL is kept exactly as it was typed: the
+    // path and the query are what tell two operations apart.
     let safe_target = if flashbrowse_tls::is_endpoint(target) {
         flashbrowse_tls::redact_url(target)
     } else {
-        target.to_string()
+        crate::observability_session::strip_url_credentials(target)
     };
     let mut r = MetricRecord::new(op, &safe_target, ms);
     if let Some((chars, actions)) = payload {
@@ -319,13 +321,43 @@ pub fn record(r: &MetricRecord) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(line) = serde_json::to_string(r) {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The file is created with the owner-only mode from birth, so
+            // there is no window in which another user can read it.
+            options.mode(0o600);
+        }
+        if let Ok(mut f) = options.open(&path) {
+            // The trail holds the URLs the operator visited, so it is read
+            // by nobody else. An append to an existing file does not change
+            // its mode, so the mode is set on every write.
+            restrict_metrics_permissions(&path);
             let _ = writeln!(f, "{line}");
         }
+    }
+}
+
+/// Keep the metrics trail readable by its owner only.
+///
+/// The trail holds the URLs that were visited, which can carry a user name
+/// and a path that says more than the operator meant to record. The file is
+/// therefore created with mode 0600, and an existing file is tightened to
+/// the same mode on the next write, because appending to a file does not
+/// change the mode it already has.
+pub(crate) fn restrict_metrics_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows has no unix mode. The file lives in the user cache
+        // directory, which is already per user.
+        let _ = path;
     }
 }
 
@@ -531,6 +563,26 @@ mod tests {
     }
 
     #[test]
+    fn a_credentialed_page_target_is_redacted_in_a_record() {
+        let started = std::time::Instant::now();
+        let record = record_op_with_extras(
+            "open",
+            "https://alice:s3cr3t@example.com/private/page?q=1",
+            started,
+            None,
+            true,
+            None,
+            RecordExtras {
+                settle: None,
+                coverage: None,
+                tls_insecure: false,
+            },
+        );
+        assert!(!record.target.contains("s3cr3t"), "{}", record.target);
+        assert!(record.target.contains("example.com"), "{}", record.target);
+    }
+
+    #[test]
     fn an_endpoint_target_is_redacted_even_without_a_credential() {
         let started = std::time::Instant::now();
         let record = record_op_with_extras(
@@ -547,6 +599,29 @@ mod tests {
             },
         );
         assert!(!record.target.contains("secret"), "{}", record.target);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_metrics_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("flashbrowse-metrics-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the temp directory");
+        let path = dir.join("metrics.jsonl");
+        // A file that already exists with a wide mode is what an older
+        // release left behind, so the mode has to be tightened too.
+        std::fs::write(&path, "").expect("write the file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("set the wide mode");
+        super::restrict_metrics_permissions(&path);
+        let mode = std::fs::metadata(&path)
+            .expect("read the metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the metrics file must be owner-only");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

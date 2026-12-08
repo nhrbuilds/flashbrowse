@@ -52,12 +52,19 @@ pub(super) const NATIVE_SELECT_JS: &str = r#"function(a, b) {
       available: options.filter((o) => !disabled(o)).map(labelOf)
     });
   }
-  for (const o of options) o.selected = false;
+  // A select that takes one choice replaces the old one. A select that
+  // takes many keeps what is already chosen, so a caller can build a
+  // selection with more than one call instead of losing the earlier
+  // choices every time.
+  if (!el.multiple) {
+    for (const o of options) o.selected = false;
+  }
   const chosen = el.multiple ? matches : [matches[0]];
   for (const o of chosen) o.selected = true;
   el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-  return JSON.stringify({ status: 'ok', values: chosen.map((o) => o.value) });
+  const selected = options.filter((o) => o.selected).map((o) => o.value);
+  return JSON.stringify({ status: 'ok', values: selected });
 }"#;
 
 /// Framework combobox: read the visible option list and locate the wanted one.

@@ -5,7 +5,7 @@
   const ACTIONABLE_TAG_ROLES = new Set([
     "button", "link", "menuitem", "menuitemcheckbox", "menuitemradio",
     "tab", "checkbox", "radio", "switch", "textbox", "searchbox",
-    "combobox", "spinbutton", "slider",
+    "combobox", "spinbutton", "slider", "color", "fileinput",
   ]);
   const SUBTREE_SKIP_NAME_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
   const NON_ARIA_SKIP_TAGS = new Set([
@@ -137,8 +137,16 @@
       if (t === "search") return "searchbox";
       if (t === "number") return "spinbutton";
       if (t === "range") return "slider";
-      if (t === "button" || t === "submit" || t === "reset" || t === "image" || t === "file") {
+      if (t === "button" || t === "submit" || t === "reset" || t === "image") {
         return "button";
+      }
+      // A file input reads as an ordinary button, so the tree says what it
+      // is instead.
+      if (t === "file") {
+        return "fileinput";
+      }
+      if (t === "color") {
+        return "color";
       }
       return "textbox";
     }
@@ -163,6 +171,12 @@
     if (tag === "FORM") return "form";
     if (tag === "DIALOG") return "dialog";
     if (tag === "LABEL") return "LabelText";
+    // A draggable element without a role has no entry of its own in the
+    // tree, so it gets a role of its own and becomes a target.
+    if (el.getAttribute && el.getAttribute("draggable") === "true") {
+      const text = (el.innerText || el.textContent || "").trim();
+      if (text && text.length <= 120) return "draggable";
+    }
     return "generic";
   }
 
@@ -333,7 +347,8 @@
       role === "heading" || role === "button" || role === "link" ||
       role === "tab" || role === "menuitem" || role === "option" ||
       role === "checkbox" || role === "radio" || role === "switch" ||
-      role === "columnheader" || role === "rowheader" || role === "cell"
+      role === "columnheader" || role === "rowheader" || role === "cell" ||
+      role === "fileinput" || role === "draggable"
     ) {
       const txt = textFromSubtree(el, win, true);
       if (txt) return txt;
@@ -409,6 +424,11 @@
     if (isNonAriaClickable(el, role, win)) {
       addBool("clickable", true);
     }
+    // A draggable element without a role has no entry of its own in the
+    // tree, so the page is asked whether it is draggable.
+    if (el.getAttribute && el.getAttribute("draggable") === "true") {
+      addBool("draggable", true);
+    }
     if (role === "link" && el.href) {
       props.push({ name: "url", value: { type: "string", value: el.href } });
     }
@@ -423,7 +443,10 @@
         ? { type: "string", value: "\u2022".repeat(secret.length) }
         : null;
     }
-    if (role === "textbox" || role === "searchbox" || role === "spinbutton" || role === "slider") {
+    if (
+      role === "textbox" || role === "searchbox" || role === "spinbutton" ||
+      role === "slider" || role === "color"
+    ) {
       const v = el.value !== undefined ? String(el.value) : normSpace(el.textContent);
       return v ? { type: "string", value: v } : null;
     }
@@ -519,7 +542,9 @@
       ACTIONABLE_TAG_ROLES.has(role) ||
       role === "Iframe" ||
       role === "option" ||
-      (props !== null && props.some((p) => p.name === "clickable"));
+      role === "color" ||
+      role === "fileinput" ||
+      (props !== null && props.some((p) => p.name === "clickable" || p.name === "draggable"));
     const backendId = needsBackend ? registerElement(el) : null;
     if (backendId !== null && SELECTOR && selectorMatchIndex.has(el)) {
       selectorMatchedBackendIds.push(backendId);

@@ -65,6 +65,34 @@ pub struct ElementState {
     /// The current value, when the element has one.
     #[serde(default)]
     pub value: Option<String>,
+    /// The element does not take pointer events at all.
+    ///
+    /// A click on an element with pointer-events none goes to the element
+    /// underneath it, so the click cannot have the effect the caller asked
+    /// for.
+    #[serde(default)]
+    pub pointer_events_none: bool,
+    /// The element is not rendered at all.
+    ///
+    /// A hidden or transparent element has no box to click.
+    #[serde(default)]
+    pub not_rendered: bool,
+    /// The element has no size.
+    ///
+    /// A zero-size element has no box to click.
+    #[serde(default)]
+    pub zero_size: bool,
+    /// The element sits outside the viewport.
+    #[serde(default)]
+    pub off_screen: bool,
+    /// Another element is on top of the element at its own center.
+    #[serde(default)]
+    pub covered: bool,
+    /// The element is inside an inert subtree.
+    ///
+    /// An inert element does not receive events at all.
+    #[serde(default)]
+    pub inert: bool,
 }
 
 /// The input types that cannot hold a typed text value.
@@ -158,6 +186,38 @@ pub const ELEMENT_STATE_JS: &str = r#"function(a) {
   let value = null;
   if (typeof el.value === 'string') value = el.value;
   else if (el.isContentEditable) value = String(el.textContent || '');
+  // The geometry the browser enforces, read from the page: an element that
+  // cannot receive the click cannot take effect.
+  let pointerEventsNone = false;
+  let notRendered = false;
+  let zeroSize = false;
+  let offScreen = false;
+  let covered = false;
+  let inert = false;
+  try {
+    const cs = getComputedStyle(el);
+    pointerEventsNone = cs.pointerEvents === 'none';
+    notRendered = cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0';
+    const rect = el.getBoundingClientRect();
+    zeroSize = rect.width <= 0 || rect.height <= 0;
+    offScreen = rect.bottom <= 0 || rect.right <= 0 || rect.top >= window.innerHeight || rect.left >= window.innerWidth;
+    inert = !!el.closest('[inert]');
+    // What sits on top of the element at its own center. The element
+    // itself, and its own descendants, do not count as covering it.
+    //
+    // A shadow root knows its own contents, so it is asked first: the
+    // document cannot see inside a shadow tree and reports the host
+    // instead of the element, which would look like something on top of
+    // it.
+    if (!pointerEventsNone && !notRendered && !zeroSize && !offScreen && !inert) {
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const root = el.getRootNode ? el.getRootNode() : null;
+      const probe = root && typeof root.elementFromPoint === 'function' ? root : document;
+      const top = probe.elementFromPoint(cx, cy);
+      covered = !!top && top !== el && !el.contains(top);
+    }
+  } catch (_) {}
   return JSON.stringify({
     ok: true,
     tag: tag,
@@ -169,7 +229,13 @@ pub const ELEMENT_STATE_JS: &str = r#"function(a) {
     role: role,
     controlType: controlType,
     textField: textField,
-    value: value
+    value: value,
+    pointerEventsNone: pointerEventsNone,
+    notRendered: notRendered,
+    zeroSize: zeroSize,
+    offScreen: offScreen,
+    covered: covered,
+    inert: inert
   });
 }"#;
 
@@ -215,6 +281,37 @@ pub fn click_refusal(state: &ElementState) -> Option<String> {
         } else {
             "the element has the HTML disabled attribute".to_string()
         });
+    }
+    // The state the browser enforces, and that no scroll can change. A click
+    // on an element that cannot receive it cannot take effect, so it is
+    // refused instead of reported as a success.
+    if state.pointer_events_none {
+        return Some("the element does not take pointer events".to_string());
+    }
+    if state.inert {
+        return Some("the element is inside an inert subtree".to_string());
+    }
+    if state.not_rendered {
+        return Some("the element is not rendered".to_string());
+    }
+    if state.zero_size {
+        return Some("the element has no size".to_string());
+    }
+    None
+}
+
+/// Why a click cannot work, judged after the element was scrolled into view.
+///
+/// An element outside the viewport is scrolled into view before the click,
+/// so it is only off the screen when the scroll did not bring it there. An
+/// element with another element on top of it stays covered wherever it is,
+/// so that one is judged where it is.
+pub fn click_geometry_refusal(state: &ElementState) -> Option<String> {
+    if state.off_screen {
+        return Some("the element is outside the viewport".to_string());
+    }
+    if state.covered {
+        return Some("another element is on top of it".to_string());
     }
     None
 }
@@ -352,5 +449,90 @@ mod tests {
         let reason = fill_post_refusal(Some("old"), Some("old"), "new").expect("must be refused");
         assert!(reason.contains("did not change"), "{reason}");
         assert!(fill_post_refusal(None, None, "new").is_none());
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::{click_refusal, ElementState};
+
+    fn state() -> ElementState {
+        ElementState {
+            tag: "button".to_string(),
+            ..ElementState::default()
+        }
+    }
+
+    #[test]
+    fn a_normal_element_is_never_refused() {
+        assert!(click_refusal(&state()).is_none());
+    }
+
+    #[test]
+    fn an_element_without_pointer_events_is_refused() {
+        let mut s = state();
+        s.pointer_events_none = true;
+        let reason = click_refusal(&s).expect("must be refused");
+        assert!(reason.contains("pointer events"), "{reason}");
+    }
+
+    #[test]
+    fn an_inert_element_is_refused() {
+        let mut s = state();
+        s.inert = true;
+        let reason = click_refusal(&s).expect("must be refused");
+        assert!(reason.contains("inert"), "{reason}");
+    }
+
+    #[test]
+    fn an_element_that_is_not_rendered_is_refused() {
+        let mut s = state();
+        s.not_rendered = true;
+        let reason = click_refusal(&s).expect("must be refused");
+        assert!(reason.contains("not rendered"), "{reason}");
+    }
+
+    #[test]
+    fn a_zero_size_element_is_refused() {
+        let mut s = state();
+        s.zero_size = true;
+        let reason = click_refusal(&s).expect("must be refused");
+        assert!(reason.contains("no size"), "{reason}");
+    }
+
+    #[test]
+    fn an_off_screen_element_is_refused_after_the_scroll() {
+        // The element is scrolled into view before the click, so the
+        // position is judged after the scroll and not before it.
+        let mut s = state();
+        s.off_screen = true;
+        assert!(
+            click_refusal(&s).is_none(),
+            "the position is judged after the scroll"
+        );
+        let reason = super::click_geometry_refusal(&s).expect("must be refused");
+        assert!(reason.contains("outside the viewport"), "{reason}");
+    }
+
+    #[test]
+    fn a_covered_element_is_refused() {
+        let mut s = state();
+        s.covered = true;
+        let reason = super::click_geometry_refusal(&s).expect("must be refused");
+        assert!(reason.contains("on top"), "{reason}");
+    }
+
+    #[test]
+    fn a_readonly_element_still_takes_a_click() {
+        let mut s = state();
+        s.readonly = true;
+        assert!(click_refusal(&s).is_none());
+    }
+
+    #[test]
+    fn an_aria_disabled_element_still_takes_a_click() {
+        let mut s = state();
+        s.aria_disabled = true;
+        assert!(click_refusal(&s).is_none());
     }
 }

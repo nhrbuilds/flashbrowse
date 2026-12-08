@@ -598,3 +598,75 @@ fn text_deeper_than_the_name_limit_is_kept_as_its_own_node() {
         );
     }
 }
+
+#[test]
+fn a_color_input_gets_an_action_id() {
+    // Chromium reports a colour input with the internal role ColorWell.
+    let input = node("1", "ColorWell", "", Some(10));
+    let (out, map) = compress(&[input]);
+    assert_eq!(map.len(), 1, "the colour input must be actionable");
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].role, "color");
+    assert!(out[0].action_id.is_some());
+}
+
+#[test]
+fn a_file_input_is_told_apart_from_an_ordinary_button() {
+    // The tree cannot tell a file input from a button, so the page is
+    // asked and the answer is carried on the node.
+    let mut file = node("1", "button", "Choose File", Some(10));
+    file.properties = Some(vec![AXProperty {
+        name: "fileInput".to_string(),
+        value: Some(AXValue {
+            type_: Some("boolean".to_string()),
+            value: Some(serde_json::Value::Bool(true)),
+        }),
+    }]);
+    let (out, _map) = compress(&[file]);
+    assert_eq!(out[0].role, "fileinput", "the file input must say so");
+    assert_eq!(out[0].name, "Choose File");
+}
+
+#[test]
+fn a_draggable_element_gets_an_action_id() {
+    // The page reported that the element is draggable, and the text of the
+    // element is what names it.
+    let mut draggable = with_children(node("1", "generic", "", Some(10)), &["2"]);
+    draggable.properties = Some(vec![AXProperty {
+        name: "draggable".to_string(),
+        value: Some(AXValue {
+            type_: Some("boolean".to_string()),
+            value: Some(serde_json::Value::Bool(true)),
+        }),
+    }]);
+    let text = node("2", "statictext", "drag me", None);
+    let (out, map) = compress(&[draggable, text]);
+    assert_eq!(map.len(), 1, "a draggable element must be actionable");
+    assert_eq!(out[0].role, "draggable");
+    assert_eq!(out[0].name, "drag me");
+}
+
+#[test]
+fn a_repeated_name_word_is_collapsed() {
+    // Chromium computes the name of a date input's parts from the field
+    // label and from the part itself, so the name repeats the word.
+    let month = node("1", "spinbutton", "Month Month", Some(10));
+    let (out, _map) = compress(&[month]);
+    assert_eq!(out[0].name, "Month");
+}
+
+#[test]
+fn a_repeated_phrase_is_collapsed_too() {
+    // A name that repeats a whole phrase carries the phrase twice, so the
+    // second copy is the duplicate.
+    let label = node("1", "button", "Save changes Save changes", Some(10));
+    let (out, _map) = compress(&[label]);
+    assert_eq!(out[0].name, "Save changes");
+}
+
+#[test]
+fn a_name_that_repeats_nothing_is_left_alone() {
+    let label = node("1", "button", "Save changes", Some(10));
+    let (out, _map) = compress(&[label]);
+    assert_eq!(out[0].name, "Save changes");
+}

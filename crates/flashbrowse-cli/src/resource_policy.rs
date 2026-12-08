@@ -12,6 +12,18 @@
 
 use flashbrowse_core::ResourcePolicy;
 
+/// Check that a policy value is one the browser knows.
+///
+/// The check runs while the command line is parsed, so an unusable value
+/// fails the same way an unknown flag fails: with the usage error and the
+/// exit code that goes with it. A value that is only refused later, after
+/// the command has started, exits with a different code for the same kind
+/// of mistake.
+pub fn validate_policy(value: &str) -> Result<String, String> {
+    value.parse::<ResourcePolicy>()?;
+    Ok(value.to_string())
+}
+
 /// Build the effective policy from global flags.
 pub fn resolve_resource_policy(
     text_only: bool,

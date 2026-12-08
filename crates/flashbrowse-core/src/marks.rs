@@ -382,7 +382,22 @@ fn draw_mark(
     let right = clamp_to_u32((x + w).ceil(), width);
     let bottom = clamp_to_u32((y + h).ceil(), height);
     draw_outline(rgba, width, height, left, top, right, bottom, thickness);
-    draw_tag(rgba, width, height, left, top, action_id, scale)
+    // The tag sits just above the element when there is room for it there,
+    // so the number never covers the first characters of the text it marks.
+    // When there is no room above, the tag goes inside the element at its
+    // top left, which is the only place left.
+    let (tag_width, tag_height) = tag_size(
+        u32::try_from(action_id.to_string().len()).unwrap_or(0),
+        glyph_scale(scale),
+    );
+    let above = top >= tag_height;
+    let tag_top = if above {
+        top.saturating_sub(tag_height)
+    } else {
+        top
+    };
+    let tag_left = left.min(width.saturating_sub(tag_width));
+    draw_tag_at(rgba, width, height, tag_left, tag_top, action_id, scale)
 }
 
 fn outline_thickness(scale: f64) -> u32 {
@@ -448,7 +463,15 @@ fn draw_outline(
 /// full-size tag. Shrinking keeps the number readable where dropping the mark
 /// would lose it, and a picture too small even for the smallest tag reports
 /// `false` so the caller does not list a number that is not there.
-fn draw_tag(
+/// Draw the numbered tag at the given position and report whether it fit.
+///
+/// The glyphs shrink until the tag fits the picture, because an element clip
+/// makes the image exactly as large as the element: a short link at device
+/// pixel ratio 1 is only a dozen pixels tall, which is smaller than a
+/// full-size tag. Shrinking keeps the number readable where dropping the mark
+/// would lose it, and a picture too small even for the smallest tag reports
+/// `false` so the caller does not list a number that is not there.
+fn draw_tag_at(
     rgba: &mut [u8],
     width: u32,
     height: u32,
@@ -684,8 +707,9 @@ mod tests {
             let base = ((y * width) + x) as usize * 4;
             [rgba[base], rgba[base + 1], rgba[base + 2], rgba[base + 3]]
         };
-        // The tag is drawn at the box origin and covers the top-left corner,
-        // so the outline is asserted on the corners it does not cover.
+        // The tag is drawn just above the box, so it never covers the text
+        // it marks. The outline is asserted on the corners it does not
+        // cover.
         assert_eq!(at(79, 30), OUTLINE, "top-right corner of the outline");
         assert_eq!(at(20, 49), OUTLINE, "bottom-left corner of the outline");
         assert_eq!(at(79, 49), OUTLINE, "bottom-right corner of the outline");
@@ -694,7 +718,11 @@ mod tests {
             [255, 255, 255, 255],
             "interior stays page white"
         );
-        assert_eq!(at(21, 31), TAG_BACKGROUND);
+        assert_eq!(
+            at(21, 30 - 1),
+            TAG_BACKGROUND,
+            "the tag sits just above the element"
+        );
         assert_eq!(out.marks.len(), 1);
         assert_eq!(out.marks[0].action_id, 7);
     }

@@ -875,7 +875,35 @@ impl CdpSession {
         }
     }
 
+    /// Refuse a click that cannot reach the element.
+    ///
+    /// The state is read after the element was scrolled into view, so an
+    /// element that is simply further down the page is not refused: it was
+    /// scrolled to. What is refused is an element that is still outside the
+    /// viewport, or one with another element on top of it.
+    async fn check_click_geometry(&self, dom_sid: &str, backend: i64) -> Result<(), CoreError> {
+        let Some(state) = self.element_state(dom_sid, backend).await else {
+            return Ok(());
+        };
+        if let Some(reason) = crate::actions::guard::click_geometry_refusal(&state) {
+            // The action id is the one the caller holds, so the error names
+            // the number the caller knows.
+            let action_id = self
+                .action_map
+                .iter()
+                .find(|(_, mapped)| **mapped == backend)
+                .map(|(id, _)| *id)
+                .unwrap_or(0);
+            return Err(self.refuse("click", action_id, reason));
+        }
+        Ok(())
+    }
+
     /// Drive a single mouse click at the backend node's box center.
+    ///
+    /// The element is scrolled into view first, and the geometry is read
+    /// again afterwards: an element that is off the screen is scrolled to,
+    /// and one that is still off the screen after that cannot be clicked.
     pub(super) async fn click_at_backend(
         &self,
         dom_session_id: &str,
@@ -884,6 +912,7 @@ impl CdpSession {
         backend: i64,
     ) -> Result<(), CoreError> {
         let (cx, cy) = self.wait_for_actionable(dom_session_id, backend).await?;
+        self.check_click_geometry(dom_session_id, backend).await?;
         let (ox, oy) = self.box_model_offset(owner_backend, out_of_process).await;
         let (x, y) = (cx + ox, cy + oy);
         for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {

@@ -140,20 +140,43 @@ impl BidiSession {
         // oversized capture is refused instead of being decoded.
         self.check_capture_budget(clip.as_ref(), opts.full_page && clip.is_none())
             .await?;
-        let capture_res = self
+        let full_page = opts.full_page && clip.is_none();
+        // A page that is too tall for the browser refuses the full page
+        // capture. The viewport capture always works, so the caller gets a
+        // picture of what is on screen instead of nothing at all.
+        let (capture_res, fell_back) = match self
             .driver
-            .capture_screenshot_clipped(opts.full_page && clip.is_none(), clip.clone())
-            .await;
+            .capture_screenshot_clipped(full_page, clip.clone())
+            .await
+        {
+            Ok(png) => (Ok(png), false),
+            Err(error) if full_page => {
+                tracing::warn!(
+                    target: "flashbrowse_core::session",
+                    %error,
+                    "the browser refused the full page capture; falling back to the viewport"
+                );
+                let png = self.driver.capture_screenshot_clipped(false, None).await;
+                (png, true)
+            }
+            Err(error) => (Err(error), false),
+        };
         self.restore_resource_policy().await?;
         guard.armed = false;
-        Ok((capture_res?, clip))
+        let png = capture_res?;
+        // The clip is the geometry the capture used. A fallback capture
+        // shows the viewport, so it has no document clip.
+        let clip = if fell_back { None } else { clip };
+        Ok((png, clip))
     }
 
     /// The viewport the browser actually applied, read back from the page.
     ///
     /// The page is the only authority, so the capture geometry follows what
     /// the page reports rather than what was requested.
-    async fn effective_viewport(&self) -> Result<EffectiveViewport, CoreError> {
+    pub(in crate::session) async fn effective_viewport(
+        &self,
+    ) -> Result<EffectiveViewport, CoreError> {
         let value = self
             .driver
             .evaluate(
@@ -429,11 +452,55 @@ impl BidiSession {
     }})()"#
         );
         self.driver.evaluate(&script).await?;
+        // A page that loads its images lazily assigns the source in an
+        // IntersectionObserver callback, which runs after the scroll. The
+        // capture has to wait for that callback, or the picture shows the
+        // placeholders instead of the images.
+        self.wait_for_lazy_sources().await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         self.driver
             .evaluate(&format!("(() => {{ const key = Symbol.for('flashbrowse.screenshot.scroll.restore'); clearTimeout(window[key]); delete window[key]; window.scrollTo(0, {saved_y}); return true; }})()"))
             .await?;
         Ok(())
+    }
+
+    /// Wait for the page to assign the sources of its lazy images.
+    ///
+    /// A page that loads its images lazily sets the source in an
+    /// IntersectionObserver callback, which runs after the scroll that
+    /// brought the image into view. The callback is asynchronous, so the
+    /// capture waits for it: without the wait the picture shows the
+    /// placeholder the page had before the observer ran.
+    ///
+    /// The wait is bounded and reports how much was still missing, so a
+    /// page whose observer never fires does not stall the capture.
+    async fn wait_for_lazy_sources(&self) {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_millis(600))
+            .unwrap_or_else(tokio::time::Instant::now);
+        loop {
+            let pending = self
+                .driver
+                .evaluate(
+                    "(function(){ const imgs = Array.from(document.images || []); return imgs.filter(function(img){ return !img.complete && (img.dataset && img.dataset.src ? true : (!img.currentSrc && !img.src)); }).length; })()",
+                )
+                .await
+                .ok()
+                .and_then(|value| value.as_i64())
+                .unwrap_or(0);
+            if pending <= 0 {
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::debug!(
+                    target: "flashbrowse_core::session",
+                    pending,
+                    "the page did not assign every lazy image source before the capture"
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn wait_for_visual_ready(&self, timeout_ms: u64) -> Result<(), CoreError> {
@@ -503,10 +570,23 @@ impl BidiSession {
             .await?;
         }
         if let Some(tz) = opts.timezone {
+            // The browser accepts an unknown zone and answers with a page in
+            // the wrong zone, so the value is refused here with the
+            // offending value named.
+            if !crate::session::is_timezone_id(&tz) {
+                return Err(CoreError::NavigationFailed(format!(
+                    "'{tz}' is not a timezone the browser knows; use an IANA zone ID such as Asia/Tokyo"
+                )));
+            }
             let tz_opt = (!tz.is_empty()).then_some(tz.as_str());
             emulation::set_timezone_override(&self.client, &self.context_id, tz_opt).await?;
         }
         if let Some(loc) = opts.locale {
+            if !crate::session::is_locale_tag(&loc) {
+                return Err(CoreError::NavigationFailed(format!(
+                    "'{loc}' is not a locale tag such as en-US"
+                )));
+            }
             let loc_opt = (!loc.is_empty()).then_some(loc.as_str());
             emulation::set_locale_override(&self.client, &self.context_id, loc_opt).await?;
         }
@@ -532,6 +612,12 @@ impl BidiSession {
         remember(emulation::set_timezone_override(&self.client, &self.context_id, None).await);
         remember(emulation::set_locale_override(&self.client, &self.context_id, None).await);
         remember(emulation::set_geolocation_override(&self.client, &self.context_id, None).await);
+        // The page was told which locale it is in, so it is told to report
+        // its own value again.
+        let restore = crate::session::emulation_overrides::restore_overrides_script();
+        if let Err(error) = self.driver.evaluate(&restore).await {
+            tracing::warn!(target: "flashbrowse_core::session", %error, "could not give the page its own locale back");
+        }
         match first_err {
             Some(err) => Err(err),
             None => Ok(()),

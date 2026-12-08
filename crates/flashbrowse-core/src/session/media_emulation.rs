@@ -166,7 +166,8 @@ impl CdpSession {
         if touch.enabled {
             // Chrome does not report the number of touch points in every
             // build, so the page is told which number the caller asked for.
-            let script = crate::session::touch_points_script(touch.max_touch_points);
+            let script =
+                crate::session::emulation_overrides::touch_points_script(touch.max_touch_points);
             if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &script).await {
                 tracing::warn!(target: "flashbrowse_core::session", %error, "could not tell the page how many touch points it has");
             }

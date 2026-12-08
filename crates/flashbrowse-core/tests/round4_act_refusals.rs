@@ -41,6 +41,12 @@ const PAGE: &str = r#"<!doctype html><html><head><title>Round 4 Actions</title><
   <input id="date" type="date" aria-label="Date Field" value="2024-01-01">
 </label>
 <button id="disabledButton" aria-label="Disabled Button" disabled>Disabled Button</button>
+<button id="noPointer" aria-label="No Pointer" style="pointer-events:none">No Pointer</button>
+<button id="noSize" aria-label="No Size" style="width:0;height:0;padding:0;border:0">No Size</button>
+<div style="position:relative;width:200px;height:40px">
+  <button id="covered" aria-label="Covered Button" style="position:absolute;left:0;top:0;width:120px;height:40px">Covered Button</button>
+  <div style="position:absolute;left:0;top:0;width:120px;height:40px;background:#eee;z-index:9"></div>
+</div>
 <button id="liveButton" aria-label="Live Button" onclick="document.getElementById('clicked').textContent='clicked'">Live Button</button>
 <p id="clicked"></p>
 <label>Good Field
@@ -263,7 +269,7 @@ async fn fill_on_a_date_input_is_refused() {
         return;
     }
     let (_fixture, mut session, tree) = open_fixture().await;
-    let id = action_id(&tree, "Month Month");
+    let id = action_id(&tree, "Month");
 
     let outcome = session.fill(id, "not a date").await;
     let error = outcome.expect_err("a fill on a date input must fail");
@@ -448,5 +454,49 @@ async fn the_error_names_the_action_the_action_id_and_the_reason() {
         }
         other => panic!("the error must be an ActionRefused, got {other:?}"),
     }
+    session.shutdown().await;
+}
+
+/// A click on an element the browser cannot deliver to is an error.
+///
+/// The disabled case was already refused. The geometric cases were not: an
+/// element that takes no pointer events, an element with no size and an
+/// element with another element on top of it all reported success, so the
+/// caller could not tell that nothing happened.
+#[tokio::test]
+async fn a_click_on_an_element_the_browser_cannot_deliver_to_is_refused() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let (_fixture, mut session, tree) = open_fixture().await;
+
+    for (label, needle, reason) in [
+        ("No Pointer", "No Pointer", "pointer events"),
+        ("No Size", "No Size", "no size"),
+        ("Covered Button", "Covered Button", "on top"),
+    ] {
+        let id = action_id(&tree, needle);
+        let error = session
+            .click(id)
+            .await
+            .expect_err("a click that cannot take effect must fail");
+        let message = error.to_string();
+        assert!(
+            message.contains(reason),
+            "the error for {label} must name the reason, got {message:?}"
+        );
+    }
+
+    // The session must still work after the refusals.
+    let live = action_id(session.last_tree(), "Live Button");
+    session
+        .click(live)
+        .await
+        .expect("the session must still click after a refusal");
+    assert_eq!(
+        text_of(&mut session, "clicked").await,
+        "clicked",
+        "the click after a refusal must reach the page"
+    );
     session.shutdown().await;
 }

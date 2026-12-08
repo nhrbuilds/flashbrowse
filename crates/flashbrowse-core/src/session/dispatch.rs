@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::actions::{MouseCommand, ScrollDirection};
+use crate::session::capture::EffectiveViewport;
 use flashbrowse_cdp::protocol::accessibility::AXNode;
 use flashbrowse_cdp::protocol::target::TargetInfo;
 
@@ -832,6 +833,18 @@ impl EngineSession {
         }
     }
 
+    /// The viewport the page actually got.
+    ///
+    /// A mobile viewport is a request, not a promise: Chrome lays a page
+    /// out at a default width when the page carries no viewport meta tag,
+    /// so the caller has to be able to read back what the page received.
+    pub async fn effective_viewport(&self) -> Result<EffectiveViewport, CoreError> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.effective_viewport().await,
+            SessionBackend::Bidi(s) => s.effective_viewport().await,
+        }
+    }
+
     pub async fn emulate(&self, opts: EmulationOptions) -> Result<(), CoreError> {
         match &self.backend {
             SessionBackend::Cdp(s) => s.emulate(opts).await,
@@ -951,6 +964,17 @@ impl EngineSession {
         match &self.backend {
             SessionBackend::Cdp(s) => s.console_entries(level),
             SessionBackend::Bidi(s) => s.console_entries(level),
+        }
+    }
+
+    /// How many console entries the cap dropped.
+    ///
+    /// The console log keeps the last entries, so a caller that reads a
+    /// full log has to be told that earlier entries were left out.
+    pub fn console_dropped(&self) -> u64 {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.console_dropped(),
+            SessionBackend::Bidi(s) => s.console_dropped(),
         }
     }
 

@@ -51,6 +51,15 @@ const ACTIONABLE_ROLES: &[&str] = &[
     "listbox",
     "spinbutton",
     "slider",
+    // A colour input is a control the user opens and changes, so it has
+    // to carry an action id like every other control.
+    "color",
+    // A file input is a control the user opens and changes, so it has to
+    // carry an action id like every other control.
+    "fileinput",
+    // A draggable element is a drag source, so it has to carry an action
+    // id like every other element that can be acted on.
+    "draggable",
 ];
 
 /// Structural roles dropped unless they bear text.
@@ -130,6 +139,7 @@ const NAME_FROM_CHILDREN_ROLES: &[&str] = &[
     "spinbutton",
     "slider",
     "option",
+    "draggable",
 ];
 
 /// Roles whose accessible name may be empty while their visible text lives
@@ -150,6 +160,7 @@ fn derives_name_from_children(role: &str) -> bool {
                 | "option"
                 | "caption"
                 | "legend"
+                | "draggable"
         )
 }
 
@@ -163,12 +174,54 @@ fn ax_string(opt: Option<&AXValue>) -> String {
 
 /// Role string from `AXValue` (`role.value` is a JSON string).
 fn ax_role(node: &AXNode) -> String {
-    ax_string(node.role.as_ref()).trim().to_ascii_lowercase()
+    let role = ax_string(node.role.as_ref()).trim().to_ascii_lowercase();
+    normalize_role(node, &role)
+}
+
+/// Map a browser role onto the role the tree reports.
+///
+/// Chromium reports some controls with an internal role that says nothing
+/// to an agent: a colour input is a `ColorWell`, and a file input is an
+/// ordinary `button`. The tree names the control after what it does, so
+/// the caller can tell a file input from a button that runs code.
+fn normalize_role(node: &AXNode, role: &str) -> String {
+    match role {
+        "colorwell" => "color".to_string(),
+        // A file input reads as an ordinary button. The page knows it is a
+        // file input, so the tree says so.
+        "button" if node.prop_bool("fileInput") => "fileinput".to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// Accessible name, trimmed.
 fn ax_name(node: &AXNode) -> String {
-    ax_string(node.name.as_ref()).trim().to_string()
+    collapse_repeated_name(ax_string(node.name.as_ref()).trim().to_string())
+}
+
+/// Collapse a name that repeats the same word.
+///
+/// Chromium computes the accessible name of the day, month and year parts
+/// of a date input from the field label and from the part itself, so the
+/// three parts read "Month Month", "Day Day" and "Year Year" once the
+/// field carries a label. The name still says which part it is, but the
+/// repeated word is noise, so it is dropped.
+fn collapse_repeated_name(name: String) -> String {
+    let parts: Vec<&str> = name.split_whitespace().collect();
+    if parts.len() < 2 || !parts.len().is_multiple_of(2) {
+        return name;
+    }
+    let half = parts.len() / 2;
+    let Some(first) = parts.get(..half) else {
+        return name;
+    };
+    let Some(second) = parts.get(half..) else {
+        return name;
+    };
+    if first != second {
+        return name;
+    }
+    first.join(" ")
 }
 
 /// Heading level from `properties` (`level`), default 1.
@@ -209,7 +262,7 @@ fn ax_extras(node: &AXNode, role: &str) -> Vec<String> {
         if !t.is_empty()
             && matches!(
                 role,
-                "textbox" | "searchbox" | "combobox" | "slider" | "spinbutton"
+                "textbox" | "searchbox" | "combobox" | "slider" | "spinbutton" | "color"
             )
         {
             out.push(format!("value={t:?}"));
@@ -273,7 +326,7 @@ fn ancestor_name_is_rendered(role: &str) -> bool {
 fn role_renders_value(role: &str) -> bool {
     matches!(
         role,
-        "textbox" | "searchbox" | "combobox" | "slider" | "spinbutton"
+        "textbox" | "searchbox" | "combobox" | "slider" | "spinbutton" | "color"
     )
 }
 

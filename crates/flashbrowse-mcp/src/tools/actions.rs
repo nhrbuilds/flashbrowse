@@ -275,6 +275,9 @@ pub(super) async fn call_evaluate(
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     match session.evaluate_awaiting_promise(&expression).await {
+        // The result is rendered as JSON, so a string is quoted and a
+        // number is not. A caller can then tell a number from a string
+        // that happens to look like one.
         Ok(value) => Ok(ToolResult::text(value.to_string())),
         Err(e) => Ok(ToolResult::error(e.to_string())),
     }

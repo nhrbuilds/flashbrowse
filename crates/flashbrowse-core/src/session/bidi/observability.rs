@@ -13,6 +13,11 @@ impl BidiSession {
             .collect()
     }
 
+    /// How many console entries the cap dropped.
+    pub(in crate::session) fn console_dropped(&self) -> u64 {
+        self.console_dropped.lock().map(|count| *count).unwrap_or(0)
+    }
+
     pub(in crate::session) fn clear_console(&self) {
         if let Ok(mut guard) = self.console_entries.lock() {
             guard.clear();

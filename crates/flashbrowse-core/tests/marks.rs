@@ -273,10 +273,13 @@ async fn marks_land_on_a_scrolled_element() {
         OUTLINE,
         "the outline must sit on the element's bottom-right corner"
     );
+    // The tag sits just above the element, so the number never covers the
+    // first characters of the text it marks.
+    let tag_bottom = py.saturating_sub(1);
     assert_eq!(
-        pixel(&frame, width, px + 1, py + 1),
+        pixel(&frame, width, px + 1, tag_bottom),
         TAG_BACKGROUND,
-        "the tag must sit on the element's top-left corner"
+        "the tag must sit just above the element"
     );
 
     // The link is above the viewport after scrolling, so it must be dropped.

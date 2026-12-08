@@ -9,6 +9,11 @@ impl CdpSession {
         self.console.list(level)
     }
 
+    /// How many console entries the cap dropped.
+    pub fn console_dropped(&self) -> u64 {
+        self.console.dropped()
+    }
+
     /// Clear captured console entries.
     pub fn clear_console(&self) {
         self.console.clear();

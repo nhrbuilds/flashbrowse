@@ -131,6 +131,10 @@ impl BidiSession {
             .ok_or(CoreError::ActionNotFound(action_id))?;
         self.precheck_click(action_id, backend).await?;
         let (context_id, x, y) = self.resolve_action_center(action_id).await?;
+        // The element was scrolled into view to find its center, so the
+        // geometry is read again here: an element that is still off the
+        // screen cannot be clicked.
+        self.check_click_geometry(action_id, backend).await?;
         input::click_at(&self.client, &context_id, x, y, 0, 1).await?;
         self.post_action_settle(Duration::from_millis(400)).await?;
         self.refresh_title_url().await;
@@ -179,6 +183,22 @@ impl BidiSession {
             return None;
         }
         Some(state)
+    }
+
+    /// Refuse a click that cannot reach the element.
+    ///
+    /// The state is read after the element was scrolled into view, so an
+    /// element that is simply further down the page is not refused: it was
+    /// scrolled to. What is refused is an element that is still outside the
+    /// viewport, or one with another element on top of it.
+    async fn check_click_geometry(&self, action_id: u32, backend: i64) -> Result<(), CoreError> {
+        let Some(state) = self.element_state(backend).await else {
+            return Ok(());
+        };
+        if let Some(reason) = crate::actions::guard::click_geometry_refusal(&state) {
+            return Err(self.refuse("click", action_id, reason));
+        }
+        Ok(())
     }
 
     /// Refuse an action that cannot possibly have taken effect.

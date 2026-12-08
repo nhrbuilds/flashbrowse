@@ -235,7 +235,11 @@ struct Cli {
 
     /// Resource load policy: `agent-default`, `text-only`, or `full-render`.
     /// Env `FLASHBROWSE_RESOURCE_POLICY` is used when this flag is absent.
-    #[arg(long, global = true)]
+    ///
+    /// The value is checked while the command line is parsed, so an unusable
+    /// value fails with the usage error and the exit code an unknown flag
+    /// gets, instead of a different exit code for the same kind of mistake.
+    #[arg(long, global = true, value_parser = resource_policy::validate_policy)]
     resource_policy: Option<String>,
 
     /// Stealth User-Agent/platform/Client-Hints profile: `host-native` (default) or `windows`.

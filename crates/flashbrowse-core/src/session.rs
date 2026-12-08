@@ -37,6 +37,7 @@ mod bidi;
 mod capture;
 mod cookies;
 mod dispatch;
+pub mod emulation_overrides;
 mod geometry;
 mod lifecycle;
 pub mod limits;
@@ -57,6 +58,7 @@ use bidi::BidiSession;
 use settling::NetActivity;
 
 pub use cookies::{CookieAction, CookieInfo, CookieSpec, StorageAction, StorageArea};
+pub use emulation_overrides::{is_locale_tag, is_timezone_id};
 pub use flashbrowse_cdp::launcher::ChromeVariant;
 pub use media_emulation::{
     ColorScheme, ForcedColors, MediaEmulation, ReducedMotion, TouchEmulation,
@@ -1368,35 +1370,6 @@ pub(crate) fn is_about_blank(url: &str) -> bool {
     url.trim().eq_ignore_ascii_case("about:blank")
 }
 
-/// The script that tells a page which locale it is in.
-///
-/// The browser override changes the locale of `Intl`, but the page keeps
-/// reporting the locale of the host, so a script that reads
-/// `navigator.language` sees the host locale and not the one the caller
-/// asked for. The page is told which locale it is in, so the emulation is
-/// visible to the page.
-pub(crate) fn locale_override_script(locale: &str) -> String {
-    let tag = serde_json::to_string(locale).unwrap_or_else(|_| "\"en-US\"".to_string());
-    let base = locale
-        .split(['-', '_'])
-        .next()
-        .unwrap_or(locale)
-        .to_string();
-    let base = serde_json::to_string(&base).unwrap_or_else(|_| "\"en\"".to_string());
-    format!(
-        "(() => {{ try {{ Object.defineProperty(navigator, 'language', {{ configurable: true, get: () => {tag} }}); Object.defineProperty(navigator, 'languages', {{ configurable: true, get: () => [{tag}, {base}] }}); }} catch (_) {{}} }})()"
-    )
-}
-
-/// The script that tells a page how many touch points it has.
-///
-/// Chrome does not report the number of touch points in every build, so
-/// the page is told which number the caller asked for.
-pub(crate) fn touch_points_script(points: u32) -> String {
-    format!(
-        "(() => {{ try {{ Object.defineProperty(navigator, 'maxTouchPoints', {{ configurable: true, get: () => {points} }}); }} catch (_) {{}} }})()"
-    )
-}
 /// Put a compressed tree onto the action ID block of its document.
 ///
 /// The compressor numbers a tree 1..N. Those numbers are local to one tree,

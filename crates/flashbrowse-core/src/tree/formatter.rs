@@ -49,6 +49,8 @@ fn role_title(role: &str) -> String {
     match role {
         "heading" => "Heading".to_string(),
         "text" => "Text".to_string(),
+        "fileinput" => "File input".to_string(),
+        "draggable" => "Draggable".to_string(),
         other => {
             let mut c = other.chars();
             match c.next() {

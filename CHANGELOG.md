@@ -4,6 +4,64 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+- **The metrics trail no longer keeps a password.** A URL that carries a
+  user name and a password had both written to the metrics trail in clear
+  text, and the file was readable by every user on the machine. The
+  credentials are now removed from every URL in the trail, the file is
+  created with the owner-only mode, and a trail that already exists is
+  tightened to the same mode on the next write.
+- **The Firefox network log redacts credentials.** The Chrome network log
+  already removed them; the Firefox one kept them in clear text.
+- **A table caption is kept in the Markdown.** The caption is visible text
+  of the table and belongs in the extraction, before the table.
+- **UTC can be emulated again.** The timezone validator refused UTC, GMT
+  and EST, so a caller could not emulate UTC at all. The single-word zone
+  names are accepted, and the MCP layer and the core path now share one
+  validator, so they cannot drift apart.
+- **A reset gives the page its own values back.** The locale override and
+  the touch point count were applied to the page and stayed there after a
+  reset, so the page kept reporting the emulated values until the next
+  navigation.
+- **A mobile viewport turns touch on.** A mobile viewport asked for a
+  mobile page but left the page reporting that it can only be used with a
+  mouse.
+- **A click that cannot reach the element is refused.** An element that
+  takes no pointer events, one that is not rendered, one with no size, one
+  that is outside the viewport and one with another element on top of it
+  all reported success. The position is judged after the element was
+  scrolled into view, so an element further down the page is scrolled to
+  rather than refused.
+- **A colour input, a file input and a draggable element are targetable.**
+  A colour input had no action id at all, a file input read as an ordinary
+  button, and a draggable element without a role could not be found. The
+  page is asked about the last two, because the accessibility tree cannot
+  tell them apart.
+- **The parts of a date input are distinguishable.** Chromium computes
+  their names from the field label and from the part itself, so they read
+  Month Month, Day Day and Year Year once the field carries a label.
+- **A multiple select can be built over more than one call.** A second
+  call replaced the first choice, so a multi-selection could not be made.
+- **A full page capture of a very tall page falls back to the viewport**
+  instead of failing, so the caller gets a picture of what is on screen.
+- **The console log says what it left out.** The log keeps the last 200
+  entries, and the result now says how many older entries were dropped.
+- **The Firefox download byte counters are not 0.0.** WebDriver BiDi
+  reports no byte counts, so the number of bytes that arrived is measured
+  from the file the browser wrote.
+- **A mark tag no longer covers the text it marks.** The tag is drawn
+  just above the element when there is room for it there.
+- **A lazy image gets its source before the capture.** The capture waits
+  for the IntersectionObserver callback that assigns it.
+- **A bad value and a bad flag exit with the same code.** An invalid enum
+  value exits 2 now, like an unknown flag.
+- **bench exits non-zero when a target could not be measured.** It printed
+  the FAIL row and exited 0, which read as a successful run.
+- **A long file name is refused before the file system sees it.** The
+  error named the limit instead of showing a raw operating system error.
+  A name that carries the extension it wants is accepted too, so
+  report.pdf is the same request as report.
+
 ## [1.8.0] - 2026-12-07
 
 ### Added

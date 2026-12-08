@@ -26,11 +26,12 @@ use std::sync::OnceLock;
 use crate::protocol::{McpError, ToolResult};
 use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDirection};
 use flashbrowse_core::{
-    normalize_url, ColorScheme, CookieInfo, CookieSpec, EmulationOptions, EngineSession,
-    EngineSessionConfig, ForcedColors, GeolocationOptions, PdfExportOptions, ReducedMotion,
-    ResourcePolicy, RouteRule, ScreenshotOptions, SearchOptions, SessionConfig, SnapshotMeta,
-    SnapshotOptions, StorageArea, Target, TouchEmulation, ValueExpect, VerifyCheck,
-    ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT, SCREENSHOT_PREPARE_MS_MAX,
+    is_locale_tag, is_timezone_id, normalize_url, ColorScheme, CookieInfo, CookieSpec,
+    EmulationOptions, EngineSession, EngineSessionConfig, ForcedColors, GeolocationOptions,
+    PdfExportOptions, ReducedMotion, ResourcePolicy, RouteRule, ScreenshotOptions, SearchOptions,
+    SessionConfig, SnapshotMeta, SnapshotOptions, StorageArea, Target, TouchEmulation, ValueExpect,
+    VerifyCheck, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
+    SCREENSHOT_PREPARE_MS_MAX,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -592,36 +593,6 @@ fn arg_timezone(args: &Value, key: &str) -> Result<Option<String>, McpError> {
     Ok(Some(value))
 }
 
-/// Whether a string has the shape of an IANA timezone ID.
-///
-/// The zones are an area and a location, where the area is a capitalised
-/// word and the location may have further slashes. That rules out the
-/// obvious mistakes without needing the zone database in the binary.
-fn is_timezone_id(value: &str) -> bool {
-    let mut parts = value.split('/');
-    let Some(area) = parts.next() else {
-        return false;
-    };
-    let area_ok = !area.is_empty()
-        && area.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        && area.chars().all(|c| c.is_ascii_alphabetic());
-    if !area_ok {
-        return false;
-    }
-    let mut any = false;
-    for part in parts {
-        if part.is_empty()
-            || !part
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '+')
-        {
-            return false;
-        }
-        any = true;
-    }
-    any
-}
-
 /// Parse an optional string arg and check that it is a usable locale.
 ///
 /// A locale is a language tag such as en, en-US or de-CH. Chrome accepts a
@@ -636,37 +607,6 @@ fn arg_locale(args: &Value, key: &str) -> Result<Option<String>, McpError> {
         )));
     }
     Ok(Some(value))
-}
-
-/// Whether a string has the shape of a BCP 47 language tag.
-///
-/// The tag is a language, optionally a script, optionally a region and
-/// optionally a variant. The common forms are enough to catch a value that
-/// was never a locale.
-fn is_locale_tag(value: &str) -> bool {
-    let mut parts = value.split('-');
-    let Some(language) = parts.next() else {
-        return false;
-    };
-    if language.len() < 2
-        || language.len() > 8
-        || !language.chars().all(|c| c.is_ascii_alphabetic())
-    {
-        return false;
-    }
-    for part in parts {
-        if part.is_empty() || part.len() > 8 {
-            return false;
-        }
-        let all_alpha = part.chars().all(|c| c.is_ascii_alphabetic());
-        let all_digit = part.chars().all(|c| c.is_ascii_digit());
-        let script = part.len() == 4 && all_alpha;
-        let region = (part.len() == 2 && all_alpha) || (part.len() == 3 && all_digit);
-        if !script && !region && !all_digit {
-            return false;
-        }
-    }
-    true
 }
 
 /// The permission names the browser understands.

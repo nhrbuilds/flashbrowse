@@ -294,6 +294,18 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
     return { rows: rows, width: width };
   };
+  // The caption of a table, if it carries text.
+  const tableCaption = (el) => {
+    for (const child of el.children) {
+      const tag = (child.tagName || '').toLowerCase();
+      const role = (child.getAttribute('role') || '').toLowerCase();
+      if (tag === 'caption' || role === 'caption') {
+        const text = normSpace(child.textContent || '');
+        if (text) return text;
+      }
+    }
+    return '';
+  };
   const tableMarkdown = (grid) => {
     const line = (row) => {
       const cells = [];
@@ -538,6 +550,10 @@ pub const EXTRACT_SCRIPT: &str = r#"
     // A table is a Markdown table: every row carries the same number of
     // cells and a separator row names the columns.
     if (tag === 'table' || role === 'table') {
+      // The caption is visible text of the table, so it is kept. It is
+      // rendered before the table, the way a reader sees it.
+      const caption = tableCaption(el);
+      if (caption) pushBlock(ctx.out, 'caption', caption);
       const rows = tableRowEls(el);
       if (rows.length) {
         const grid = tableGrid(rows);

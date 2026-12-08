@@ -64,12 +64,16 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
             let child_has_actionable = children_of
                 .get(id)
                 .is_some_and(|kids| kids.iter().any(|k| subtree_has_actionable.contains(*k)));
+            // A draggable element without a role has no entry of its own in
+            // the tree, so the page is asked whether it is draggable. It
+            // becomes a target like any other element.
+            let draggable = node.prop_bool("draggable");
             if !child_has_actionable
                 && !self_aria_actionable
                 && !node.ignored
                 && node.backend_node_id.is_some()
                 && is_clickable_non_aria_role(role)
-                && node.prop_bool("clickable")
+                && (node.prop_bool("clickable") || draggable)
             {
                 let own = ax_name(node);
                 if !own.is_empty() {
@@ -217,6 +221,9 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
             if let Some(id) = id_of_node.get(node.node_id.as_str()) {
                 let emit_role = if role == "image" {
                     "image".to_string()
+                } else if node.prop_bool("draggable") {
+                    // The element is a drag source, so the tree says so.
+                    "draggable".to_string()
                 } else {
                     "clickable".to_string()
                 };

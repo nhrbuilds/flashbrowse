@@ -96,9 +96,23 @@ pub(super) async fn call_console(
     match action.as_str() {
         "list" => {
             let entries = session.console_entries(level.as_deref());
+            let dropped = session.console_dropped();
             let json =
                 serde_json::to_string(&entries).map_err(|e| McpError::Internal(e.to_string()))?;
-            Ok(ToolResult::text(json))
+            // The console log keeps the last entries, so a caller that reads
+            // a full log has to be told that earlier entries were left out.
+            // The notice is a second content block, so the JSON stays
+            // parseable on its own.
+            let mut result = ToolResult::text(json);
+            if dropped > 0 {
+                result.content.push(serde_json::json!({
+                    "type": "text",
+                    "text": format!(
+                        "[flashbrowse: {dropped} older console entries were dropped; the log keeps the last 200]"
+                    )
+                }));
+            }
+            Ok(result)
         }
         "clear" => {
             session.clear_console();
@@ -537,8 +551,38 @@ pub(super) async fn call_emulate(
             return Ok(ToolResult::error(e.to_string()));
         }
     }
+    let requested_viewport = opts.viewport.clone();
     if let Err(e) = session.emulate(opts).await {
         return Ok(ToolResult::error(e.to_string()));
+    }
+    // A viewport is a request, not a promise. Chrome lays a mobile page out
+    // at a default width when the page carries no viewport meta tag, so the
+    // caller is told what the page actually got.
+    let mut note = String::new();
+    if let Some(vp) = requested_viewport {
+        match session.effective_viewport().await {
+            Ok(effective) => {
+                if effective.width != vp.width || effective.height != vp.height {
+                    note = format!(
+                        "
+
+note: the page got a {}x{} layout viewport, not the requested {}x{}; a page without a viewport meta tag is laid out at a default width on Chrome",
+                        effective.width,
+                        effective.height,
+                        vp.width,
+                        vp.height
+                    );
+                }
+            }
+            Err(error) => {
+                note = format!(
+                    "
+
+note: the effective viewport could not be read back ({error}), so the requested {}x{} is unconfirmed",
+                    vp.width, vp.height
+                );
+            }
+        }
     }
     // Each knob the call mentions changes; a knob it does not mention keeps
     // the value it had. `no-preference` and `none` clear that one override,
@@ -581,7 +625,6 @@ pub(super) async fn call_emulate(
     // answer: the managed headless Chrome reports `navigator.maxTouchPoints`
     // as 0 even with touch emulation on. A caller that asked for a number
     // the page does not see is told so instead of being told it worked.
-    let mut note = String::new();
     if let Some(touch) = touch_requested.filter(|touch| touch.enabled) {
         match session.evaluate("navigator.maxTouchPoints").await {
             Ok(value) => {

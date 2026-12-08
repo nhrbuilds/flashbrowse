@@ -32,6 +32,12 @@ const SELECT_HTML: &str = "<html><body>\
 </select>\
 </body></html>";
 
+/// A page with a select that takes many choices.
+///
+/// A multiple select builds its selection over more than one call, so the
+/// second call must keep the first choice instead of replacing it.
+const MULTI_SELECT_HTML: &str = "<html><body><label for=\"langs\">Languages</label><select id=\"langs\" name=\"langs\" multiple><option value=\"en\">English</option><option value=\"fr\">French</option><option value=\"de\">German</option></select></body></html>";
+
 /// The `action_id` of the combobox in the rendered tree.
 fn combobox_id(tree: &str) -> u32 {
     tree.lines()
@@ -70,6 +76,51 @@ async fn open_fixture() -> BrowserSession {
         .await
         .expect("open");
     session
+}
+
+/// Open the page with a multiple select.
+async fn open_multi_fixture() -> BrowserSession {
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+    session
+        .open(&format!(
+            "data:text/html,{}",
+            MULTI_SELECT_HTML.replace('#', "%23")
+        ))
+        .await
+        .expect("open");
+    session
+}
+
+/// The `action_id` of the listbox in the rendered tree.
+///
+/// A select that takes one choice reads as a combobox, and one that takes
+/// many reads as a listbox.
+fn listbox_id(tree: &str) -> u32 {
+    tree.lines()
+        .find_map(|line| {
+            let line = line.trim_start();
+            if !line.contains("Listbox") {
+                return None;
+            }
+            let start = line.find('[')? + 1;
+            let end = line[start..].find(']')? + start;
+            line[start..end].parse().ok()
+        })
+        .expect("the fixture must expose a numbered Listbox in the tree")
+}
+
+/// The values a multiple select currently holds, read from the live page.
+async fn selected_values(session: &BrowserSession) -> Vec<String> {
+    let value = session
+        .evaluate(
+            "JSON.stringify(Array.from(document.getElementById('langs').selectedOptions).map(function (o) { return o.value; }))",
+        )
+        .await
+        .expect("read the selected options");
+    let text = value.as_str().unwrap_or_default().to_string();
+    serde_json::from_str(&text).unwrap_or_default()
 }
 
 #[tokio::test]
@@ -123,6 +174,34 @@ async fn select_changes_the_option_by_value() {
 /// argument, `"France"` matched nothing and the value silently stayed `jp`.
 /// The caller has to be able to tell that from a success, so a no-match is an
 /// error rather than a silent `Ok`.
+/// A second selection on a multiple select keeps the first one.
+///
+/// A multiple select is chosen over more than one call, so a call that
+/// replaced the earlier choice would make a multi-selection impossible to
+/// build.
+#[tokio::test]
+async fn a_second_select_on_a_multiple_select_keeps_the_first_choice() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let mut session = open_multi_fixture().await;
+    let id = listbox_id(session.last_tree());
+
+    session.select(id, "English").await.expect("select English");
+    session.select(id, "French").await.expect("select French");
+
+    let selected = selected_values(&session).await;
+    assert!(
+        selected.contains(&"en".to_string()),
+        "the first choice must survive: {selected:?}"
+    );
+    assert!(
+        selected.contains(&"fr".to_string()),
+        "the second choice must be there too: {selected:?}"
+    );
+    session.shutdown().await;
+}
+
 #[tokio::test]
 async fn select_with_no_match_reports_an_error_and_changes_nothing() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {

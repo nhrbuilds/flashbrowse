@@ -151,6 +151,12 @@ pub async fn run(
             None
         },
     );
+    // A bench that measured nothing usable is not a successful bench. The
+    // rows are printed first, so the caller sees which target failed, and
+    // then the command reports the failure through its exit code.
+    if any_fail {
+        anyhow::bail!("one or more bench targets failed");
+    }
     Ok(())
 }
 

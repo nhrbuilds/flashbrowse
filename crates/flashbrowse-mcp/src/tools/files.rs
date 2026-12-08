@@ -37,6 +37,13 @@ fn arg_non_negative_f64(args: &Value, key: &str, default: f64) -> Result<f64, Mc
     }
 }
 
+/// The longest file name the tool accepts.
+///
+/// A file name component is 255 bytes on the common file systems, so a
+/// longer name can never be written. The limit is checked before the file
+/// system is touched, so the caller gets a message it can act on.
+const MAX_FILE_NAME_LEN: usize = 200;
+
 pub(super) fn is_windows_reserved_stem(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
     matches!(
@@ -72,17 +79,31 @@ pub(super) async fn call_pdf(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let name = arg_string(arguments, "name")?;
-    if name.is_empty()
-        || !name
+    // A caller that passes the file name it wants may carry the extension
+    // itself, so "report.pdf" is the same request as "report".
+    let stem = name.strip_suffix(".pdf").unwrap_or(&name);
+    if stem.is_empty()
+        || !stem
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        || is_windows_reserved_stem(&name)
+        || is_windows_reserved_stem(stem)
     {
         return Err(McpError::InvalidParams(
             "pdf 'name' must use only letters, digits, '-' or '_' and not be a reserved device name"
                 .to_string(),
         ));
     }
+    // The name becomes a file name, so it is checked against the length the
+    // file system can hold. A name that is too long is refused here, with
+    // the limit named, instead of reaching the file system and failing
+    // with an operating system error the caller cannot act on.
+    if stem.len() > MAX_FILE_NAME_LEN {
+        return Err(McpError::InvalidParams(format!(
+            "pdf 'name' must be at most {MAX_FILE_NAME_LEN} characters, got {}",
+            stem.len()
+        )));
+    }
+    let name = stem.to_string();
     let root = mcp_file_root(default_config)?;
     let pdf_dir = root.join("pdfs");
     tokio::fs::create_dir_all(&pdf_dir)
@@ -179,20 +200,33 @@ pub(super) fn storage_state_path(
     config: &flashbrowse_core::SessionConfig,
     name: &str,
 ) -> Result<std::path::PathBuf, McpError> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || !name
+    // A caller that passes the file name it wants may carry the extension
+    // itself, so "state.json" is the same request as "state".
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    if stem.is_empty()
+        || stem == "."
+        || stem == ".."
+        || !stem
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        || name.ends_with(".json")
-        || is_windows_reserved_stem(name)
+        || is_windows_reserved_stem(stem)
     {
         return Err(McpError::InvalidParams(
             "name must be a simple file name without a path or extension and not a reserved device name"
                 .into(),
         ));
     }
+    // The name becomes a file name, so it is checked against the length the
+    // file system can hold. A name that is too long is refused here, with
+    // the limit named, instead of reaching the file system and failing
+    // with an operating system error the caller cannot act on.
+    if stem.len() > MAX_FILE_NAME_LEN {
+        return Err(McpError::InvalidParams(format!(
+            "name must be at most {MAX_FILE_NAME_LEN} characters, got {}",
+            stem.len()
+        )));
+    }
+    let name = stem;
     let root = config
         .storage_state_root
         .clone()

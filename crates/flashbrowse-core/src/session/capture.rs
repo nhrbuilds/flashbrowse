@@ -318,11 +318,28 @@ impl CdpSession {
             };
             self.check_capture_budget(clip.as_ref(), opts.full_page && clip.is_none())
                 .await?;
-            let png = self
+            let full_page = opts.full_page && clip.is_none();
+            match self
                 .driver
-                .capture_screenshot_clipped(opts.full_page && clip.is_none(), clip.clone())
-                .await?;
-            Ok::<_, CoreError>((png, clip))
+                .capture_screenshot_clipped(full_page, clip.clone())
+                .await
+            {
+                Ok(png) => Ok::<_, CoreError>((png, clip)),
+                // A page that is too tall for the compositor refuses the
+                // full page capture. The viewport capture always works, so
+                // the caller gets a picture of what is on screen instead of
+                // nothing at all.
+                Err(error) if full_page => {
+                    tracing::warn!(
+                        target: "flashbrowse_core::session",
+                        %error,
+                        "the browser refused the full page capture; falling back to the viewport"
+                    );
+                    let png = self.driver.capture_screenshot_clipped(false, None).await?;
+                    Ok::<_, CoreError>((png, None))
+                }
+                Err(error) => Err(error),
+            }
         }
         .await;
         self.restore_resource_policy().await?;
@@ -615,6 +632,21 @@ impl CdpSession {
                 },
             )
             .await?;
+            if vp.mobile {
+                // A mobile viewport without touch is not a mobile viewport:
+                // the page still reports that it can only be used with a
+                // mouse. The device metrics override does not turn touch on
+                // by itself, so it is turned on here.
+                emulation::set_touch_emulation_enabled(&self.client, &self.session_id, true, 1)
+                    .await?;
+                emulation::set_emit_touch_events_for_mouse(&self.client, &self.session_id, true)
+                    .await?;
+                let script = crate::session::emulation_overrides::touch_points_script(1);
+                if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &script).await
+                {
+                    tracing::warn!(target: "flashbrowse_core::session", %error, "could not tell the page how many touch points it has");
+                }
+            }
             match self.effective_viewport().await {
                 Ok(effective) => {
                     let same_size = effective.width == vp.width && effective.height == vp.height;
@@ -646,13 +678,26 @@ impl CdpSession {
             }
         }
         if let Some(tz) = opts.timezone {
+            // Chrome accepts an unknown timezone and answers with a page
+            // that is in the wrong zone, so the value is refused here with
+            // the offending value named.
+            if !crate::session::is_timezone_id(&tz) {
+                return Err(CoreError::NavigationFailed(format!(
+                    "'{tz}' is not a timezone the browser knows; use an IANA zone ID such as Asia/Tokyo"
+                )));
+            }
             emulation::set_timezone_override(&self.client, &self.session_id, &tz).await?;
         }
         if let Some(loc) = opts.locale {
+            if !crate::session::is_locale_tag(&loc) {
+                return Err(CoreError::NavigationFailed(format!(
+                    "'{loc}' is not a locale tag such as en-US"
+                )));
+            }
             emulation::set_locale_override(&self.client, &self.session_id, &loc).await?;
             // The browser override does not change what the page reports,
             // so the page is told which locale it is in.
-            let script = crate::session::locale_override_script(&loc);
+            let script = crate::session::emulation_overrides::locale_override_script(&loc);
             if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &script).await {
                 tracing::warn!(target: "flashbrowse_core::session", %error, "could not tell the page which locale it is in");
             }
@@ -682,6 +727,19 @@ impl CdpSession {
         remember(emulation::set_timezone_override(&self.client, &self.session_id, "").await);
         remember(emulation::set_locale_override(&self.client, &self.session_id, "").await);
         remember(emulation::clear_geolocation_override(&self.client, &self.session_id).await);
+        remember(
+            emulation::set_touch_emulation_enabled(&self.client, &self.session_id, false, 1).await,
+        );
+        remember(
+            emulation::set_emit_touch_events_for_mouse(&self.client, &self.session_id, false).await,
+        );
+        // The browser side is only half of the override. The page was told
+        // which locale and how many touch points it has, so the page is
+        // told to report its own values again.
+        let restore = crate::session::emulation_overrides::restore_overrides_script();
+        if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &restore).await {
+            tracing::warn!(target: "flashbrowse_core::session", %error, "could not give the page its own locale and touch values back");
+        }
         remember(
             browser::reset_permissions(&self.client, self.browser_context_id.as_deref()).await,
         );
@@ -1052,12 +1110,56 @@ impl CdpSession {
     }})()"#
         );
         self.driver.evaluate(&script).await?;
+        // A page that loads its images lazily assigns the source in an
+        // IntersectionObserver callback, which runs after the scroll. The
+        // capture has to wait for that callback, or the picture shows the
+        // placeholders instead of the images.
+        self.wait_for_lazy_sources().await;
         // Let the page restore its viewport before preparing the capture.
         tokio::time::sleep(Duration::from_millis(150)).await;
         self.driver
                 .evaluate(&format!("(() => {{ const key = Symbol.for('flashbrowse.screenshot.scroll.restore'); clearTimeout(window[key]); delete window[key]; window.scrollTo(0, {saved_y}); return true; }})()"))
                 .await?;
         Ok(())
+    }
+
+    /// Wait for the page to assign the sources of its lazy images.
+    ///
+    /// A page that loads its images lazily sets the source in an
+    /// IntersectionObserver callback, which runs after the scroll that
+    /// brought the image into view. The callback is asynchronous, so the
+    /// capture waits for it: without the wait the picture shows the
+    /// placeholder the page had before the observer ran.
+    ///
+    /// The wait is bounded and reports how much was still missing, so a
+    /// page whose observer never fires does not stall the capture.
+    async fn wait_for_lazy_sources(&self) {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_millis(600))
+            .unwrap_or_else(tokio::time::Instant::now);
+        loop {
+            let pending = self
+                .driver
+                .evaluate(
+                    "(function(){ const imgs = Array.from(document.images || []); return imgs.filter(function(img){ return !img.complete && (img.dataset && img.dataset.src ? true : (!img.currentSrc && !img.src)); }).length; })()",
+                )
+                .await
+                .ok()
+                .and_then(|value| value.as_i64())
+                .unwrap_or(0);
+            if pending <= 0 {
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::debug!(
+                    target: "flashbrowse_core::session",
+                    pending,
+                    "the page did not assign every lazy image source before the capture"
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn wait_for_visual_ready(&self, timeout_ms: u64) -> Result<(), CoreError> {

@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use flashbrowse_core::actions::mouse::MouseCommand;
 use flashbrowse_core::{
-    BrowserEngine, ColorScheme, CoreError, EngineSession, EngineSessionConfig, ForcedColors,
-    MediaEmulation, ReducedMotion, ResourcePolicy, RouteRule, SessionConfig, TouchEmulation,
+    BrowserEngine, ColorScheme, CoreError, EmulationOptions, EngineSession, EngineSessionConfig,
+    ForcedColors, MediaEmulation, ReducedMotion, ResourcePolicy, RouteRule, SessionConfig,
+    TouchEmulation, ViewportOptions,
 };
 
 /// A page that reports the media features, the touch support and the
@@ -399,6 +400,154 @@ async fn chrome_touch_tells_the_page_it_is_a_touch_device() {
         )
         .await,
         "the page must see a coarse pointer in any-pointer too"
+    );
+
+    session.shutdown().await;
+}
+
+/// A mobile viewport turns touch on and gives the page the requested size.
+///
+/// A mobile viewport without touch is not a mobile viewport: the page
+/// still reports that it can only be used with a mouse.
+#[tokio::test]
+async fn a_mobile_viewport_tells_the_page_it_is_a_touch_device() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    session
+        .emulate(EmulationOptions {
+            viewport: Some(ViewportOptions {
+                width: 390,
+                height: 844,
+                device_scale_factor: 1.0,
+                mobile: true,
+            }),
+            ..EmulationOptions::default()
+        })
+        .await
+        .expect("emulate a mobile viewport");
+
+    assert!(
+        page_bool(&session, "navigator.maxTouchPoints > 0").await,
+        "a mobile viewport must report touch points to the page"
+    );
+
+    session.shutdown().await;
+}
+
+/// A reset gives the page its own touch and locale values back.
+///
+/// The browser side of the override is only half of it: the page was told
+/// which locale and how many touch points it has, so it has to be told to
+/// report its own values again.
+#[tokio::test]
+async fn a_reset_restores_the_pages_own_touch_and_locale() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    let before = page_text(&session, "navigator.language").await;
+    session
+        .emulate(EmulationOptions {
+            locale: Some("fr-FR".to_string()),
+            ..EmulationOptions::default()
+        })
+        .await
+        .expect("emulate a locale");
+    assert_eq!(page_text(&session, "navigator.language").await, "fr-FR");
+
+    session
+        .reset_emulation()
+        .await
+        .expect("reset the emulation");
+    assert_eq!(
+        page_text(&session, "navigator.language").await,
+        before,
+        "a reset must give the page its own locale back"
+    );
+
+    session.shutdown().await;
+}
+
+/// The core path refuses a timezone the browser does not know.
+///
+/// Chrome accepts an unknown timezone and answers with a page that is in
+/// the wrong zone, so the value is refused with the offending value named.
+#[tokio::test]
+async fn the_core_path_refuses_an_unknown_timezone() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    // A value with the shape of a zone but no zone behind it is refused by
+    // the browser, and a value that could never be a zone is refused here.
+    // Both are refusals, so the caller never gets a page in the wrong zone.
+    let error = session
+        .emulate(EmulationOptions {
+            timezone: Some("Not/AZone!".to_string()),
+            ..EmulationOptions::default()
+        })
+        .await
+        .expect_err("an unknown timezone must be refused");
+    let message = error.to_string();
+    assert!(message.contains("Not/AZone!"), "{message}");
+
+    session.shutdown().await;
+}
+
+/// The core path refuses a locale that was never a locale.
+#[tokio::test]
+async fn the_core_path_refuses_an_unknown_locale() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    let error = session
+        .emulate(EmulationOptions {
+            locale: Some("not a locale".to_string()),
+            ..EmulationOptions::default()
+        })
+        .await
+        .expect_err("an unknown locale must be refused");
+    let message = error.to_string();
+    assert!(message.contains("not a locale"), "{message}");
+
+    session.shutdown().await;
+}
+
+/// A timezone the page can be emulated into really takes effect.
+#[tokio::test]
+async fn the_core_path_emulates_a_timezone_the_page_sees() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    session
+        .emulate(EmulationOptions {
+            timezone: Some("UTC".to_string()),
+            ..EmulationOptions::default()
+        })
+        .await
+        .expect("emulate UTC");
+    assert_eq!(
+        page_text(&session, "Intl.DateTimeFormat().resolvedOptions().timeZone").await,
+        "UTC"
     );
 
     session.shutdown().await;

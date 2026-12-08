@@ -15,6 +15,46 @@ use crate::interceptor;
 use crate::resource_policy::ResourcePolicy;
 use crate::CoreError;
 
+/// The DOM probe that finds the elements the accessibility tree does not
+/// describe on its own.
+///
+/// A file input reads as an ordinary button in the tree, and a draggable
+/// element without a role has no entry at all, so neither can be told
+/// apart from the tree alone. The page knows what they are, so the page
+/// is asked: the probe returns the backend ids of the file inputs and of
+/// the draggable elements, and the driver marks the matching tree nodes.
+const DOM_ONLY_ELEMENTS_SCRIPT: &str = r#"(() => {
+  const fileInputs = [];
+  const draggables = [];
+  const roots = [{ elements: document.querySelectorAll('*')[Symbol.iterator](), host: null }];
+  while (roots.length) {
+    const frame = roots[roots.length - 1];
+    const next = frame.host ? { value: frame.host, done: false } : frame.elements.next();
+    if (next.done) {
+      roots.pop();
+      continue;
+    }
+    const el = next.value;
+    if (!frame.host && el.shadowRoot) {
+      frame.host = el;
+      roots.push({ elements: el.shadowRoot.querySelectorAll('*')[Symbol.iterator](), host: null });
+      continue;
+    }
+    frame.host = null;
+    if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'file') {
+      fileInputs.push(el);
+    }
+    // A draggable element is a drag source only when it is really marked
+    // as one, so the attribute is the test.
+    if (el.getAttribute && el.getAttribute('draggable') === 'true') {
+      const text = (el.innerText || el.textContent || '').trim();
+      if (text && text.length <= 120) draggables.push(el);
+    }
+  }
+  if (!fileInputs.length && !draggables.length) return null;
+  return { fileInputs, draggables };
+})()"#;
+
 const CLICKABLE_NON_ARIA_SCRIPT: &str = r#"(() => {
   const skipTags = new Set(['HTML', 'BODY', 'A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'LABEL', 'OPTION']);
   const direct = [];
@@ -131,6 +171,129 @@ async fn has_click_event_listener(
                 )
             })
         })
+}
+
+/// The elements the accessibility tree does not describe on its own.
+///
+/// A file input reads as an ordinary button, and a draggable element
+/// without a role has no entry at all, so the tree cannot tell either of
+/// them apart. The page knows what they are, so the page is asked.
+#[derive(Debug, Default)]
+struct DomOnlyElements {
+    /// The backend ids of the file inputs.
+    file_inputs: HashSet<i64>,
+    /// The backend ids of the draggable elements.
+    draggables: HashSet<i64>,
+}
+
+/// Collect the backend ids of the elements only the page can describe.
+async fn collect_dom_only_elements(client: &Arc<CdpClient>, session_id: &str) -> DomOnlyElements {
+    const OBJECT_GROUP: &str = "fb-dom-only";
+    let mut out = DomOnlyElements::default();
+    let Ok(eval) = client
+        .send(
+            Some(session_id),
+            "Runtime.evaluate",
+            serde_json::json!({
+                "expression": DOM_ONLY_ELEMENTS_SCRIPT,
+                "returnByValue": false,
+                "objectGroup": OBJECT_GROUP,
+            }),
+        )
+        .await
+    else {
+        return out;
+    };
+    let Some(root_object_id) = eval
+        .get("result")
+        .and_then(|r| r.get("objectId"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return out;
+    };
+    let Ok(root_props) = client
+        .send(
+            Some(session_id),
+            "Runtime.getProperties",
+            serde_json::json!({
+                "objectId": root_object_id,
+                "ownProperties": true,
+            }),
+        )
+        .await
+    else {
+        return out;
+    };
+    let mut files_id: Option<String> = None;
+    let mut draggables_id: Option<String> = None;
+    for entry in root_props
+        .get("result")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = entry.get("name").and_then(Value::as_str);
+        let oid = entry
+            .get("value")
+            .and_then(|v| v.get("objectId"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match name {
+            Some("fileInputs") => files_id = oid,
+            Some("draggables") => draggables_id = oid,
+            _ => {}
+        }
+    }
+    if let Some(oid) = files_id {
+        out.file_inputs = backend_ids_of_elements(client, session_id, &oid).await;
+    }
+    if let Some(oid) = draggables_id {
+        out.draggables = backend_ids_of_elements(client, session_id, &oid).await;
+    }
+    // Release the group unconditionally: every early return inside the
+    // helper would otherwise leave V8 remote objects alive until navigation.
+    let _ = client
+        .send(
+            Some(session_id),
+            "Runtime.releaseObjectGroup",
+            serde_json::json!({ "objectGroup": OBJECT_GROUP }),
+        )
+        .await;
+    out
+}
+
+/// The backend ids of the elements an array of DOM objects holds.
+async fn backend_ids_of_elements(
+    client: &Arc<CdpClient>,
+    session_id: &str,
+    array_object_id: &str,
+) -> HashSet<i64> {
+    let object_ids = extract_array_element_object_ids(client, session_id, array_object_id).await;
+    stream::iter(object_ids)
+        .map(|object_id| {
+            let client = client.clone();
+            let sid = session_id.to_string();
+            async move {
+                client
+                    .send(
+                        Some(&sid),
+                        "DOM.describeNode",
+                        serde_json::json!({ "objectId": object_id }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|res| {
+                        res.get("node")
+                            .and_then(|n| n.get("backendNodeId"))
+                            .and_then(Value::as_i64)
+                    })
+            }
+        })
+        .buffer_unordered(8)
+        .filter_map(|b| async move { b })
+        .collect()
+        .await
 }
 
 async fn collect_clickable_non_aria_backends(
@@ -428,9 +591,10 @@ impl CdpDriver {
     /// tree is not the list of frames: it leaves out every out-of-process
     /// frame, so the frames the page reported are the source of truth.
     pub async fn get_full_ax_tree_with_sessions(&self) -> Result<AxTree, CoreError> {
-        let (main_res, clickable_backends, frame_res) = tokio::join!(
+        let (main_res, clickable_backends, dom_only, frame_res) = tokio::join!(
             accessibility::get_full_ax_tree(&self.client, &self.session_id),
             collect_clickable_non_aria_backends(&self.client, &self.session_id),
+            collect_dom_only_elements(&self.client, &self.session_id),
             page::get_frame_tree(&self.client, &self.session_id)
         );
         let mut all_nodes = main_res?.nodes;
@@ -451,6 +615,33 @@ impl CdpDriver {
                         });
                     }
                 }
+            }
+        }
+        // A file input reads as an ordinary button in the tree, and a
+        // draggable element without a role has no entry at all. The page
+        // knows what they are, so the nodes are marked with what the page
+        // reported.
+        for node in &mut all_nodes {
+            let Some(backend) = node.backend_node_id else {
+                continue;
+            };
+            let mark = |name: &str, props: &mut Option<Vec<accessibility::AXProperty>>| {
+                let props = props.get_or_insert_with(Vec::new);
+                if !props.iter().any(|p| p.name == name) {
+                    props.push(accessibility::AXProperty {
+                        name: name.to_string(),
+                        value: Some(accessibility::AXValue {
+                            type_: Some("boolean".to_string()),
+                            value: Some(Value::Bool(true)),
+                        }),
+                    });
+                }
+            };
+            if dom_only.file_inputs.contains(&backend) {
+                mark("fileInput", &mut node.properties);
+            }
+            if dom_only.draggables.contains(&backend) {
+                mark("draggable", &mut node.properties);
             }
         }
         let mut node_sessions: HashMap<String, FrameSession> = HashMap::new();

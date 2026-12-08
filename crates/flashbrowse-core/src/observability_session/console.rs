@@ -28,12 +28,16 @@ impl ConsoleTracker {
         stop: tokio::sync::watch::Receiver<()>,
     ) -> Self {
         let entries = Arc::new(Mutex::new(VecDeque::with_capacity(64)));
+        // The counter of the entries the cap dropped, shared with the
+        // tasks that push into the log.
+        let dropped = Arc::new(Mutex::new(0u64));
         let weak_console = Arc::downgrade(&entries);
         let sid_console = session_id.to_string();
         let mut rx_console = client
             .events()
             .subscribe_envelopes("Runtime.consoleAPICalled");
         let mut stop_console = stop.clone();
+        let dropped_console = dropped.clone();
         spawn_supervised(client, async move {
             while let Some(env) = recv_until_stop(&mut rx_console, &mut stop_console).await {
                 if env.session_id.as_deref() != Some(sid_console.as_str()) {
@@ -87,8 +91,9 @@ impl ConsoleTracker {
                 let line = frame
                     .and_then(|f| f.get("lineNumber"))
                     .and_then(Value::as_i64);
-                push_bounded(
+                push_bounded_counting(
                     &buf,
+                    Some(&dropped_console),
                     ConsoleEntry {
                         level,
                         text,
@@ -99,6 +104,7 @@ impl ConsoleTracker {
             }
         });
 
+        let dropped_exc = dropped.clone();
         let weak_exc = Arc::downgrade(&entries);
         let sid_exc = session_id.to_string();
         let mut rx_exc = client
@@ -131,8 +137,9 @@ impl ConsoleTracker {
                 let line = details
                     .and_then(|d| d.get("lineNumber"))
                     .and_then(Value::as_i64);
-                push_bounded(
+                push_bounded_counting(
                     &buf,
+                    Some(&dropped_exc),
                     ConsoleEntry {
                         level: "exception".to_string(),
                         text,
@@ -143,7 +150,15 @@ impl ConsoleTracker {
             }
         });
 
-        Self { entries }
+        Self { entries, dropped }
+    }
+
+    /// How many entries the cap dropped.
+    ///
+    /// The log keeps the last entries, so a caller that reads a full log
+    /// has to be told that earlier entries were left out.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.lock().map(|count| *count).unwrap_or(0)
     }
 
     pub fn list(&self, level: Option<&str>) -> Vec<ConsoleEntry> {

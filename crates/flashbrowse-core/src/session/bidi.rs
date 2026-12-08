@@ -232,11 +232,29 @@ impl BidiPopupTracker {
 }
 
 fn push_bounded<T>(buf: &Mutex<VecDeque<T>>, item: T) {
+    push_bounded_counting(buf, None, item);
+}
+
+/// Push an entry into a bounded log and count what the cap left out.
+///
+/// The log keeps the last entries, so a caller that reads a full log has
+/// to be told that earlier entries were dropped. A count that is never
+/// reported is a count the caller cannot know about.
+fn push_bounded_counting<T>(buf: &Mutex<VecDeque<T>>, dropped: Option<&Mutex<u64>>, item: T) {
+    let mut left_out = false;
     if let Ok(mut guard) = buf.lock() {
         if guard.len() >= MAX_LOG_ENTRIES {
             guard.pop_front();
+            left_out = true;
         }
         guard.push_back(item);
+    }
+    if left_out {
+        if let Some(counter) = dropped {
+            if let Ok(mut count) = counter.lock() {
+                *count = count.saturating_add(1);
+            }
+        }
     }
 }
 
@@ -321,6 +339,8 @@ pub(super) struct BidiSession {
     pub(super) download_dir: PathBuf,
     pub(super) popups: BidiPopupTracker,
     pub(super) console_entries: Arc<Mutex<VecDeque<ConsoleEntry>>>,
+    /// How many console entries the cap dropped.
+    pub(super) console_dropped: Arc<Mutex<u64>>,
     pub(super) network_entries: Arc<Mutex<VecDeque<NetworkEntry>>>,
     pub(super) extra_headers: HashMap<String, String>,
     /// The media, offline and touch overrides the session carries.

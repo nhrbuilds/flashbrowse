@@ -225,6 +225,7 @@ impl BidiSession {
         // Local state first: none of this talks to the browser.
         let intercept = BidiInterceptController::new(client.clone(), context_id.clone());
         let net = BidiNetActivity::new();
+        let console_dropped: Arc<Mutex<u64>> = Arc::new(Mutex::new(0u64));
         let console_entries: Arc<Mutex<VecDeque<ConsoleEntry>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(64)));
         let network_entries: Arc<Mutex<VecDeque<NetworkEntry>>> =
@@ -249,10 +250,12 @@ impl BidiSession {
             intercept: intercept.clone(),
             net: net.clone(),
             console_entries: console_entries.clone(),
+            console_dropped: console_dropped.clone(),
             network_entries: network_entries.clone(),
             dialog_state: dialog_state.clone(),
             downloads: downloads.clone(),
             popups: popups.clone(),
+            download_dir: download_dir.clone(),
             stop: stop_rx,
         });
 
@@ -378,6 +381,7 @@ impl BidiSession {
             download_dir,
             popups,
             console_entries,
+            console_dropped,
             network_entries,
             extra_headers: HashMap::new(),
             media_emulation: MediaEmulation::default(),
@@ -601,10 +605,17 @@ struct ObserverSetup<'a> {
     intercept: BidiInterceptController,
     net: BidiNetActivity,
     console_entries: Arc<Mutex<VecDeque<ConsoleEntry>>>,
+    /// How many console entries the cap dropped.
+    console_dropped: Arc<Mutex<u64>>,
     network_entries: Arc<Mutex<VecDeque<NetworkEntry>>>,
     dialog_state: Arc<Mutex<DialogState>>,
     downloads: DownloadTracker,
     popups: BidiPopupTracker,
+    /// The directory the browser writes downloads into.
+    ///
+    /// WebDriver BiDi has no download progress event, so the byte counts
+    /// are measured from the file the browser wrote.
+    download_dir: std::path::PathBuf,
     stop: tokio::sync::watch::Receiver<()>,
 }
 
@@ -615,10 +626,12 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
         intercept,
         net,
         console_entries,
+        console_dropped,
         network_entries,
         dialog_state,
         downloads,
         popups,
+        ref download_dir,
         stop,
     } = setup;
     let tracked_contexts = Arc::new(std::sync::RwLock::new(HashSet::from([context_id.clone()])));
@@ -725,8 +738,9 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                 let line = frame
                     .and_then(|f| f.get("lineNumber"))
                     .and_then(Value::as_i64);
-                push_bounded(
+                push_bounded_counting(
                     &console_entries,
+                    Some(&console_dropped),
                     ConsoleEntry {
                         level,
                         text,
@@ -783,7 +797,10 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                         &log_entries,
                         NetworkEntry {
                             request_id: req_id.to_string(),
-                            url: url.to_string(),
+                            // The log is written to disk, so the credentials
+                            // a URL carries are removed before the entry is
+                            // kept, the same way the Chrome log does it.
+                            url: redacted_network_url(url),
                             method: method.to_string(),
                             resource_type,
                             status: None,
@@ -1022,10 +1039,9 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                                 .unwrap_or_default()
                                 .to_string(),
                             // WebDriver BiDi has no download progress event:
-                            // `downloadWillBegin` carries no byte counts and
-                            // `downloadEnd` only reports a status. The zeros
-                            // are therefore "unknown", not "nothing received";
-                            // docs/usage.md says so for `--engine firefox`.
+                            // `downloadWillBegin` carries no byte counts. The
+                            // bytes are measured from the file the browser
+                            // wrote once the download ends.
                             received_bytes: 0.0,
                             total_bytes: 0.0,
                             state: "inProgress".to_string(),
@@ -1038,6 +1054,7 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
         let mut rx_end = client.events().subscribe("browsingContext.downloadEnd");
         let mut s_end = stop;
         let tracked_end = tracked_contexts;
+        let download_dir = download_dir.clone();
         spawn_bidi_supervised(client, async move {
             while let Some(ev) = bidi_recv_until_stop(&mut rx_end, &mut s_end).await {
                 if !download_event_is_tracked(&ev, &tracked_end) {
@@ -1055,6 +1072,16 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                         } else {
                             status.to_string()
                         };
+                        // The browser wrote the file, so its size is the
+                        // number of bytes that arrived.
+                        if info.state == "completed" && info.total_bytes == 0.0 {
+                            if let Some(size) =
+                                downloaded_file_size(&download_dir, &info.suggested_filename)
+                            {
+                                info.received_bytes = size;
+                                info.total_bytes = size;
+                            }
+                        }
                     }
                 }
             }
@@ -1062,6 +1089,39 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
     }
 
     blocked_request_observer
+}
+
+/// The size of the file a download wrote.
+///
+/// WebDriver BiDi reports no byte counts, so the number of bytes that
+/// arrived is measured from the file the browser wrote into the download
+/// directory.
+fn downloaded_file_size(download_dir: &std::path::Path, filename: &str) -> Option<f64> {
+    if filename.is_empty() {
+        return None;
+    }
+    // The browser may rename the file when one with that name already
+    // exists, so every file in the directory is a candidate.
+    let entries = std::fs::read_dir(download_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().and_then(|n| n.to_str()) != Some(filename) {
+            continue;
+        }
+        if let Ok(metadata) = entry.metadata() {
+            return Some(metadata.len() as f64);
+        }
+    }
+    None
+}
+
+/// The URL a Firefox network entry keeps.
+///
+/// The network log is written to disk, so the credentials a URL carries in
+/// its authority are removed before the entry is kept. This is the same rule
+/// the Chrome network log follows.
+fn redacted_network_url(url: &str) -> String {
+    crate::observability_session::strip_url_credentials(url)
 }
 
 fn download_event_is_tracked(
@@ -1082,7 +1142,7 @@ fn download_event_is_tracked(
 #[cfg(test)]
 mod tests {
     use super::{browsing_context, network, BidiSession, Duration, EngineSessionConfig};
-    use super::{download_event_is_tracked, resolve_attach_context};
+    use super::{download_event_is_tracked, redacted_network_url, resolve_attach_context};
     use crate::engine::BrowserEngine;
     use crate::session::bidi::browsing_context::ContextInfo;
     use crate::session::SessionConfig;
@@ -1257,6 +1317,17 @@ Connection: close
         );
         assert!(
             resolve_attach_context(&contexts, "expired", Some("https://same.example/")).is_err()
+        );
+    }
+
+    #[test]
+    fn a_firefox_network_entry_does_not_keep_the_credentials() {
+        let url = redacted_network_url("http://alice:s3cr3t@example.com/page?q=1");
+        assert!(!url.contains("s3cr3t"), "{url}");
+        assert!(url.contains("example.com"), "{url}");
+        assert_eq!(
+            redacted_network_url("https://example.com/page"),
+            "https://example.com/page"
         );
     }
 
