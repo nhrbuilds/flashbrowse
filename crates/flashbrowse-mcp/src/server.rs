@@ -61,6 +61,15 @@ where
     config
         .validate_engine()
         .map_err(|error| McpError::InvalidParams(error.to_string()))?;
+    // An attach endpoint that cannot be reached, or a CA file that cannot be
+    // parsed, is a configuration error too. It used to surface only on the
+    // first tool call that needed the browser, so `initialize` and
+    // `tools/list` succeeded against a browser that was never there.
+    let probed =
+        flashbrowse_core::async_runtime::run(flashbrowse_core::probe_attach_endpoint(&config.base))
+            .await
+            .map_err(|error| McpError::Internal(error.to_string()))?;
+    probed.map_err(|error| McpError::InvalidParams(error.to_string()))?;
     let reader = flashbrowse_core::async_runtime::PanicSafeIo::new(reader);
     let writer = flashbrowse_core::async_runtime::PanicSafeIo::new(writer);
     flashbrowse_core::async_runtime::run(serve_inner(reader, writer, config))

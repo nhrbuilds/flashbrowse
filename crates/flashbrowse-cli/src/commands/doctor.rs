@@ -321,15 +321,18 @@ src=\"http://127.0.0.1:{child_port}/child\"></iframe></body></html>"
         }
     };
     let url = format!("http://localhost:{parent_port}/");
-    if let Err(error) = session.open(&url).await {
-        session.shutdown().await;
-        return Check {
-            name: "cross-site-frames",
-            ok: false,
-            level: "warn",
-            detail: format!("the test page could not be opened: {error}"),
-        };
-    }
+    let tree = match session.open(&url).await {
+        Ok(tree) => tree,
+        Err(error) => {
+            session.shutdown().await;
+            return Check {
+                name: "cross-site-frames",
+                ok: false,
+                level: "warn",
+                detail: format!("the test page could not be opened: {error}"),
+            };
+        }
+    };
 
     let Some(client) = session.client() else {
         session.shutdown().await;
@@ -360,12 +363,24 @@ src=\"http://127.0.0.1:{child_port}/child\"></iframe></body></html>"
     }
     session.shutdown().await;
 
-    if separated {
+    // Being separated is not the same as being readable: the content of the
+    // frame has to be in the tree. The check measures that instead of
+    // assuming it.
+    let in_tree = tree.contains("Child frame");
+    if separated && in_tree {
         Check {
             name: "cross-site-frames",
             ok: true,
             level: "ok",
-            detail: "a cross-site frame is separated into its own process, so its content is addressable"
+            detail: "a cross-site frame is separated into its own process and its content is in the tree; a cross-site frame nested inside another cross-site frame is counted but not read yet"
+                .to_string(),
+        }
+    } else if separated {
+        Check {
+            name: "cross-site-frames",
+            ok: false,
+            level: "warn",
+            detail: "the browser separates a cross-site frame into its own process, but the content of the frame is not in the tree"
                 .to_string(),
         }
     } else {
@@ -595,7 +610,12 @@ pub async fn run(options: DoctorOptions<'_>) -> anyhow::Result<bool> {
     // --- encrypted endpoints ---------------------------------------------
     // A CA file that cannot be read would fail every later handshake, so the
     // doctor says so here rather than at the first connection.
-    let ca_file_unreadable = wss_ca_file.map(|path| !path.is_file()).unwrap_or(false);
+    // A file that exists is not a file that works: the certificates are
+    // parsed here, so a file that cannot be parsed is reported now instead of
+    // at the first handshake.
+    let ca_file_problem: Option<String> = wss_ca_file
+        .and_then(|path| flashbrowse_cdp::protocol::browser::ca_file_certificates(path).err());
+    let ca_file_unreadable = ca_file_problem.is_some();
     checks.push(Check {
         name: "tls-backend",
         ok: !wss_insecure && !ca_file_unreadable,
@@ -606,9 +626,9 @@ pub async fn run(options: DoctorOptions<'_>) -> anyhow::Result<bool> {
         },
         detail: if wss_insecure {
             "certificate validation is DISABLED for wss:// endpoints (--wss-insecure)".to_string()
-        } else if let Some(path) = wss_ca_file.filter(|_| ca_file_unreadable) {
+        } else if let Some((path, problem)) = wss_ca_file.zip(ca_file_problem.as_ref()) {
             format!(
-                "the CA file {} cannot be read, so an encrypted endpoint would fail to connect",
+                "the CA file {} cannot be used, so an encrypted endpoint would fail to connect: {problem}",
                 path.display()
             )
         } else {
