@@ -818,6 +818,11 @@ impl CdpSession {
                         .unwrap_or(false)
                 }
                 WaitCondition::Selector(selector) => {
+                    // The main document is asked with a walk that also reaches
+                    // open shadow roots. The frames of the page are separate
+                    // sessions, so every frame session is asked too: a selector
+                    // that only matches inside a cross-site frame used to wait
+                    // for something the page already had.
                     let sel_js = serde_json::to_string(selector)?;
                     let expr = format!(
                         r#"(() => {{
@@ -833,12 +838,21 @@ impl CdpSession {
       return false;
     }})()"#
                     );
-                    self.driver
+                    let in_main = self
+                        .driver
                         .evaluate(&expr)
                         .await
                         .ok()
                         .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
+                        .unwrap_or(false);
+                    if in_main {
+                        true
+                    } else {
+                        match self.selector_matches(selector).await {
+                            Ok(matches) => matches.count > 0,
+                            Err(_) => false,
+                        }
+                    }
                 }
                 WaitCondition::UrlContains(part) => self
                     .driver
@@ -854,9 +868,25 @@ impl CdpSession {
                 return self.rebuild_tree().await;
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(CoreError::NavigationFailed(format!(
-                    "wait_for timed out after {clamped}ms"
-                )));
+                // A timeout is not a navigation failure: the page did not
+                // fail, the condition simply never became true.
+                return Err(CoreError::WaitTimeout {
+                    timeout_ms: clamped,
+                    condition: match &condition {
+                        WaitCondition::Text(text) => {
+                            format!("the text {text:?} did not appear")
+                        }
+                        WaitCondition::Selector(selector) => {
+                            format!("no element matched the selector {selector:?}")
+                        }
+                        WaitCondition::UrlContains(part) => {
+                            format!("the URL never contained {part:?}")
+                        }
+                        WaitCondition::NetworkIdle { quiet_ms } => {
+                            format!("the network was never idle for {quiet_ms}ms")
+                        }
+                    },
+                });
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

@@ -939,3 +939,55 @@ impl CdpSession {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod frame_note_tests {
+    use super::frame_note;
+    use crate::driver::{FrameWalk, MAX_CHILD_FRAMES};
+
+    #[test]
+    fn a_tree_that_carries_every_frame_says_nothing() {
+        let frames = FrameWalk {
+            walked: 3,
+            ..FrameWalk::default()
+        };
+        assert_eq!(frame_note(&frames), "");
+    }
+
+    #[test]
+    fn the_note_names_every_reason_and_counts_only_this_page() {
+        let frames = FrameWalk {
+            walked: 2,
+            failed: 1,
+            skipped: 2,
+            pending: 1,
+            empty: 1,
+            nested: 3,
+        };
+        let note = frame_note(&frames);
+        assert!(
+            note.contains("8 of this page's child frame(s) are not in this tree"),
+            "{note}"
+        );
+        assert!(note.contains("1 could not be read"), "{note}");
+        assert!(
+            note.contains(&format!("2 beyond the {MAX_CHILD_FRAMES} frame cap")),
+            "{note}"
+        );
+        assert!(note.contains("1 still loading"), "{note}");
+        assert!(note.contains("1 empty"), "{note}");
+        assert!(note.contains("3 nested inside another frame"), "{note}");
+    }
+
+    #[test]
+    fn a_frame_of_another_page_is_not_blamed_here() {
+        // The walk drops a frame of another page before the note is built, so
+        // a page whose own frames were all read carries no note at all, even
+        // when the browser still holds the frames of the page before it.
+        let frames = FrameWalk {
+            walked: 8,
+            ..FrameWalk::default()
+        };
+        assert_eq!(frame_note(&frames), "");
+    }
+}

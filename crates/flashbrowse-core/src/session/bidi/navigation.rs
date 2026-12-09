@@ -495,6 +495,11 @@ impl BidiSession {
                         })
                     }),
                 WaitCondition::Selector(selector) => {
+                    // The main document is asked with a walk that also reaches
+                    // open shadow roots. A frame of the context is not part of
+                    // that document, so the tree walk is asked for the matches
+                    // of the selector as well: it covers every frame of the
+                    // context, which is the ground the tree itself covers.
                     let sel_js = serde_json::to_string(selector)?;
                     let expr = format!(
                         r#"(() => {{
@@ -510,12 +515,24 @@ impl BidiSession {
       return false;
     }})()"#
                     );
-                    self.driver
+                    let in_main = self
+                        .driver
                         .evaluate(&expr)
                         .await
                         .ok()
                         .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
+                        .unwrap_or(false);
+                    if in_main {
+                        true
+                    } else {
+                        self.driver
+                            .set_pending_selector(Some(selector.clone()))
+                            .await;
+                        let walked = self.driver.get_full_ax_tree().await.is_ok();
+                        let matches = self.driver.take_selector_matches().await;
+                        self.driver.set_pending_selector(None).await;
+                        walked && matches.count > 0
+                    }
                 }
                 WaitCondition::UrlContains(part) => self
                     .driver
@@ -531,9 +548,25 @@ impl BidiSession {
                 return self.rebuild_tree().await;
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(CoreError::NavigationFailed(format!(
-                    "wait_for timed out after {clamped} ms"
-                )));
+                // A timeout is not a navigation failure: the page did not
+                // fail, the condition simply never became true.
+                return Err(CoreError::WaitTimeout {
+                    timeout_ms: clamped,
+                    condition: match &condition {
+                        WaitCondition::Text(text) => {
+                            format!("the text {text:?} did not appear")
+                        }
+                        WaitCondition::Selector(selector) => {
+                            format!("no element matched the selector {selector:?}")
+                        }
+                        WaitCondition::UrlContains(part) => {
+                            format!("the URL never contained {part:?}")
+                        }
+                        WaitCondition::NetworkIdle { quiet_ms } => {
+                            format!("the network was never idle for {quiet_ms}ms")
+                        }
+                    },
+                });
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

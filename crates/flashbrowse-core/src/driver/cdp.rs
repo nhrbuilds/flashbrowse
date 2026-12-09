@@ -22,6 +22,100 @@ use crate::CoreError;
 /// handful at a time keeps the page from stalling.
 const MAX_OWNER_CONCURRENCY: usize = 8;
 
+/// Decide whether a candidate belongs to this page, given the owner the
+/// browser named for it.
+///
+/// `None` means the frame is not content of this page: the main session could
+/// not name an owner for it and the frame tree of this page does not list it.
+/// Such a frame is dropped before the cap, so it never consumes the budget of
+/// the frames that are.
+fn owned_candidate(mut candidate: FrameCandidate, owner: Option<i64>) -> Option<FrameCandidate> {
+    if owner.is_none() && !candidate.in_parent_tree {
+        return None;
+    }
+    candidate.owner_backend = owner;
+    Some(candidate)
+}
+
+/// Apply the frame cap to the frames of this page, and say how many the cap
+/// left out.
+///
+/// The cap keeps an ad-heavy page from stalling a navigation. Only the frames
+/// of this page reach it: applying it to every candidate was the defect,
+/// because a page with a few frames of its own read nothing when thirty-two
+/// frames of a page this session left came first in the candidate list.
+fn plan_walk(owned: Vec<FrameCandidate>, cap: usize) -> (Vec<FrameCandidate>, usize) {
+    let reported = owned.len();
+    let walkable: Vec<FrameCandidate> = owned.into_iter().take(cap).collect();
+    let skipped = reported.saturating_sub(walkable.len());
+    (walkable, skipped)
+}
+
+#[cfg(test)]
+mod frame_plan_tests {
+    use super::{owned_candidate, plan_walk, FrameCandidate};
+    use crate::driver::MAX_CHILD_FRAMES;
+
+    fn candidate(id: &str, in_parent_tree: bool) -> FrameCandidate {
+        FrameCandidate {
+            frame_id: id.to_string(),
+            session_id: None,
+            url: String::new(),
+            owner_backend: None,
+            in_parent_tree,
+        }
+    }
+
+    #[test]
+    fn a_frame_of_another_page_is_dropped_before_the_cap() {
+        // The main session cannot name an owner for it, and the frame tree of
+        // this page does not list it.
+        assert!(owned_candidate(candidate("foreign", false), None).is_none());
+    }
+
+    #[test]
+    fn a_frame_of_this_page_keeps_its_owner() {
+        let owned =
+            owned_candidate(candidate("own", false), Some(42)).expect("a frame of this page");
+        assert_eq!(owned.owner_backend, Some(42));
+        // A frame the frame tree of this page lists belongs to this page even
+        // when the owner cannot be resolved yet.
+        assert!(owned_candidate(candidate("listed", true), None).is_some());
+    }
+
+    #[test]
+    fn a_mixed_candidate_list_reads_every_frame_of_this_page() {
+        // Thirty-six frames of a page this session left come first, then four
+        // of the page it is on now. The browser names an owner only for the
+        // four. Applying the cap to the whole list would read thirty-two
+        // frames of the other page and none of this one.
+        let mut candidates: Vec<FrameCandidate> = (0..36)
+            .map(|index| candidate(&format!("foreign-{index}"), false))
+            .collect();
+        candidates.extend((0..4).map(|index| candidate(&format!("own-{index}"), false)));
+        let owned: Vec<FrameCandidate> = candidates
+            .into_iter()
+            .filter_map(|candidate| {
+                let owner = candidate.frame_id.starts_with("own-").then_some(1);
+                owned_candidate(candidate, owner)
+            })
+            .collect();
+        let (walkable, skipped) = plan_walk(owned, MAX_CHILD_FRAMES);
+        assert_eq!(walkable.len(), 4, "every frame of this page is read");
+        assert_eq!(skipped, 0, "and the cap left out nothing");
+    }
+
+    #[test]
+    fn the_cap_counts_only_the_frames_of_this_page() {
+        let owned: Vec<FrameCandidate> = (0..40)
+            .map(|index| candidate(&format!("own-{index}"), false))
+            .collect();
+        let (walkable, skipped) = plan_walk(owned, MAX_CHILD_FRAMES);
+        assert_eq!(walkable.len(), MAX_CHILD_FRAMES);
+        assert_eq!(skipped, 8);
+    }
+}
+
 /// The DOM probe that finds the elements the accessibility tree does not
 /// describe on its own.
 ///
@@ -767,7 +861,10 @@ impl CdpDriver {
         // page is not content of this page, so it must not consume the budget
         // of the frames that are: a page with eight frames of its own used to
         // read nothing when thirty-two foreign frames came first.
-        let mut nested: Vec<FrameCandidate> = Vec::new();
+        let candidate_ids: Vec<String> = candidates
+            .iter()
+            .map(|candidate| candidate.frame_id.clone())
+            .collect();
         let owned: Vec<FrameCandidate> = stream::iter(candidates)
             .map(|candidate| async move {
                 let owner = match candidate.owner_backend {
@@ -784,37 +881,28 @@ impl CdpDriver {
                             // The frame tree lists it, so it is ours even
                             // when the owner cannot be resolved yet.
                             Err(_) if candidate.in_parent_tree => None,
-                            Err(_) => return (None, Some(candidate)),
+                            Err(_) => return None,
                         }
                     }
                 };
-                if owner.is_none() && !candidate.in_parent_tree {
-                    return (None, Some(candidate));
-                }
-                let mut owned = candidate;
-                owned.owner_backend = owner;
-                (Some(owned), None)
+                // A frame of another page is dropped here, before the cap, so
+                // it never consumes the budget of the frames of this page.
+                owned_candidate(candidate, owner)
             })
             .buffer_unordered(MAX_OWNER_CONCURRENCY)
-            .collect::<Vec<_>>()
+            .collect::<Vec<Option<FrameCandidate>>>()
             .await
             .into_iter()
-            .filter_map(|(owned, foreign)| {
-                if let Some(foreign) = foreign {
-                    nested.push(foreign);
-                }
-                owned
-            })
+            .flatten()
             .collect();
 
         // Cap the walk so an ad-heavy page cannot stall a navigation, and say
         // how many frames of this page the cap left out.
         const MAX_FRAME_CONCURRENCY: usize = 4;
-        let reported = owned.len();
-        let walkable: Vec<FrameCandidate> = owned.into_iter().take(MAX_CHILD_FRAMES).collect();
         // Every frame of this page that was reported beyond the cap is
         // counted, so the result can say what it left out.
-        frames.skipped = reported.saturating_sub(walkable.len());
+        let (walkable, skipped) = plan_walk(owned, MAX_CHILD_FRAMES);
+        frames.skipped = skipped;
         let mut fetched: Vec<FetchedFrame> = stream::iter(walkable.into_iter().enumerate())
             .map(|(idx, candidate)| async move {
                 let (owner_backend, outcome) = self.fetch_frame(&candidate).await;
@@ -919,18 +1007,30 @@ impl CdpDriver {
         // click would land somewhere else and be reported as a success. A
         // frame that is counted and named is better than one that is read
         // and then missed.
-        for candidate in nested.into_iter().take(MAX_CHILD_FRAMES) {
-            for (_outer_frame_id, outer_session) in &walked_sessions {
-                let Ok(response) =
-                    dom::get_frame_owner(&self.client, outer_session, &candidate.frame_id).await
-                else {
-                    continue;
-                };
-                if response.backend_node_id.is_none() {
-                    continue;
-                }
-                frames.nested = frames.nested.saturating_add(1);
+        //
+        // The frames of another page cannot reach this list: a nested frame is
+        // named by the frame tree of the frame it lives in, and that tree
+        // belongs to a frame of this page. The earlier version looked at every
+        // candidate the main session could not name an owner for, and a page
+        // with many foreign frames in that list spent the whole budget on
+        // them and never reached its own nested frames.
+        let mut seen: std::collections::HashSet<String> = candidate_ids.into_iter().collect();
+        for (_outer_frame_id, outer_session) in &walked_sessions {
+            if frames.nested >= MAX_CHILD_FRAMES {
                 break;
+            }
+            let Ok(tree) = page::get_frame_tree(&self.client, outer_session).await else {
+                continue;
+            };
+            for frame in collect_child_frames(&tree.frame_tree) {
+                if frames.nested >= MAX_CHILD_FRAMES {
+                    break;
+                }
+                // A frame the main walk already reported was read or counted
+                // there, so only a frame this page has not seen is nested.
+                if seen.insert(frame.id.clone()) {
+                    frames.nested = frames.nested.saturating_add(1);
+                }
             }
         }
 

@@ -16,9 +16,12 @@
 //! * `value` resolves a target and reads the live value of the element,
 //!   then compares it with the expectation.
 //!
-//! The scope of a selector is the top-level document of the page, the same
-//! scope on both engines. A selector that matches more than one element is an
-//! error; a selector that matches none is a failed check, not an error.
+//! A selector is searched in the main document and in every frame session the
+//! freshly read tree knows, so it reaches the same ground the tree covers: a
+//! selector that only matches inside a cross-site frame used to report that
+//! no element matched, while an action id and a role with a name found it. A
+//! selector that matches more than one element is an error; a selector that
+//! matches none is a failed check, not an error.
 
 use std::collections::HashMap;
 
@@ -234,9 +237,14 @@ const FIELDS_JS: &str = r#"
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
     valueKind = 'field';
     value = el.value === undefined || el.value === null ? '' : String(el.value);
-  } else {
+  } else if (el.isContentEditable) {
+    // An editable element holds its text as its value, so a value check on
+    // one is meaningful.
+    valueKind = 'editable';
     value = (el.textContent || '').trim();
   }
+  // Anything else has no value at all: a value check on it must fail, not
+  // pass on the text it happens to contain.
   let selectedText = null;
   if (el.tagName === 'SELECT') {
     const option = el.options[el.selectedIndex];
@@ -374,18 +382,63 @@ async fn probe_element_bidi(
 }
 
 /// Probe a selector in Chrome.
+///
+/// The main document and every frame session the freshly read tree knows are
+/// searched, so a selector reaches the same ground the tree covers. The
+/// count is the count across all of them: two matches in two frames are as
+/// ambiguous as two matches in the main document.
 async fn probe_selector_cdp(
     session: &CdpSession,
+    snapshot: &Snapshot,
     selector: &str,
 ) -> Result<SelectorProbe, CoreError> {
     let script = probe_selector_script(selector)?;
-    let value = session.evaluate(&script).await?;
-    let Some(text) = value.as_str() else {
-        return Err(CoreError::NavigationFailed(
-            "the selector probe returned no result".to_string(),
-        ));
-    };
-    Ok(serde_json::from_str::<SelectorProbe>(text).unwrap_or_default())
+    let mut sessions = vec![session.session_id.clone()];
+    for frame in snapshot.sessions.values() {
+        if !sessions.contains(&frame.session_id) {
+            sessions.push(frame.session_id.clone());
+        }
+    }
+    let mut total = 0usize;
+    let mut invalid = false;
+    let mut single: Option<SelectorProbe> = None;
+    for session_id in &sessions {
+        let Ok(response) =
+            flashbrowse_cdp::protocol::runtime::evaluate(&session.client, session_id, &script)
+                .await
+        else {
+            continue;
+        };
+        let Some(text) = response.result.value.as_ref().and_then(Value::as_str) else {
+            continue;
+        };
+        let probe: SelectorProbe = serde_json::from_str(text).unwrap_or_default();
+        if probe.invalid {
+            invalid = true;
+            continue;
+        }
+        total = total.saturating_add(probe.count);
+        if probe.count == 1 {
+            single = Some(probe);
+        }
+    }
+    if invalid {
+        return Ok(SelectorProbe {
+            invalid: true,
+            count: 0,
+            ..SelectorProbe::default()
+        });
+    }
+    match (total, single) {
+        (1, Some(mut probe)) => {
+            probe.count = 1;
+            Ok(probe)
+        }
+        _ => Ok(SelectorProbe {
+            count: total,
+            ..SelectorProbe::default()
+        }),
+    }
 }
 
 /// Probe a selector in Firefox.
@@ -421,16 +474,10 @@ fn tree_line(node: &SemanticNode) -> String {
     }
 }
 
-/// Does a name match the wanted text or pattern?
-fn name_matches(name: &str, wanted: &str, regex: bool) -> Result<bool, CoreError> {
-    if regex {
-        let pattern = regex::Regex::new(wanted).map_err(|error| CoreError::InvalidPattern {
-            pattern: wanted.to_string(),
-            reason: error.to_string(),
-        })?;
-        return Ok(pattern.is_match(name));
-    }
-    Ok(name.to_lowercase().contains(&wanted.to_lowercase()))
+/// Does a name contain the wanted text? A plain text check is a
+/// case-insensitive substring of the name.
+fn name_contains(name: &str, wanted: &str) -> bool {
+    name.to_lowercase().contains(&wanted.to_lowercase())
 }
 
 /// Compare a value with the expectation of a value check.
@@ -491,7 +538,8 @@ async fn visible_for_target_cdp(
 ) -> Result<CheckOutcome, CoreError> {
     match target {
         Target::Selector(selector) => {
-            let probe = probe_selector_cdp(session, selector).await?;
+            let snapshot = snapshot_cdp(session).await?;
+            let probe = probe_selector_cdp(session, &snapshot, selector).await?;
             if probe.invalid {
                 return Err(CoreError::InvalidSelector {
                     selector: selector.clone(),
@@ -670,7 +718,8 @@ async fn value_for_target_cdp(
 ) -> Result<(Option<String>, String), CoreError> {
     match target {
         Target::Selector(selector) => {
-            let probe = probe_selector_cdp(session, selector).await?;
+            let snapshot = snapshot_cdp(session).await?;
+            let probe = probe_selector_cdp(session, &snapshot, selector).await?;
             if probe.invalid {
                 return Err(CoreError::InvalidSelector {
                     selector: selector.clone(),
@@ -810,7 +859,9 @@ fn describe_value(kind: &str, selected_text: &Option<String>) -> String {
             format!("the field holds {text:?}")
         }
         ("field", _) => "the field holds a value".to_string(),
-        _ => "the element holds text".to_string(),
+        ("editable", Some(text)) => format!("the editable element holds {text:?}"),
+        ("editable", _) => "the editable element holds no text".to_string(),
+        _ => "the element is not a form control, so it has no value".to_string(),
     }
 }
 
@@ -892,10 +943,54 @@ impl EngineSession {
             SessionBackend::Cdp(session) => snapshot_cdp(session).await?.nodes,
             SessionBackend::Bidi(session) => snapshot_bidi(session).await?.nodes,
         };
+        if check.regex {
+            // A pattern is matched against the whole visible text, so `^` and
+            // `$` anchor the text and not one line of it. A caller that wants
+            // a line anchor writes `(?m)`.
+            let text = nodes
+                .iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let pattern = regex::Regex::new(wanted).map_err(|error| CoreError::InvalidPattern {
+                pattern: wanted.clone(),
+                reason: error.to_string(),
+            })?;
+            let count = pattern.find_iter(&text).count();
+            let first = pattern.find(&text).map(|found| {
+                // The line the first match starts in. The lines are walked
+                // with a running offset, so the text is never sliced at a
+                // byte offset that was computed here.
+                let mut offset = 0usize;
+                for line in text.split('\n') {
+                    let line_end = offset.saturating_add(line.len());
+                    if found.start() <= line_end {
+                        return line.to_string();
+                    }
+                    offset = line_end.saturating_add(1);
+                }
+                String::new()
+            });
+            let mut outcome = CheckOutcome::new(
+                VerifyKind::TextVisible,
+                count > 0,
+                if count > 0 {
+                    format!("{count} matches in the visible text")
+                } else {
+                    "no visible text matches".to_string()
+                },
+            );
+            outcome.match_count = Some(count);
+            if let Some(line) = first {
+                outcome.detail =
+                    format!("{count} matches in the visible text, first line: {line:?}");
+            }
+            return Ok(outcome);
+        }
         let mut count = 0usize;
         let mut first: Option<String> = None;
         for node in &nodes {
-            if !name_matches(&node.name, wanted, check.regex)? {
+            if !name_contains(&node.name, wanted) {
                 continue;
             }
             count = count.saturating_add(1);

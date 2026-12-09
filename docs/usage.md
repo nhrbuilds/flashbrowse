@@ -514,13 +514,18 @@ belongs to the page:
 A frame of another page that reaches the walk is dropped without being
 counted: the page session has no owner element for it.
 
-**What the tree says about frames.** A frame the walk could not read, a frame
-beyond the 32 frame cap, a frame that is still loading and a frame that never
-loaded are all stated in the tree, for example:
+**What the tree says about frames.** A frame of this page that the walk could
+not read, a frame beyond the 32 frame cap, a frame that is still loading, a
+frame that never loaded and a frame that lives inside another frame are all
+stated in the tree, for example:
 
 ```
-[flashbrowse: 2 child frame(s) not in this tree (1 could not be read, 0 beyond the 32 frame cap, 1 still loading, 0 empty)]
+[flashbrowse: 2 of this page's child frame(s) are not in this tree: 1 could not be read, 0 beyond the 32 frame cap, 1 still loading, 0 empty, 0 nested inside another frame]
 ```
+
+The note counts only the frames of this page. A frame of another page is not
+content of this tree, so it is never blamed here, and it never consumes the
+budget of the frames that are.
 
 A frame that has not loaded yet keeps the page from settling, so `browser_open`
 waits for it; the wait is bounded, and a frame that never loads is reported
