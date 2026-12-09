@@ -59,8 +59,11 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
         for node in ordered.iter().rev() {
             let id = node.node_id.as_str();
             let role = role_of.get(id).map(String::as_str).unwrap_or("");
-            let self_aria_actionable =
-                !node.ignored && ACTIONABLE_ROLES.contains(&role) && node.backend_node_id.is_some();
+            let self_aria_actionable = !node.ignored
+                && ACTIONABLE_ROLES.contains(&role)
+                && node.backend_node_id.is_some()
+                // A frame inside another frame is read but not actionable.
+                && !node.prop_bool("nestedFrame");
             let child_has_actionable = children_of
                 .get(id)
                 .is_some_and(|kids| kids.iter().any(|k| subtree_has_actionable.contains(*k)));
@@ -73,6 +76,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
                 && !node.ignored
                 && node.backend_node_id.is_some()
                 && is_clickable_non_aria_role(role)
+                && !node.prop_bool("nestedFrame")
                 && (node.prop_bool("clickable") || draggable)
             {
                 let own = ax_name(node);
@@ -126,6 +130,10 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
             if !ACTIONABLE_ROLES.contains(&role)
                 && !clickable_non_aria.contains_key(node.node_id.as_str())
             {
+                continue;
+            }
+            // A frame inside another frame is read but not actionable.
+            if node.prop_bool("nestedFrame") {
                 continue;
             }
             let Some(backend_node_id) = node.backend_node_id else {

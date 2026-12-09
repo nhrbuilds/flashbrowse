@@ -515,17 +515,30 @@ A frame of another page that reaches the walk is dropped without being
 counted: the page session has no owner element for it.
 
 **What the tree says about frames.** A frame of this page that the walk could
-not read, a frame beyond the 32 frame cap, a frame that is still loading, a
-frame that never loaded and a frame that lives inside another frame are all
-stated in the tree, for example:
+not read, a frame beyond the 32 frame cap, a frame that is still loading and a
+frame that never loaded are all stated in the tree, for example:
 
 ```
-[flashbrowse: 2 of this page's child frame(s) are not in this tree: 1 could not be read, 0 beyond the 32 frame cap, 1 still loading, 0 empty, 0 nested inside another frame]
+[flashbrowse: 2 of this page's child frame(s) are not in this tree: 1 could not be read, 0 beyond the 32 frame cap, 1 still loading, 0 empty]
 ```
 
 The note counts only the frames of this page. A frame of another page is not
 content of this tree, so it is never blamed here, and it never consumes the
 budget of the frames that are.
+
+**A frame inside another frame is read, and cannot be acted on.** Its content
+is in the tree under the element that owns it, in document order, and the note
+says how many such frames there are:
+
+```
+[flashbrowse: 1 frame(s) of this page are read but cannot be acted on: they live inside another frame]
+```
+
+An element inside such a frame carries no action id, because a coordinate
+inside it needs the offset of the frame it lives in composed with its own, and
+a click that lands somewhere else would be reported as a success. A read-only
+check (`browser_verify`) answers for those elements, and an action on one is
+refused with the reason instead of being reported as "no element matches".
 
 A frame that has not loaded yet keeps the page from settling, so `browser_open`
 waits for it; the wait is bounded, and a frame that never loads is reported

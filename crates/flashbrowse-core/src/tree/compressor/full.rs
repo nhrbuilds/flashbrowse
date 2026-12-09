@@ -44,6 +44,12 @@ pub(super) fn compress_full(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) 
         if !ACTIONABLE_ROLES.contains(&role) {
             continue;
         }
+        // A frame inside another frame is read but not actionable: an action
+        // there needs the offset of the frame it lives in composed with its
+        // own, so the node carries no action id.
+        if node.prop_bool("nestedFrame") {
+            continue;
+        }
         let Some(backend_node_id) = node.backend_node_id else {
             continue;
         };

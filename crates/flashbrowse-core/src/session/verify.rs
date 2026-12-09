@@ -327,13 +327,40 @@ fn session_for_backend(snapshot: &Snapshot, backend: i64, fallback: &str) -> Str
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// The DOM session that owns a node of the tree, when the tree knows one.
+fn session_for_node(snapshot: &Snapshot, node_id: &str, fallback: &str) -> String {
+    snapshot
+        .sessions
+        .get(node_id)
+        .map(|frame| frame.session_id.clone())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 /// Probe one element in Chrome.
 async fn probe_element_cdp(
     session: &CdpSession,
     snapshot: &Snapshot,
     backend: i64,
 ) -> Result<Option<Probe>, CoreError> {
-    let dom_sid = session_for_backend(snapshot, backend, &session.session_id);
+    probe_element_cdp_in(session, snapshot, backend, None).await
+}
+
+/// Probe one element in Chrome, in the session of the node it belongs to.
+///
+/// Backend node ids are per session, so an element of a frame and an element
+/// of the page can carry the same id. The node id says which one is meant;
+/// without it the probe falls back to the id, which is all an action id
+/// carries.
+async fn probe_element_cdp_in(
+    session: &CdpSession,
+    snapshot: &Snapshot,
+    backend: i64,
+    node_id: Option<&str>,
+) -> Result<Option<Probe>, CoreError> {
+    let dom_sid = match node_id.map(|id| session_for_node(snapshot, id, &session.session_id)) {
+        Some(session_id) => session_id,
+        None => session_for_backend(snapshot, backend, &session.session_id),
+    };
     let Ok(resolved) =
         flashbrowse_cdp::protocol::dom::resolve_node(&session.client, &dom_sid, backend).await
     else {
@@ -422,6 +449,52 @@ async fn probe_selector_cdp(
             single = Some(probe);
         }
     }
+    // The frames inside a document that share its process have no session of
+    // their own, and a script evaluated in the parent document does not see
+    // into them: a selector that matches only inside such a frame used to be
+    // answered with "no element matches the selector". A frame in another
+    // process is a target of its own and was probed in its own session.
+    let out_of_process: Vec<String> =
+        flashbrowse_cdp::protocol::target::get_targets(&session.client)
+            .await
+            .ok()
+            .map(|response| {
+                response
+                    .target_infos
+                    .into_iter()
+                    .filter(|info| info.kind == "iframe")
+                    .map(|info| info.target_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+    let mut frames: Vec<(String, String)> = Vec::new();
+    for session_id in &sessions {
+        let Ok(tree) =
+            flashbrowse_cdp::protocol::page::get_frame_tree(&session.client, session_id).await
+        else {
+            continue;
+        };
+        for child in &tree.frame_tree.child_frames {
+            if !out_of_process.contains(&child.frame.id) {
+                frames.push((session_id.clone(), child.frame.id.clone()));
+            }
+        }
+    }
+    for (session_id, frame_id) in frames {
+        let Ok(Some(probe)) =
+            probe_selector_in_frame_cdp(session, &session_id, &frame_id, &script).await
+        else {
+            continue;
+        };
+        if probe.invalid {
+            invalid = true;
+            continue;
+        }
+        total = total.saturating_add(probe.count);
+        if probe.count == 1 {
+            single = Some(probe);
+        }
+    }
     if invalid {
         return Ok(SelectorProbe {
             invalid: true,
@@ -439,6 +512,54 @@ async fn probe_selector_cdp(
             ..SelectorProbe::default()
         }),
     }
+}
+
+/// Probe a selector inside one frame that shares the process of its parent.
+///
+/// The frame has no session of its own, and a script evaluated in the parent
+/// document does not see into it, so the probe runs in an isolated world of
+/// the frame, and the world is disposed again afterwards.
+async fn probe_selector_in_frame_cdp(
+    session: &CdpSession,
+    session_id: &str,
+    frame_id: &str,
+    script: &str,
+) -> Result<Option<SelectorProbe>, CoreError> {
+    let world: Value = session
+        .client
+        .send(
+            Some(session_id),
+            "Page.createIsolatedWorld",
+            serde_json::json!({ "frameId": frame_id, "worldName": "flashbrowse-verify" }),
+        )
+        .await?;
+    let Some(context_id) = world.get("executionContextId").and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let response: Value = session
+        .client
+        .send(
+            Some(session_id),
+            "Runtime.evaluate",
+            serde_json::json!({
+                "expression": script,
+                "contextId": context_id,
+                "returnByValue": true,
+            }),
+        )
+        .await?;
+    let _ = session
+        .client
+        .send(
+            Some(session_id),
+            "Page.disposeIsolatedWorld",
+            serde_json::json!({ "executionContextId": context_id }),
+        )
+        .await;
+    let Some(text) = response.pointer("/result/value").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::from_str(text).unwrap_or_default()))
 }
 
 /// Probe a selector in Firefox.
@@ -596,7 +717,7 @@ async fn visible_for_target_cdp(
                     "the node is in the tree, but the page gives it no element to check",
                 ));
             };
-            match probe_element_cdp(session, &snapshot, backend).await? {
+            match probe_element_cdp_in(session, &snapshot, backend, Some(&node.node_id)).await? {
                 Some(probe) => Ok(visible_outcome(&probe)),
                 None => Ok(CheckOutcome::new(
                     VerifyKind::Visible,
@@ -676,7 +797,15 @@ async fn visible_for_target_bidi(
                     format!("no node with role {role:?} named {name:?} is in the page"),
                 ));
             };
-            let backend = node.action_id.and_then(|id| snapshot.map.get(&id)).copied();
+            // A node without an action id still has an element: the tree
+            // carries no id for it because it is not actionable, or because
+            // it lives inside a frame nested in another frame. The backend
+            // node id of the tree answers for both.
+            let backend = node
+                .action_id
+                .and_then(|id| snapshot.map.get(&id))
+                .copied()
+                .or_else(|| snapshot.backend_by_node.get(&node.node_id).copied());
             let Some(backend) = backend else {
                 // Same rule as the Chrome path: without an element there is
                 // nothing to probe, so the check cannot pass.
@@ -758,7 +887,7 @@ async fn value_for_target_cdp(
             let Some(backend) = snapshot.backend_by_node.get(&node.node_id).copied() else {
                 return Ok((None, "the node has no element handle".to_string()));
             };
-            match probe_element_cdp(session, &snapshot, backend).await? {
+            match probe_element_cdp_in(session, &snapshot, backend, Some(&node.node_id)).await? {
                 Some(probe) => Ok((
                     probe.value,
                     describe_value(&probe.value_kind, &probe.selected_text),

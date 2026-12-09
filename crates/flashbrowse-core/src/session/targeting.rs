@@ -419,45 +419,107 @@ impl CdpSession {
     ) -> Result<crate::driver::SelectorMatches, CoreError> {
         let mut count = 0usize;
         let mut backend_ids = Vec::new();
+        // Every frame of the last tree is searched, including the frames that
+        // carry no action id: a frame inside another frame is read but cannot
+        // be acted on, and a selector that matches only inside it must not be
+        // answered with "no element matches the selector".
         let mut sessions = vec![self.session_id.clone()];
-        for frame in self.action_sessions.values() {
-            if !sessions.contains(&frame.session_id) {
-                sessions.push(frame.session_id.clone());
+        for session_id in &self.frame_sessions {
+            if !sessions.contains(session_id) {
+                sessions.push(session_id.clone());
             }
         }
         for session_id in sessions {
-            let Ok(root) =
+            if let Ok(root) =
                 flashbrowse_cdp::protocol::dom::get_document(&self.client, &session_id).await
+            {
+                self.matches_under(
+                    &session_id,
+                    root.root.node_id,
+                    selector,
+                    &mut count,
+                    &mut backend_ids,
+                )
+                .await;
+            }
+            // The frames inside this document that share its process have no
+            // session of their own, and a query on the parent document does
+            // not cross into them: a selector that matches only inside such a
+            // frame used to be answered with "no element matches the
+            // selector". A frame in another process has no content document
+            // here, so it is skipped and searched in its own session.
+            let Ok(tree) =
+                flashbrowse_cdp::protocol::page::get_frame_tree(&self.client, &session_id).await
             else {
                 continue;
             };
-            let Ok(found) = flashbrowse_cdp::protocol::dom::query_selector_all(
-                &self.client,
-                &session_id,
-                root.root.node_id,
-                selector,
-            )
-            .await
-            else {
-                continue;
-            };
-            for node_id in found.node_ids {
-                count = count.saturating_add(1);
-                let Ok(described) = flashbrowse_cdp::protocol::dom::describe_node(
+            for child in &tree.frame_tree.child_frames {
+                let Ok(owner) = flashbrowse_cdp::protocol::dom::get_frame_owner(
                     &self.client,
                     &session_id,
-                    node_id,
+                    &child.frame.id,
                 )
                 .await
                 else {
                     continue;
                 };
-                if let Some(backend) = described.node.backend_node_id {
-                    backend_ids.push(backend);
-                }
+                let Some(owner_backend) = owner.backend_node_id else {
+                    continue;
+                };
+                let Ok(Some(document)) =
+                    flashbrowse_cdp::protocol::dom::describe_frame_owner_content_document(
+                        &self.client,
+                        &session_id,
+                        owner_backend,
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                self.matches_under(
+                    &session_id,
+                    document,
+                    selector,
+                    &mut count,
+                    &mut backend_ids,
+                )
+                .await;
             }
         }
         Ok(crate::driver::SelectorMatches { count, backend_ids })
+    }
+
+    /// Every element under a node of a session that matches a selector.
+    async fn matches_under(
+        &self,
+        session_id: &str,
+        node_id: i64,
+        selector: &str,
+        count: &mut usize,
+        backend_ids: &mut Vec<i64>,
+    ) {
+        let Ok(found) = flashbrowse_cdp::protocol::dom::query_selector_all(
+            &self.client,
+            session_id,
+            node_id,
+            selector,
+        )
+        .await
+        else {
+            return;
+        };
+        for node_id in found.node_ids {
+            *count = count.saturating_add(1);
+            let Ok(described) =
+                flashbrowse_cdp::protocol::dom::describe_node(&self.client, session_id, node_id)
+                    .await
+            else {
+                continue;
+            };
+            if let Some(backend) = described.node.backend_node_id {
+                backend_ids.push(backend);
+            }
+        }
     }
 
     /// The locator candidates of an element, verified in the page.

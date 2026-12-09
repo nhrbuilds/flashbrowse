@@ -8,6 +8,7 @@ struct SettleSnapshot {
     nodes: Vec<crate::tree::SemanticNode>,
     map: ActionMap,
     action_sessions: HashMap<u32, FrameSession>,
+    frame_sessions: Vec<String>,
     raw_nodes: Vec<flashbrowse_cdp::protocol::accessibility::AXNode>,
 }
 
@@ -135,6 +136,7 @@ impl CdpSession {
         let mut nodes: Vec<crate::tree::SemanticNode> = Vec::new();
         let mut map = ActionMap::new();
         let mut action_sessions: HashMap<u32, FrameSession> = HashMap::new();
+        let mut frame_sessions: Vec<String> = Vec::new();
         // What the frame walk did for the tree that is finally accepted, so
         // the result can say which frames of this page are missing from it.
         let mut last_frames = crate::driver::FrameWalk::default();
@@ -411,6 +413,7 @@ impl CdpSession {
             let tree = self.driver.get_full_ax_tree_with_sessions().await?;
             let fresh = tree.nodes;
             let node_sessions = tree.node_sessions;
+            frame_sessions = distinct_frame_sessions(&node_sessions);
             last_frames = tree.frames;
             ax_fetch_ms = ax_fetch_ms.saturating_add(t_fetch.elapsed().as_millis() as u64);
             ax_fetches = ax_fetches.saturating_add(1);
@@ -490,6 +493,7 @@ impl CdpSession {
                     nodes: nodes.clone(),
                     map: map.clone(),
                     action_sessions: action_sessions.clone(),
+                    frame_sessions: frame_sessions.clone(),
                     raw_nodes: fresh.clone(),
                 });
             }
@@ -550,6 +554,7 @@ impl CdpSession {
             nodes = snapshot.nodes;
             map = snapshot.map;
             action_sessions = snapshot.action_sessions;
+            frame_sessions = snapshot.frame_sessions;
             accepted_raw_nodes = snapshot.raw_nodes;
         } else {
             accepted_raw_nodes = last_raw_nodes;
@@ -716,6 +721,7 @@ impl CdpSession {
         });
         self.action_map = map;
         self.action_sessions = action_sessions;
+        self.frame_sessions = frame_sessions;
         self.action_labels = build_action_labels(&nodes);
         self.last_tree = rendered.clone();
         tracing::debug!(target: "flashbrowse_core::session", ms = t_open.elapsed().as_millis(),

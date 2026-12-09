@@ -991,9 +991,10 @@ impl CdpDriver {
         }
         fetched.sort_by_key(|f| (f.owner_index.unwrap_or(usize::MAX), f.idx));
 
-        // The sessions of the frames that were read, so a frame nested inside
-        // one of them can be attributed to it.
-        let mut walked_sessions: Vec<(String, String)> = Vec::new();
+        // The frames that were read, with the session they were read from and
+        // the prefix their nodes carry, so a frame nested inside one of them
+        // can be read and spliced into the right block.
+        let mut walked_sessions: Vec<(String, String, String)> = Vec::new();
 
         for frame in fetched {
             let (nodes, session_id, out_of_process) = match frame.outcome {
@@ -1030,25 +1031,23 @@ impl CdpDriver {
                 owner_backend: frame.owner_backend,
                 out_of_process,
             };
-            walked_sessions.push((frame.frame_id.clone(), session_id));
+            walked_sessions.push((frame.frame_id.clone(), session_id, prefix.clone()));
             for n in &nodes {
                 node_sessions.insert(format!("{prefix}{}", n.node_id), fs.clone());
             }
             splice_frame_nodes(&mut all_nodes, nodes, &prefix, frame.owner_backend);
         }
 
-        // Second pass: a frame nested inside a frame of this page.
+        // Second pass: the frames of this page that live inside a frame of
+        // this page.
         //
-        // The main session cannot name the owner of such a frame, because the
-        // owner lives inside the outer frame's own document. The outer
-        // frame's session can name it, so the frame is recognised as content
-        // of this page and counted.
-        //
-        // The frame is not spliced: a coordinate inside it needs the offset
-        // of the outer frame composed with its own, and until that is done a
-        // click would land somewhere else and be reported as a success. A
-        // frame that is counted and named is better than one that is read
-        // and then missed.
+        // Their content is read and spliced under the element that owns them,
+        // in document order, so no visible text of the page is dropped. They
+        // carry no action id: an action inside such a frame needs the offset
+        // of the frame it lives in composed with its own, and until that is
+        // composed a click would land somewhere else and be reported as a
+        // success. A frame that is read and named is better than one that is
+        // read and then missed.
         //
         // The frames of another page cannot reach this list: a nested frame is
         // named by the frame tree of the frame it lives in, and that tree
@@ -1057,22 +1056,88 @@ impl CdpDriver {
         // with many foreign frames in that list spent the whole budget on
         // them and never reached its own nested frames.
         let mut seen: std::collections::HashSet<String> = candidate_ids.into_iter().collect();
-        for (_outer_frame_id, outer_session) in &walked_sessions {
-            if frames.nested >= MAX_CHILD_FRAMES {
-                break;
-            }
-            let Ok(tree) = page::get_frame_tree(&self.client, outer_session).await else {
+        let mut stack: Vec<(String, String, Vec<NestedFrame>)> = Vec::new();
+        for (_frame_id, session_id, prefix) in &walked_sessions {
+            let Ok(tree) = page::get_frame_tree(&self.client, session_id).await else {
                 continue;
             };
-            for frame in collect_child_frames(&tree.frame_tree) {
-                if frames.nested >= MAX_CHILD_FRAMES {
-                    break;
-                }
+            stack.push((
+                session_id.clone(),
+                prefix.clone(),
+                nested_frames(&tree.frame_tree),
+            ));
+        }
+        let mut nested_read = 0usize;
+        while let Some((parent_session, parent_prefix, children)) = stack.pop() {
+            for child in children {
+                let frame_id = child.id.clone();
                 // A frame the main walk already reported was read or counted
                 // there, so only a frame this page has not seen is nested.
-                if seen.insert(frame.id.clone()) {
-                    frames.nested = frames.nested.saturating_add(1);
+                if !seen.insert(frame_id.clone()) {
+                    continue;
                 }
+                if nested_read >= MAX_CHILD_FRAMES {
+                    // The same cap the top-level walk uses: a page that nests
+                    // hundreds of frames must not stall a navigation, and the
+                    // note says how many the cap left out.
+                    frames.skipped = frames.skipped.saturating_add(1);
+                    continue;
+                }
+                let outcome = self.read_nested_frame(&frame_id, &parent_session).await;
+                let (mut nodes, session_id, out_of_process) = match outcome {
+                    FrameOutcome::Walked {
+                        nodes,
+                        session_id,
+                        out_of_process,
+                    } => (nodes, session_id, out_of_process),
+                    FrameOutcome::Failed(reason) => {
+                        frames.failed = frames.failed.saturating_add(1);
+                        tracing::warn!(target: "flashbrowse_core::driver", frame = %frame_id, reason, "a frame inside another frame could not be read");
+                        continue;
+                    }
+                    FrameOutcome::Pending => {
+                        frames.pending = frames.pending.saturating_add(1);
+                        continue;
+                    }
+                    FrameOutcome::Empty => {
+                        frames.empty = frames.empty.saturating_add(1);
+                        continue;
+                    }
+                    FrameOutcome::NotOurs => continue,
+                };
+                if nodes.is_empty() {
+                    continue;
+                }
+                nested_read = nested_read.saturating_add(1);
+                frames.nested = frames.nested.saturating_add(1);
+                // The element that owns this frame lives in the document of
+                // the frame it lives in, so that session names the owner and
+                // the splice is scoped to that block: backend node ids are
+                // per session.
+                let owner_backend = dom::get_frame_owner(&self.client, &parent_session, &frame_id)
+                    .await
+                    .ok()
+                    .and_then(|response| response.backend_node_id);
+                let prefix = format!("{parent_prefix}n{nested_read}:");
+                let fs = FrameSession {
+                    session_id: session_id.clone(),
+                    owner_backend: None,
+                    out_of_process,
+                };
+                for node in &nodes {
+                    node_sessions.insert(format!("{prefix}{}", node.node_id), fs.clone());
+                }
+                mark_nested_frame_nodes(&mut nodes);
+                splice_frame_nodes_within(
+                    &mut all_nodes,
+                    nodes,
+                    &prefix,
+                    owner_backend,
+                    Some(&parent_prefix),
+                );
+                // The frames inside this one are read the same way, and the
+                // frame tree of the parent already names them.
+                stack.push((session_id, prefix, child.children));
             }
         }
 
@@ -1194,6 +1259,61 @@ impl CdpDriver {
         (owner_backend, self.judge(&candidate.frame_id, outcome))
     }
 
+    /// Read the content of a frame that lives inside another frame.
+    ///
+    /// The main session cannot name the owner of such a frame, so the owner
+    /// is not resolved here: the content is all this pass needs, because a
+    /// frame inside another frame carries no action id.
+    async fn read_nested_frame(&self, frame_id: &str, parent_session: &str) -> FrameOutcome {
+        // A session the frame was attached with is the one to read from.
+        if let Some(session_id) = self
+            .frames
+            .frames()
+            .into_iter()
+            .find(|entry| entry.frame_id == frame_id)
+            .and_then(|entry| entry.session_id)
+        {
+            let outcome = self.read_from_session(&session_id, true).await;
+            return self.judge(frame_id, outcome);
+        }
+        // In process: the session of the frame it lives in reads it.
+        if let Ok(response) =
+            accessibility::get_full_ax_tree_for_frame(&self.client, parent_session, frame_id).await
+        {
+            if frame_has_content(&response.nodes) {
+                self.clear_pending(frame_id);
+                return FrameOutcome::Walked {
+                    nodes: response.nodes,
+                    session_id: parent_session.to_string(),
+                    out_of_process: false,
+                };
+            }
+        }
+        // Out of process without a session yet: the target list names it.
+        let matched = target::get_targets(&self.client)
+            .await
+            .ok()
+            .map(|response| response.target_infos)
+            .and_then(|infos| {
+                infos
+                    .into_iter()
+                    .find(|info| info.kind == "iframe" && info.target_id == frame_id)
+            });
+        let Some(target_info) = matched else {
+            // Nothing to read and no session of its own: the frame is either
+            // still loading or empty, and the walk says which.
+            return self.pending_or_empty(frame_id);
+        };
+        let attached = match target::attach_to_target(&self.client, &target_info.target_id).await {
+            Ok(attached) => attached,
+            Err(error) => return FrameOutcome::Failed(format!("attach failed: {error}")),
+        };
+        let session_id = attached.session_id;
+        self.frames.record_session(frame_id, &session_id);
+        let outcome = self.read_from_session(&session_id, true).await;
+        self.judge(frame_id, outcome)
+    }
+
     /// Decide what a read from a frame's own session means.
     ///
     /// A frame whose document has not started answers with its root and
@@ -1311,13 +1431,67 @@ fn collect_child_frames(root: &page::FrameTree) -> Vec<page::FrameInfo> {
     out
 }
 
+/// A frame of a frame tree, with the frames inside it.
+struct NestedFrame {
+    id: String,
+    children: Vec<NestedFrame>,
+}
+
+/// The frames under a frame tree node, as owned values.
+fn nested_frames(tree: &page::FrameTree) -> Vec<NestedFrame> {
+    tree.child_frames
+        .iter()
+        .map(|child| NestedFrame {
+            id: child.frame.id.clone(),
+            children: nested_frames(child),
+        })
+        .collect()
+}
+
+/// Mark every node of a frame that lives inside another frame.
+///
+/// The compressor gives no action id to a marked node: an action inside such a
+/// frame needs the offset of the frame it lives in composed with its own, and
+/// until that is composed an action would be a silent wrong result.
+fn mark_nested_frame_nodes(nodes: &mut [accessibility::AXNode]) {
+    for node in nodes {
+        let props = node.properties.get_or_insert_with(Vec::new);
+        if !props.iter().any(|property| property.name == "nestedFrame") {
+            props.push(accessibility::AXProperty {
+                name: "nestedFrame".to_string(),
+                value: Some(accessibility::AXValue {
+                    type_: Some("boolean".to_string()),
+                    value: Some(Value::Bool(true)),
+                }),
+            });
+        }
+    }
+}
+
 /// Prefix a child frame's `nodeId`/`childIds` and splice its content under the
 /// matching `<iframe>` owner node in `parent_nodes`.
 pub(crate) fn splice_frame_nodes(
     parent_nodes: &mut Vec<accessibility::AXNode>,
+    child_nodes: Vec<accessibility::AXNode>,
+    prefix: &str,
+    owner_backend: Option<i64>,
+) {
+    splice_frame_nodes_within(parent_nodes, child_nodes, prefix, owner_backend, None);
+}
+
+/// The same splice, scoped to the nodes of one frame.
+///
+/// `within` is the prefix of the frame the owner element lives in. Backend
+/// node ids are per session, so a frame nested inside another frame has to
+/// look for its owner among the nodes of that frame only: a search across the
+/// whole tree could match an element of another document that happens to
+/// carry the same id.
+pub(crate) fn splice_frame_nodes_within(
+    parent_nodes: &mut Vec<accessibility::AXNode>,
     mut child_nodes: Vec<accessibility::AXNode>,
     prefix: &str,
     owner_backend: Option<i64>,
+    within: Option<&str>,
 ) {
     if child_nodes.is_empty() {
         return;
@@ -1331,10 +1505,14 @@ pub(crate) fn splice_frame_nodes(
         }
     }
 
+    let in_scope = |node: &accessibility::AXNode| match within {
+        Some(scope) => node.node_id.starts_with(scope),
+        None => true,
+    };
     let has_owner = owner_backend.is_some_and(|owner_id| {
         parent_nodes
             .iter()
-            .any(|n| n.backend_node_id == Some(owner_id))
+            .any(|n| in_scope(n) && n.backend_node_id == Some(owner_id))
     });
 
     // Collect the child frame's top-level content ids (children of its RootWebArea).
@@ -1369,10 +1547,10 @@ pub(crate) fn splice_frame_nodes(
         // the rendered one is preferred.
         let rendered = parent_nodes
             .iter()
-            .position(|n| n.backend_node_id == Some(owner_id) && !n.ignored);
+            .position(|n| in_scope(n) && n.backend_node_id == Some(owner_id) && !n.ignored);
         let any = parent_nodes
             .iter()
-            .position(|n| n.backend_node_id == Some(owner_id));
+            .position(|n| in_scope(n) && n.backend_node_id == Some(owner_id));
         if let Some(index) = rendered.or(any) {
             if let Some(owner) = parent_nodes.get_mut(index) {
                 owner.child_ids.extend(root_children);

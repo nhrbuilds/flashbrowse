@@ -1117,6 +1117,14 @@ pub struct CdpSession {
     /// The identity of the document the current tree belongs to.
     document_keyer: DocumentKeyer,
     action_sessions: HashMap<u32, FrameSession>,
+    /// The sessions of every frame of the last tree, including the frames that
+    /// carry no action id.
+    ///
+    /// A selector has to be searched in all of them: a frame inside another
+    /// frame is read but carries no action id, and a selector that matches
+    /// only inside such a frame must not be answered with "no element
+    /// matches the selector".
+    frame_sessions: Vec<String>,
     /// Role and accessible name per action ID, captured with the action map so
     /// a marked screenshot can label each mark without re-parsing the rendered
     /// tree.
@@ -1191,6 +1199,7 @@ impl CdpSession {
     pub fn invalidate_tree(&mut self) {
         self.action_map.clear();
         self.action_sessions.clear();
+        self.frame_sessions.clear();
         self.action_labels.clear();
         self.last_tree.clear();
     }
@@ -1321,6 +1330,17 @@ fn tree_fingerprint(nodes: &[crate::tree::SemanticNode], map: &crate::tree::Acti
         map.get(&id).hash(&mut h);
     }
     h.finish()
+}
+
+/// The sessions of every frame of a tree, without repeats.
+fn distinct_frame_sessions(node_sessions: &HashMap<String, FrameSession>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for frame in node_sessions.values() {
+        if !out.contains(&frame.session_id) {
+            out.push(frame.session_id.clone());
+        }
+    }
+    out
 }
 
 fn build_action_sessions(

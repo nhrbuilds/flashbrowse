@@ -44,7 +44,8 @@ fn outer_child_html(child_port: u16) -> String {
 }
 
 fn inner_child_html() -> String {
-    "<!doctype html><html><body><p>GRANDCHILD-FRAME</p></body></html>".to_string()
+    "<!doctype html><html><body><p>GRANDCHILD-FRAME</p><button id=\"deep\">Deep button</button></body></html>"
+        .to_string()
 }
 
 /// The page with the frames.
@@ -260,9 +261,9 @@ async fn a_selector_reaches_into_a_cross_site_frame() {
     session.shutdown().await;
 }
 
-/// A frame nested in a cross-site frame is counted and named, not read.
+/// A frame nested in a cross-site frame is read, and cannot be acted on.
 #[tokio::test]
-async fn a_frame_nested_in_a_cross_site_frame_is_counted_and_named() {
+async fn a_frame_nested_in_a_cross_site_frame_is_read_but_not_actionable() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
         return;
     }
@@ -292,12 +293,74 @@ async fn a_frame_nested_in_a_cross_site_frame_is_counted_and_named() {
         "the outer frame is read: {tree}"
     );
     assert!(
-        !tree.contains("GRANDCHILD-FRAME"),
-        "a nested cross-site frame is not read yet: {tree}"
+        tree.contains("GRANDCHILD-FRAME"),
+        "the frame inside it is read as well, so no visible text is dropped: {tree}"
     );
     assert!(
-        tree.contains("nested inside another frame"),
-        "the note must name the nested frame: {tree}"
+        !tree
+            .lines()
+            .any(|line| line.trim_start().starts_with('[') && line.contains("Deep button")),
+        "a frame inside another frame carries no action id: {tree}"
+    );
+    assert!(
+        tree.contains("read but cannot be acted on"),
+        "the note must say the frame is read but not actionable: {tree}"
+    );
+
+    // The element is in the tree and the page has it, so a read-only check
+    // answers for it.
+    let deep = Target::RoleName {
+        role: "button".to_string(),
+        name: "Deep button".to_string(),
+        exact: true,
+    };
+    let report = session
+        .verify(&[VerifyCheck::visible(deep.clone())])
+        .await
+        .expect("verify");
+    assert!(
+        report.checks[0].ok,
+        "a check must answer for an element inside a frame nested in another frame: {:?}",
+        report.checks[0]
+    );
+
+    // A selector reaches into the frame as well: the probe runs in an isolated
+    // world of the frame, because a script evaluated in the parent document
+    // does not see into it.
+    let report = session
+        .verify(&[VerifyCheck::visible(Target::Selector("#deep".to_string()))])
+        .await
+        .expect("verify by selector");
+    assert!(
+        report.checks[0].ok,
+        "a selector must reach into a frame nested in another frame: {:?}",
+        report.checks[0]
+    );
+
+    // An action is refused, and the refusal names the reason. A selector that
+    // matches only inside the nested frame must not be answered with "no
+    // element matches the selector".
+    let refused = session
+        .resolve_target(&deep)
+        .await
+        .expect_err("an action inside a nested frame is refused");
+    assert!(
+        matches!(
+            refused,
+            flashbrowse_core::CoreError::TargetNotActionable { .. }
+        ),
+        "the refusal must name the reason: {refused}"
+    );
+    let refused = session
+        .resolve_target(&Target::Selector("#deep".to_string()))
+        .await
+        .expect_err("an action by selector inside a nested frame is refused");
+    assert!(
+        !matches!(
+            refused,
+            flashbrowse_core::CoreError::TargetNotFound { .. }
+        ),
+        "a selector that matches inside a nested frame must not claim that nothing matches: {refused}"
     );
 
     session.shutdown().await;

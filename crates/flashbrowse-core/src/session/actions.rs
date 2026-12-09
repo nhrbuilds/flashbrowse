@@ -11,15 +11,24 @@ pub(super) fn frame_note(frames: &crate::driver::FrameWalk) -> String {
         .failed
         .saturating_add(frames.skipped)
         .saturating_add(frames.pending)
-        .saturating_add(frames.empty)
-        .saturating_add(frames.nested);
-    if missing == 0 {
-        return String::new();
+        .saturating_add(frames.empty);
+    let mut note = String::new();
+    if missing > 0 {
+        note.push_str(&format!(
+            "\n[flashbrowse: {missing} of this page's child frame(s) are not in this tree: {} could not be read, {} beyond the {MAX_CHILD_FRAMES} frame cap, {} still loading, {} empty]\n",
+            frames.failed, frames.skipped, frames.pending, frames.empty
+        ));
     }
-    format!(
-        "\n[flashbrowse: {missing} of this page's child frame(s) are not in this tree: {} could not be read, {} beyond the {MAX_CHILD_FRAMES} frame cap, {} still loading, {} empty, {} nested inside another frame]\n",
-        frames.failed, frames.skipped, frames.pending, frames.empty, frames.nested
-    )
+    if frames.nested > 0 {
+        // A frame inside another frame is in the tree, so it is not part of
+        // what is missing. It carries no action id, and the caller is told so
+        // instead of being left to wonder why an element it can see has no id.
+        note.push_str(&format!(
+            "\n[flashbrowse: {} frame(s) of this page are read but cannot be acted on: they live inside another frame]\n",
+            frames.nested
+        ));
+    }
+    note
 }
 
 impl CdpSession {
@@ -74,6 +83,7 @@ impl CdpSession {
         let mut rendered = render_nested(&self.title, &self.url, &nodes);
         rendered.push_str(&frame_note(&frames));
         self.action_sessions = action_sessions;
+        self.frame_sessions = distinct_frame_sessions(&node_sessions);
         self.action_labels = build_action_labels(&nodes);
         self.last_nodes = nodes;
         self.action_map = map;
@@ -966,7 +976,7 @@ mod frame_note_tests {
         };
         let note = frame_note(&frames);
         assert!(
-            note.contains("8 of this page's child frame(s) are not in this tree"),
+            note.contains("5 of this page's child frame(s) are not in this tree"),
             "{note}"
         );
         assert!(note.contains("1 could not be read"), "{note}");
@@ -976,7 +986,25 @@ mod frame_note_tests {
         );
         assert!(note.contains("1 still loading"), "{note}");
         assert!(note.contains("1 empty"), "{note}");
-        assert!(note.contains("3 nested inside another frame"), "{note}");
+    }
+
+    #[test]
+    fn a_frame_inside_another_frame_is_reported_as_read_but_not_actionable() {
+        let frames = FrameWalk {
+            walked: 2,
+            nested: 3,
+            ..FrameWalk::default()
+        };
+        let note = frame_note(&frames);
+        assert!(
+            !note.contains("are not in this tree"),
+            "a frame inside another frame is in the tree: {note}"
+        );
+        assert!(
+            note.contains("3 frame(s) of this page are read but cannot be acted on"),
+            "{note}"
+        );
+        assert!(note.contains("they live inside another frame"), "{note}");
     }
 
     #[test]

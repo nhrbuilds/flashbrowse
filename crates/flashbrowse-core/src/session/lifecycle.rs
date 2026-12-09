@@ -168,6 +168,7 @@ impl CdpSession {
             browser_context_id: None,
             media_emulation: MediaEmulation::default(),
             granted_permissions: Arc::default(),
+            frame_sessions: Vec::new(),
             #[cfg(test)]
             restore_fails_for_tests: false,
             _stop_tx: stop_tx,
@@ -348,6 +349,7 @@ impl CdpSession {
             browser_context_id: None,
             media_emulation: MediaEmulation::default(),
             granted_permissions: Arc::default(),
+            frame_sessions: Vec::new(),
             #[cfg(test)]
             restore_fails_for_tests: false,
             _stop_tx: stop_tx,

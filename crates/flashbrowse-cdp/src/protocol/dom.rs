@@ -143,6 +143,36 @@ pub async fn get_frame_owner(
         .await
 }
 
+/// The content document of a frame owner element, as a node id.
+///
+/// A frame that shares the process of its parent has no session of its own,
+/// and a query on the parent document does not cross into it, so the content
+/// document is what makes such a frame searchable. `None` means the element
+/// owns no content document in this session, which is what a frame in another
+/// process looks like from here.
+pub async fn describe_frame_owner_content_document(
+    client: &CdpClient,
+    session_id: &str,
+    owner_backend_node_id: i64,
+) -> Result<Option<i64>, CdpError> {
+    let value: serde_json::Value = client
+        .send(
+            Some(session_id),
+            "DOM.describeNode",
+            serde_json::json!({
+                "backendNodeId": owner_backend_node_id,
+                "depth": 1,
+                "pierce": true,
+            }),
+        )
+        .await?;
+    Ok(value
+        .get("node")
+        .and_then(|node| node.get("contentDocument"))
+        .and_then(|document| document.get("nodeId"))
+        .and_then(serde_json::Value::as_i64))
+}
+
 /// `DOM.resolveNode` - turn a backend node id into a JS object handle.
 pub async fn resolve_node(
     client: &CdpClient,
