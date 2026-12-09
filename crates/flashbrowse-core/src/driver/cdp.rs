@@ -22,38 +22,61 @@ use crate::CoreError;
 /// handful at a time keeps the page from stalling.
 const MAX_OWNER_CONCURRENCY: usize = 8;
 
-/// Decide whether a candidate belongs to this page, given the owner the
-/// browser named for it.
-///
-/// `None` means the frame is not content of this page: the main session could
-/// not name an owner for it and the frame tree of this page does not list it.
-/// Such a frame is dropped before the cap, so it never consumes the budget of
-/// the frames that are.
-fn owned_candidate(mut candidate: FrameCandidate, owner: Option<i64>) -> Option<FrameCandidate> {
-    if owner.is_none() && !candidate.in_parent_tree {
-        return None;
-    }
-    candidate.owner_backend = owner;
-    Some(candidate)
+/// What the browser answered when the walk asked who owns a candidate frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerAnswer {
+    /// The browser named an owner, or the candidate already carried one.
+    Named(Option<i64>),
+    /// The browser could not name an owner for the frame.
+    Unknown,
 }
 
-/// Apply the frame cap to the frames of this page, and say how many the cap
-/// left out.
+/// Decide what the walk reads, given every candidate and the answer the
+/// browser gave for each.
 ///
-/// The cap keeps an ad-heavy page from stalling a navigation. Only the frames
-/// of this page reach it: applying it to every candidate was the defect,
+/// The two steps are one decision and they are made in this order: a candidate
+/// that is not content of this page is dropped first, and the cap is applied
+/// to what is left. Applying the cap to every candidate was the defect,
 /// because a page with a few frames of its own read nothing when thirty-two
 /// frames of a page this session left came first in the candidate list.
-fn plan_walk(owned: Vec<FrameCandidate>, cap: usize) -> (Vec<FrameCandidate>, usize) {
+///
+/// This is the whole decision, so it is one pure function that the driver
+/// calls and the tests exercise: a change that caps the candidates before
+/// ownership has to change this function, and the tests below fail when it
+/// does.
+fn plan_frame_walk(
+    candidates: Vec<FrameCandidate>,
+    answers: Vec<OwnerAnswer>,
+) -> (Vec<FrameCandidate>, usize) {
+    let owned: Vec<FrameCandidate> = candidates
+        .into_iter()
+        .zip(answers)
+        .filter_map(|(mut candidate, answer)| {
+            let owner = match answer {
+                OwnerAnswer::Named(owner) => owner,
+                // The frame tree of this page lists it, so it is ours even
+                // when the owner cannot be resolved yet.
+                OwnerAnswer::Unknown if candidate.in_parent_tree => None,
+                // Not content of this page. It is dropped before the cap, so
+                // it never consumes the budget of the frames that are.
+                OwnerAnswer::Unknown => return None,
+            };
+            if owner.is_none() && !candidate.in_parent_tree {
+                return None;
+            }
+            candidate.owner_backend = owner;
+            Some(candidate)
+        })
+        .collect();
     let reported = owned.len();
-    let walkable: Vec<FrameCandidate> = owned.into_iter().take(cap).collect();
+    let walkable: Vec<FrameCandidate> = owned.into_iter().take(MAX_CHILD_FRAMES).collect();
     let skipped = reported.saturating_sub(walkable.len());
     (walkable, skipped)
 }
 
 #[cfg(test)]
 mod frame_plan_tests {
-    use super::{owned_candidate, plan_walk, FrameCandidate};
+    use super::{plan_frame_walk, FrameCandidate, OwnerAnswer};
     use crate::driver::MAX_CHILD_FRAMES;
 
     fn candidate(id: &str, in_parent_tree: bool) -> FrameCandidate {
@@ -66,51 +89,82 @@ mod frame_plan_tests {
         }
     }
 
+    /// The browser names an owner only for the frames of this page.
+    fn answers_for(candidates: &[FrameCandidate]) -> Vec<OwnerAnswer> {
+        candidates
+            .iter()
+            .map(|candidate| {
+                if candidate.frame_id.starts_with("own-") {
+                    OwnerAnswer::Named(Some(1))
+                } else {
+                    OwnerAnswer::Unknown
+                }
+            })
+            .collect()
+    }
+
     #[test]
     fn a_frame_of_another_page_is_dropped_before_the_cap() {
         // The main session cannot name an owner for it, and the frame tree of
         // this page does not list it.
-        assert!(owned_candidate(candidate("foreign", false), None).is_none());
+        let (walkable, skipped) = plan_frame_walk(
+            vec![candidate("foreign", false)],
+            vec![OwnerAnswer::Unknown],
+        );
+        assert!(walkable.is_empty(), "a frame of another page is not read");
+        assert_eq!(
+            skipped, 0,
+            "and it is not counted as a frame this page lost to the cap"
+        );
     }
 
     #[test]
     fn a_frame_of_this_page_keeps_its_owner() {
-        let owned =
-            owned_candidate(candidate("own", false), Some(42)).expect("a frame of this page");
-        assert_eq!(owned.owner_backend, Some(42));
+        let (walkable, _) = plan_frame_walk(
+            vec![candidate("own", false)],
+            vec![OwnerAnswer::Named(Some(42))],
+        );
+        assert_eq!(walkable.len(), 1);
+        assert_eq!(walkable[0].owner_backend, Some(42));
         // A frame the frame tree of this page lists belongs to this page even
         // when the owner cannot be resolved yet.
-        assert!(owned_candidate(candidate("listed", true), None).is_some());
+        let (walkable, _) =
+            plan_frame_walk(vec![candidate("listed", true)], vec![OwnerAnswer::Unknown]);
+        assert_eq!(
+            walkable.len(),
+            1,
+            "a listed frame is ours even without an owner"
+        );
     }
 
     #[test]
     fn a_mixed_candidate_list_reads_every_frame_of_this_page() {
         // Thirty-six frames of a page this session left come first, then four
-        // of the page it is on now. The browser names an owner only for the
-        // four. Applying the cap to the whole list would read thirty-two
-        // frames of the other page and none of this one.
+        // of the page it is on now. Applying the cap to the whole list would
+        // read thirty-two frames of the other page and none of this one.
         let mut candidates: Vec<FrameCandidate> = (0..36)
             .map(|index| candidate(&format!("foreign-{index}"), false))
             .collect();
         candidates.extend((0..4).map(|index| candidate(&format!("own-{index}"), false)));
-        let owned: Vec<FrameCandidate> = candidates
-            .into_iter()
-            .filter_map(|candidate| {
-                let owner = candidate.frame_id.starts_with("own-").then_some(1);
-                owned_candidate(candidate, owner)
-            })
-            .collect();
-        let (walkable, skipped) = plan_walk(owned, MAX_CHILD_FRAMES);
+        let answers = answers_for(&candidates);
+        let (walkable, skipped) = plan_frame_walk(candidates, answers);
         assert_eq!(walkable.len(), 4, "every frame of this page is read");
         assert_eq!(skipped, 0, "and the cap left out nothing");
+        assert!(
+            walkable
+                .iter()
+                .all(|candidate| candidate.frame_id.starts_with("own-")),
+            "and no frame of the other page is read"
+        );
     }
 
     #[test]
     fn the_cap_counts_only_the_frames_of_this_page() {
-        let owned: Vec<FrameCandidate> = (0..40)
+        let candidates: Vec<FrameCandidate> = (0..40)
             .map(|index| candidate(&format!("own-{index}"), false))
             .collect();
-        let (walkable, skipped) = plan_walk(owned, MAX_CHILD_FRAMES);
+        let answers = answers_for(&candidates);
+        let (walkable, skipped) = plan_frame_walk(candidates, answers);
         assert_eq!(walkable.len(), MAX_CHILD_FRAMES);
         assert_eq!(skipped, 8);
     }
@@ -865,43 +919,31 @@ impl CdpDriver {
             .iter()
             .map(|candidate| candidate.frame_id.clone())
             .collect();
-        let owned: Vec<FrameCandidate> = stream::iter(candidates)
-            .map(|candidate| async move {
-                let owner = match candidate.owner_backend {
-                    Some(owner) => Some(owner),
-                    None => {
-                        match dom::get_frame_owner(
-                            &self.client,
-                            &self.session_id,
-                            &candidate.frame_id,
-                        )
-                        .await
-                        {
-                            Ok(response) => response.backend_node_id,
-                            // The frame tree lists it, so it is ours even
-                            // when the owner cannot be resolved yet.
-                            Err(_) if candidate.in_parent_tree => None,
-                            Err(_) => return None,
-                        }
-                    }
-                };
-                // A frame of another page is dropped here, before the cap, so
-                // it never consumes the budget of the frames of this page.
-                owned_candidate(candidate, owner)
-            })
-            .buffer_unordered(MAX_OWNER_CONCURRENCY)
-            .collect::<Vec<Option<FrameCandidate>>>()
-            .await
-            .into_iter()
-            .flatten()
+        // The answers are collected in candidate order, because the decision
+        // pairs each candidate with its own answer.
+        let owner_requests: Vec<(String, Option<i64>)> = candidates
+            .iter()
+            .map(|candidate| (candidate.frame_id.clone(), candidate.owner_backend))
             .collect();
+        let answers: Vec<OwnerAnswer> = stream::iter(owner_requests)
+            .map(|(frame_id, known)| async move {
+                if let Some(owner) = known {
+                    return OwnerAnswer::Named(Some(owner));
+                }
+                match dom::get_frame_owner(&self.client, &self.session_id, &frame_id).await {
+                    Ok(response) => OwnerAnswer::Named(response.backend_node_id),
+                    Err(_) => OwnerAnswer::Unknown,
+                }
+            })
+            .buffered(MAX_OWNER_CONCURRENCY)
+            .collect()
+            .await;
 
         // Cap the walk so an ad-heavy page cannot stall a navigation, and say
-        // how many frames of this page the cap left out.
+        // how many frames of this page the cap left out. The whole decision is
+        // one pure function, so the tests exercise the code the driver runs.
         const MAX_FRAME_CONCURRENCY: usize = 4;
-        // Every frame of this page that was reported beyond the cap is
-        // counted, so the result can say what it left out.
-        let (walkable, skipped) = plan_walk(owned, MAX_CHILD_FRAMES);
+        let (walkable, skipped) = plan_frame_walk(candidates, answers);
         frames.skipped = skipped;
         let mut fetched: Vec<FetchedFrame> = stream::iter(walkable.into_iter().enumerate())
             .map(|(idx, candidate)| async move {
