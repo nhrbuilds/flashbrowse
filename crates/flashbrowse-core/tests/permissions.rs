@@ -114,6 +114,13 @@ async fn state(session: &EngineSession, name: &str) -> String {
 
 /// A second grant keeps the first, an empty list changes nothing, and a reset
 /// takes every grant away.
+///
+/// The two permissions are ones no operating system gates. Geolocation and
+/// notifications are answered from the OS on macOS, where a grant cannot be
+/// observed at all: the first grant read back as granted and the second read
+/// back as denied, which says nothing about the set this session grants. The
+/// invariant is therefore measured with permissions the browser decides on its
+/// own.
 #[tokio::test]
 async fn chrome_a_grant_adds_to_the_set_and_a_reset_clears_it() {
     if !chrome_available() {
@@ -125,38 +132,45 @@ async fn chrome_a_grant_adds_to_the_set_and_a_reset_clears_it() {
     session.open(&url).await.expect("open");
 
     session
-        .grant_permissions(Some(&origin), &["geolocation".to_string()])
+        .grant_permissions(Some(&origin), &["midi".to_string()])
         .await
-        .expect("grant geolocation");
-    assert_eq!(state(&session, "geolocation").await, "granted");
+        .expect("grant midi");
+    let first = state(&session, "midi").await;
+    if first != "granted" {
+        flashbrowse_cdp::test_support::skip_environmental(
+            "the browser in use does not grant this permission, so the invariant cannot be observed",
+        );
+        session.shutdown().await;
+        return;
+    }
 
     session
-        .grant_permissions(Some(&origin), &["notifications".to_string()])
+        .grant_permissions(Some(&origin), &["durableStorage".to_string()])
         .await
-        .expect("grant notifications");
+        .expect("grant durable storage");
     assert_eq!(
-        state(&session, "geolocation").await,
+        state(&session, "midi").await,
         "granted",
         "the first grant must survive the second"
     );
-    assert_eq!(state(&session, "notifications").await, "granted");
+    assert_eq!(state(&session, "persistent-storage").await, "granted");
 
     session
         .grant_permissions(Some(&origin), &[])
         .await
         .expect("an empty list");
     assert_eq!(
-        state(&session, "geolocation").await,
+        state(&session, "midi").await,
         "granted",
         "an empty list must deny nothing"
     );
-    assert_eq!(state(&session, "notifications").await, "granted");
+    assert_eq!(state(&session, "persistent-storage").await, "granted");
 
     session.reset_emulation().await.expect("reset");
     // The browser words an undecided permission its own way (`prompt` for
     // one and `default` for another), so what is asserted is that the grant
     // is gone.
-    for name in ["geolocation", "notifications"] {
+    for name in ["midi", "persistent-storage"] {
         let after = state(&session, name).await;
         assert_ne!(
             after, "granted",

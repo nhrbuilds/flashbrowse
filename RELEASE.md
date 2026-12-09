@@ -1,5 +1,39 @@
 # Release checklist - flashbrowse
 
+## The v1.8.1 release, in order
+
+The fixes of the v1.8.0 audits are on the branch `v1.8.0`, which shares its
+name with the tag `v1.8.0`. A command that says `v1.8.0` resolves to the
+tag, so the merge below names the branch explicitly: `git merge v1.8.0` would
+merge the released tag into `main`, report that `main` is already up to date,
+and the fixes would never reach `main`.
+
+1. Merge the branch into `main` and push `main`:
+   `git checkout main && git merge --no-ff refs/heads/v1.8.0 && git push origin main`.
+2. Wait for the Linux, Windows and macOS CI jobs and the release-build matrix
+   to pass. The release workflow itself only runs after a tag is pushed, so
+   nothing is published yet at this point.
+3. Re-run the gates on the merged `main`: `cargo fmt --all --check`,
+   `cargo clippy --workspace --all-targets -- -D warnings` and
+   `cargo test --workspace`.
+4. Tag the verified `main` commit: `git tag v1.8.1 <verified-sha>`, check
+   that `git rev-parse 'v1.8.1^{commit}'` returns the same SHA, then
+   `git push origin v1.8.1`. The five-target `release.yml` workflow builds
+   the release assets and publishes the GitHub release from that tag.
+5. The npm wrapper needs the published assets. In the `flashbrowse-js`
+   repository, run `npm run pin:native -- v1.8.1` to pin the published archive
+   sizes and digests, `npm run prepare:native` to fetch the verified binaries,
+   then the wrapper version bump and `npm run publish:all`. The publish script
+   refuses to publish a wrapper version against the native release of another
+   one, so the pin and the wrapper version have to agree. The publish step
+   needs the npm 2FA one-time password.
+6. The site update (`nhrdev.com/portfolio`) follows the release.
+
+The soak reports of this release are
+`eval/results/soak-v1.8.1-chrome.json` and
+`eval/results/soak-v1.8.1-firefox.json`, both run with the final binary whose
+SHA-256 they record.
+
 ## The v1.8.0 release, in order
 Every step below is the maintainer's. Nothing here pushes for you, and
 nothing publishes for you.

@@ -4,7 +4,73 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-09
+
 ### Fixed
+- **A frame inside another frame is read.** A cross-site frame nested inside a
+  cross-site frame was counted and named but never read, so its visible text
+  was dropped. Its content is now in the tree under the element that owns it,
+  in document order. Its elements carry no action id: a coordinate inside such
+  a frame needs the offset of the frame it lives in composed with its own, and
+  a click that misses would be reported as a success. A read-only check answers
+  for those elements, and an action on one is refused with the reason instead
+  of being reported as "no element matches".
+- **A selector reaches into a frame that shares the process of its parent.**
+  `browser_act`, `browser_wait_for` and `browser_verify` by CSS selector
+  searched only the document of each session, so a selector that matched only
+  inside an in-process frame was answered with "no element matches the
+  selector". The content document of such a frame is searched now.
+- **A selector reaches into a cross-site frame.** `browser_verify` and
+  `browser_wait_for` by CSS selector searched only the top-level document, so
+  an element inside a cross-site frame was reported as missing while an action
+  id and a role with a name found it. Every frame session of the page is
+  searched now.
+- **A wait that runs out of time says so.** A `browser_wait_for` timeout was
+  reported as a navigation failure with a browser error page. It now names
+  what was waited for and for how long.
+- **A value check on something that has no value fails.** A `value` check
+  fell back to the text of the element, so `non_empty` passed on any element
+  that had text. Only a form control and an editable element have a value now.
+- **A text pattern is matched against the whole visible text.** `^` and `$`
+  anchored one line of the tree instead of the text, so a pattern matched any
+  single line. Write `(?m)` for a line anchor.
+- **`browser_find` with `limit: 0` returns no hits.** A limit is a maximum,
+  not a switch: it used to return every match.
+- **A locale tag with an extension is accepted.** `en-US-u-ca-japanese` is a
+  valid BCP 47 tag and was refused.
+- **`browser_emulate` refuses what it cannot apply.** A null `viewport`,
+  `geolocation` or `permissions` is a type error instead of a silent no-op, an
+  unknown key is refused, `max_touch_points` needs `touch`, a count the
+  browser cannot hold is refused with the limit named, and a call that names
+  nothing says that nothing changed.
+- **Turning touch off gives the page its own touch point count back.**
+  `touch: false` cleared the browser side and left
+  `navigator.maxTouchPoints` reporting the emulated number.
+- **A permission failure reads as a sentence.** The raw protocol text of a
+  refused grant is translated into a message that names the permission and the
+  origin.
+- **A reset clears the permissions on Firefox too.** The browser has no
+  command that clears every grant, so the session names the permissions it
+  granted and puts each of them back.
+- **A cookie with no name, or an expiry that is not a timestamp, is refused.**
+  A negative expiry used to produce a live cookie that was stored and sent to
+  the server.
+- **A storage state that is not a state is refused as one.** The message no
+  longer blames a navigation that never happened.
+- **A web storage value is held to the limit a browser can hold.** The refusal
+  named the internal mechanism and the much smaller limit an arbitrary
+  expression is held to.
+- **A cross-site frame nested in a cross-site frame is found through the frame
+  it lives in.** The frames of another page could spend the budget of that
+  second pass, so a page with many foreign frames never reached its own nested
+  frames.
+- **An attach endpoint that cannot be reached fails at startup.** `--cdp-url`
+  and `--wss-ca-file` were checked on the first tool call, so `initialize` and
+  `tools/list` succeeded against a browser that was never there. The doctor
+  parses the CA file instead of only checking that it exists.
+- **The doctor measures cross-site frame content.** It reported a pass on the
+  strength of a separate process alone; it now requires the frame content to be
+  in the tree and names the nested-frame limitation.
 - **A frame of another page no longer consumes this page's frame budget.**
   The candidates of the frame walk came from four sources, and two of them
   are not scoped to this page: the target list names every iframe target in

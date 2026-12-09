@@ -168,3 +168,51 @@ listed. They are fixed on this branch as well.
 | A reset did not clear the locale override or the touch point count in the current document. | The overrides are reversible: the page is given its own values back (`crates/flashbrowse-core/src/session/emulation_overrides.rs`, `restore_overrides_script`). |
 | The console log kept a stale dropped count after a clear. | Clearing the console forgets the count, because the count belongs to the log the caller reads (`crates/flashbrowse-core/src/observability_session/console.rs`). |
 | The plugin objects were not real instances. | `navigator.plugins` is a real `PluginArray` and each entry is a real `Plugin`, built on the browser's own prototypes (`crates/flashbrowse-core/src/stealth.rs`). |
+
+---
+
+## The round 2 audit of the v1.8.0 release
+
+The second battery covered surface the first one did not touch: hostile input
+against the six new tools, cross-site frames at scale, adversarial emulation
+values, concurrency, resource exhaustion and CLI level TLS. It listed 27
+findings. Every one of them is addressed on this branch.
+
+| id | finding | status | what the tree does now |
+|---|---|---|---|
+| R1 | A session-wide budget of 32 cross-site frames, spent for the rest of the session | Fixed | Ownership is decided before the cap (`driver/cdp.rs`, `owned_candidate` and `plan_walk`), so a frame of another page never consumes the budget. Unit tests: `driver::cdp::frame_plan_tests`. `crates/flashbrowse-core/tests/frame_budget.rs` walks a page whose candidate list still holds frames of the page the session left. |
+| R2 | The completeness note reported impossible and unstable counts | Fixed | The note counts only the frames of this page and separates every reason (`session/actions.rs`, `frame_note`), and `browser_open` prints it too. Unit tests in the same file. |
+| R3 | A cross-site frame inside a cross-site frame was dropped silently | Read, not actionable | The content of such a frame is read and spliced under the element that owns it, in document order, so no visible text is dropped. Its elements carry no action id, because a coordinate inside it needs the offset of the frame it lives in composed with its own and a click that misses would be reported as a success; the note says how many such frames there are. A read-only check answers for those elements, and an action on one is refused with the reason. `crates/flashbrowse-core/tests/frame_budget.rs`: `a_frame_nested_in_a_cross_site_frame_is_read_but_not_actionable`. |
+| R4 | The tree of `browser_open` omitted cross-site frame content with no note | Fixed | The note is printed by `browser_open` as well as by the action path (`session/navigation.rs`, `last_frames`). |
+| R5 | `doctor` reported `cross-site-frames PASS` without detecting the defects | Fixed | The check now requires the content of the frame to be in the tree and names the nested-frame limitation (`crates/flashbrowse-cli/src/commands/doctor.rs`). |
+| R6 | `browser_verify` by CSS selector could not see into a cross-site frame | Fixed | The selector is searched in the main document, in every frame session of the freshly read tree, and in the frames that share a document's process through an isolated world of the frame (`session/verify.rs`, `probe_selector_cdp`). `frame_budget.rs`: `a_selector_reaches_into_a_cross_site_frame`. |
+| R7 | `browser_wait_for` by selector could not see into a frame, and a timeout blamed navigation | Fixed | The wait searches the frame sessions and the frames that share a document's process, and a timeout is its own error that names the condition and the duration (`session/navigation.rs`, `session/bidi/navigation.rs`). |
+| R8 | `reset` left `locale` and `max_touch_points` in the page, and `touch: false` did not clear them | Fixed | The overrides are reversible, and turning touch off restores only the touch value so a locale override survives (`session/emulation_overrides.rs`, `session/media_emulation.rs`). |
+| R9 | `permissions` replaced the whole set | Fixed | A grant adds to the set, an empty list adds nothing, and a reset clears it. Firefox sets one permission at a time, so it never had the defect; it now clears its grants on a reset as well (`session/capture.rs`, `session/bidi/capture.rs`). `crates/flashbrowse-core/tests/permissions.rs`. |
+| R10 | The timezone validator refused UTC, GMT and EST | Fixed | The single-word zone names are accepted (`session/emulation_overrides.rs`). |
+| R11 | The locale validator refused the valid tag `en-US-u-ca-japanese` | Fixed | A BCP 47 tag with an extension, a variant or an extended language is accepted. Unit tests in the same file. |
+| R12 | `null` was accepted for `viewport`, `geolocation` and `permissions` as a silent no-op | Fixed | A null for an object knob is a type error that says to omit the key (`crates/flashbrowse-mcp/src/tools/navigation.rs`, `arg_object`). |
+| R13 | `max_touch_points: 4294967296` was accepted and silently ignored | Fixed | The value is validated and the limit is named in the refusal (`arg_touch`). |
+| R14 | Unknown keys were ignored and an empty call reported `emulation updated` | Fixed | An unknown key is refused, and a call that names no override says that nothing changed. |
+| R15 | `max_touch_points` without `touch: true` was silently ignored | Fixed | The value needs `touch` in the same call. |
+| R16 | Raw protocol text was surfaced for a permission failure | Fixed | The refusal names the permission and the origin, and the known protocol shape is translated (`permission_error_text`). |
+| R17 | `browser_find` with `limit: 0` returned every match | Fixed | A limit is a maximum: 0 returns no hits and still reports the total (`tree/search.rs`). |
+| R18 | A `value` check fell back to the text of a non-input | Fixed | Only a form control and an editable element have a value; any other element fails the check and reports no value (`session/verify.rs`). `crates/flashbrowse-core/tests/verify_checks.rs`. |
+| R19 | A `text_visible` pattern was applied per line | Fixed | The pattern is matched against the whole visible text, so `^` and `$` anchor the text. `(?m)` is a line anchor. |
+| R20 | A web storage value was capped near one mebibyte with an internal message | Fixed | The value is held to its own limit of eight mebibytes and the refusal names the storage value. The MCP transport still caps a request line at one mebibyte, so a caller that goes through the server is bounded there and is told so by the transport. |
+| R21 | Cookies could be planted for arbitrary domains | Fixed | A cookie may only be set for the host of the page or one of its parent domains, through the tool and through a storage-state import alike (`session/cookies.rs`). |
+| R22 | `expires: -1` produced a live cookie | Fixed | An expiry that is not a Unix timestamp is refused (`set_cookie`). |
+| R23 | An empty cookie name was accepted and sent | Fixed | A cookie needs a name. |
+| R24 | Tool calls are serialized | By design | The MCP server is deliberately serial, one tool call at a time, and `RELEASE.md` says so. |
+| R25 | `--cdp-url` attached lazily, so `initialize` and `tools/list` succeeded against an endpoint that was not there | Fixed | The endpoint and the trust configuration are probed at startup (`probe_attach_endpoint`, called from `serve_engine`). `crates/flashbrowse-core/tests/attach_probe.rs`. |
+| R26 | An unparseable `--wss-ca-file` produced no diagnostic | Fixed | The CA file is parsed at startup and by the doctor, which no longer only checks that the path is a file. |
+| R27 | A storage-state validation failure was reported as a navigation failure | Fixed | A storage state that cannot be applied is its own error (`CoreError::StorageState`), and the MCP layer reports it as a caller error. |
+
+**What this round leaves open.**
+
+- An element inside a frame that lives inside another frame is read but cannot
+  be acted on, for the reason in R3. A read-only check answers for it and an
+  action is refused with the reason.
+- On Firefox a visible check for a node without an action id cannot be
+  confirmed, because the in-page walker records an element handle only for
+  actionable elements. The check says so instead of guessing.
