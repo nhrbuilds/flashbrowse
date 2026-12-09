@@ -60,6 +60,7 @@ use settling::NetActivity;
 pub use cookies::{CookieAction, CookieInfo, CookieSpec, StorageAction, StorageArea};
 pub use emulation_overrides::{is_locale_tag, is_timezone_id};
 pub use flashbrowse_cdp::launcher::ChromeVariant;
+pub use lifecycle::probe_attach_endpoint;
 pub use media_emulation::{
     ColorScheme, ForcedColors, MediaEmulation, ReducedMotion, TouchEmulation,
 };
@@ -253,6 +254,36 @@ pub enum CoreError {
     UnsupportedKey(String),
     #[error("navigation failed (browser error page): {0}")]
     NavigationFailed(String),
+    /// An attach endpoint that could not be reached.
+    ///
+    /// The message names the endpoint, because the failure is a
+    /// configuration error rather than something a tool call did.
+    #[error("the browser endpoint could not be reached: {0}")]
+    AttachUnreachable(String),
+    /// A storage state that cannot be applied.
+    ///
+    /// A storage-state problem is not a navigation problem: nothing was
+    /// navigated when the file is refused, so the message must not say the
+    /// browser showed an error page.
+    #[error("storage state refused: {0}")]
+    StorageState(String),
+    /// A cookie the session refused to plant.
+    ///
+    /// The refusal names the cookie and the rule it broke, so a caller is
+    /// not told a navigation failed when a cookie was simply not allowed.
+    #[error("cookie refused: {0}")]
+    CookieRefused(String),
+    /// A wait that ran out of time.
+    ///
+    /// The page did not fail: the condition simply never became true, so the
+    /// message names what was waited for and for how long.
+    #[error("wait_for timed out after {timeout_ms}ms: {condition}")]
+    WaitTimeout {
+        /// How long the wait was allowed to run, in milliseconds.
+        timeout_ms: u64,
+        /// What was waited for, in the words of the caller.
+        condition: String,
+    },
     /// The navigation did not reach the document that was asked for.
     ///
     /// The browser is still showing the document it was showing before the

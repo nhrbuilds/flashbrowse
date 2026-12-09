@@ -619,3 +619,32 @@ impl Drop for CdpSession {
         }
     }
 }
+
+/// Check that an attach endpoint answers, without opening a page.
+///
+/// A server that was told to attach to an endpoint has to fail at startup: an
+/// endpoint that cannot be reached, or a CA file that cannot be parsed, used
+/// to surface only on the first tool call that needed the browser, so
+/// `initialize` and `tools/list` succeeded against a browser that was never
+/// there.
+pub async fn probe_attach_endpoint(config: &SessionConfig) -> Result<(), CoreError> {
+    let tls = config.tls_options();
+    // The trust configuration is built even when nothing is attached, so a CA
+    // file that cannot be parsed is reported here as well.
+    if let Some(path) = tls.ca_file.as_deref() {
+        flashbrowse_tls::ca_certificates(path).map_err(|error| {
+            CoreError::AttachUnreachable(format!(
+                "the CA file {} cannot be used: {error}",
+                path.display()
+            ))
+        })?;
+    }
+    if let Some(endpoint) = config.cdp_url.as_deref() {
+        flashbrowse_cdp::protocol::browser::resolve_websocket_url_with_tls(endpoint, &tls)
+            .await
+            .map_err(|error| {
+                CoreError::AttachUnreachable(format!("{endpoint} did not answer: {error}"))
+            })?;
+    }
+    Ok(())
+}

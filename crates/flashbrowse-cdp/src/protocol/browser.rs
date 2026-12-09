@@ -104,6 +104,18 @@ async fn resolve_websocket_url_inner(endpoint: &str, tls: &TlsOptions) -> Result
         })
 }
 
+/// Read a CA file and report how many certificates it holds.
+///
+/// A file that exists is not a file that works: this is what the doctor asks,
+/// so a CA file that cannot be parsed is reported before a connection is
+/// attempted. The error is a string so a caller that does not depend on the
+/// TLS crate can still read it.
+pub fn ca_file_certificates(path: &std::path::Path) -> Result<usize, String> {
+    ca_certificates(path)
+        .map(|certificates| certificates.len())
+        .map_err(|error| error.to_string())
+}
+
 /// Build the HTTP client for the debugging endpoint discovery.
 ///
 /// It shares the trust configuration with the WebSocket handshake, so a
@@ -227,6 +239,22 @@ mod tests {
         let text = error.to_string();
         assert!(!text.contains("secret"), "{text}");
         assert!(text.contains("example.com"), "{text}");
+    }
+
+    #[test]
+    fn a_ca_file_that_cannot_be_parsed_is_reported() {
+        let path =
+            std::env::temp_dir().join(format!("flashbrowse-ca-check-{}.pem", std::process::id()));
+        std::fs::write(&path, b"this is not a certificate").expect("write the file");
+        let error = super::ca_file_certificates(&path).expect_err("a file that is not a CA file");
+        assert!(!error.is_empty(), "the reason must be readable: {error}");
+        let _ = std::fs::remove_file(&path);
+
+        let missing = std::env::temp_dir().join("flashbrowse-ca-check-missing.pem");
+        assert!(
+            super::ca_file_certificates(&missing).is_err(),
+            "a missing CA file is an error too"
+        );
     }
 
     #[tokio::test]
