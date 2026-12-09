@@ -43,13 +43,13 @@ impl CdpSession {
             .get("cookies")
             .and_then(Value::as_array)
             .ok_or_else(|| {
-                CoreError::NavigationFailed("storage state must contain a cookies array".into())
+                CoreError::StorageState("the state must contain a cookies array".into())
             })?;
         let origins = state
             .get("origins")
             .and_then(Value::as_array)
             .ok_or_else(|| {
-                CoreError::NavigationFailed("storage state must contain an origins array".into())
+                CoreError::StorageState("the state must contain an origins array".into())
             })?;
         // Every cookie of the imported state is judged against the page, the
         // same way a cookie set through the tool is: an imported state is not
@@ -62,8 +62,8 @@ impl CdpSession {
                     continue;
                 }
                 if !super::cookies::cookie_domain_allowed(&page_host, domain) {
-                    return Err(CoreError::NavigationFailed(format!(
-                        "the storage state carries a cookie for '{domain}', and the page is on '{page_host}': a cookie may only be set for that host or one of its parent domains"
+                    return Err(CoreError::StorageState(format!(
+                        "the state carries a cookie for '{domain}', and the page is on '{page_host}': a cookie may only be set for that host or one of its parent domains"
                     )));
                 }
             }

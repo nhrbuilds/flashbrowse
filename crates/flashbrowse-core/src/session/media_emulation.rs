@@ -171,6 +171,15 @@ impl CdpSession {
             if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &script).await {
                 tracing::warn!(target: "flashbrowse_core::session", %error, "could not tell the page how many touch points it has");
             }
+        } else {
+            // Turning touch off has to give the page its own number back, or
+            // the page keeps reporting the emulated count until the next
+            // navigation. Only the touch value is restored: a caller that
+            // switches touch off may still want the locale override.
+            let script = crate::session::emulation_overrides::restore_touch_points_script();
+            if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &script).await {
+                tracing::warn!(target: "flashbrowse_core::session", %error, "could not give the page its own touch point count back");
+            }
         }
         self.media_emulation = state.clone();
         Ok(())

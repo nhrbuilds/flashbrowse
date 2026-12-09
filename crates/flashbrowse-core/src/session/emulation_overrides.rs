@@ -75,30 +75,86 @@ pub fn is_timezone_id(value: &str) -> bool {
 
 /// Whether a string has the shape of a BCP 47 language tag.
 ///
-/// The tag is a language, optionally a script, optionally a region and
-/// optionally a variant. The common forms are enough to catch a value that
-/// was never a locale.
+/// The tag is a language, then any of an extended language, a script, a
+/// region and variants, then any number of extensions and finally the
+/// private use form. `en-US-u-ca-japanese` is a real tag a caller may ask
+/// for, and it was refused before: an extension is a one character singleton
+/// followed by subtags, which the earlier shape rule did not know about.
+///
+/// What this catches is a value that was never a locale. A tag with the
+/// right shape that the browser still refuses is refused by the browser,
+/// with its own message.
 pub fn is_locale_tag(value: &str) -> bool {
-    let mut parts = value.split('-');
+    let alpha = |part: &str| part.chars().all(|c| c.is_ascii_alphabetic());
+    let alnum = |part: &str| part.chars().all(|c| c.is_ascii_alphanumeric());
+    let digit = |part: &str| part.chars().all(|c| c.is_ascii_digit());
+
+    // The subtags are read in order, so the shape rules never index a list:
+    // a tag is a language, then any of an extended language, a script, a
+    // region and variants, then extensions and finally private use. An empty
+    // subtag fails every rule below, so it needs no check of its own.
+    let mut parts = value.split('-').peekable();
     let Some(language) = parts.next() else {
         return false;
     };
-    if language.len() < 2
-        || language.len() > 8
-        || !language.chars().all(|c| c.is_ascii_alphabetic())
-    {
+    if !(2..=8).contains(&language.len()) || !alpha(language) {
         return false;
     }
-    for part in parts {
-        if part.is_empty() || part.len() > 8 {
+    let mut extended = 0usize;
+    while extended < 3 {
+        match parts.peek() {
+            Some(part) if part.len() == 3 && alpha(part) => {
+                parts.next();
+                extended = extended.saturating_add(1);
+            }
+            _ => break,
+        }
+    }
+    // A script is four letters; a region is two letters or three digits.
+    if parts
+        .peek()
+        .is_some_and(|part| part.len() == 4 && alpha(part))
+    {
+        parts.next();
+    }
+    if parts
+        .peek()
+        .is_some_and(|part| (part.len() == 2 && alpha(part)) || (part.len() == 3 && digit(part)))
+    {
+        parts.next();
+    }
+    // A variant is five to eight characters, or four that start with a digit.
+    while let Some(part) = parts.peek() {
+        let long = (5..=8).contains(&part.len()) && alnum(part);
+        let numeric = part.len() == 4
+            && part.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && alnum(part);
+        if !long && !numeric {
+            break;
+        }
+        parts.next();
+    }
+    // Every extension is a one character singleton and its subtags. The
+    // private use form takes the rest of the tag and nothing may follow it.
+    while let Some(singleton) = parts.next() {
+        if singleton.len() != 1 || !alnum(singleton) {
             return false;
         }
-        let all_alpha = part.chars().all(|c| c.is_ascii_alphabetic());
-        let all_digit = part.chars().all(|c| c.is_ascii_digit());
-        let script = part.len() == 4 && all_alpha;
-        let region = (part.len() == 2 && all_alpha) || (part.len() == 3 && all_digit);
-        if !script && !region && !all_digit {
+        let private = singleton.eq_ignore_ascii_case("x");
+        let shortest = if private { 1 } else { 2 };
+        let mut subtags = 0usize;
+        while let Some(part) = parts.peek() {
+            if part.len() < shortest || part.len() > 8 || !alnum(part) {
+                break;
+            }
+            parts.next();
+            subtags = subtags.saturating_add(1);
+        }
+        if subtags == 0 {
             return false;
+        }
+        if private {
+            return parts.next().is_none();
         }
     }
     true
@@ -154,6 +210,15 @@ pub fn touch_points_script(points: u32) -> String {
 pub fn restore_overrides_script() -> String {
     "(() => { try { const stash = window.__flashbrowseEmulation; if (!stash) return; for (const name of Object.keys(stash)) { const descriptor = stash[name]; if (descriptor) { Object.defineProperty(navigator, name, descriptor); } else { delete navigator[name]; } } delete window.__flashbrowseEmulation; } catch (_) {} })()".to_string()
 }
+
+/// The script that gives the page its own touch point count back.
+///
+/// A caller that turns touch off may still want the locale override, so only
+/// the touch value is put back here: the full restore would take the locale
+/// away too.
+pub fn restore_touch_points_script() -> String {
+    "(() => { try { const stash = window.__flashbrowseEmulation; if (!stash || !('maxTouchPoints' in stash)) return; const descriptor = stash.maxTouchPoints; if (descriptor) { Object.defineProperty(navigator, 'maxTouchPoints', descriptor); } else { delete navigator.maxTouchPoints; } delete stash.maxTouchPoints; } catch (_) {} })()".to_string()
+}
 #[cfg(test)]
 mod tests {
     use super::{is_locale_tag, is_timezone_id};
@@ -196,8 +261,41 @@ mod tests {
     }
 
     #[test]
+    fn a_locale_tag_with_an_extension_is_accepted() {
+        // An extension is a one character singleton and its subtags. These
+        // are real tags a caller may ask for, and they were refused before.
+        for tag in [
+            "en-US-u-ca-japanese",
+            "en-u-ca-japanese",
+            "de-DE-u-co-phonebk",
+            "ja-JP-u-ca-japanese",
+            "en-US-x-internal",
+        ] {
+            assert!(is_locale_tag(tag), "{tag} must be accepted");
+        }
+    }
+
+    #[test]
+    fn a_locale_tag_with_a_variant_or_an_extended_language_is_accepted() {
+        for tag in ["de-DE-1996", "sl-rozaj", "zh-cmn-Hans-CN", "en-Latn-US"] {
+            assert!(is_locale_tag(tag), "{tag} must be accepted");
+        }
+    }
+
+    #[test]
     fn a_value_that_is_not_a_locale_is_refused() {
-        for tag in ["", "e", "en-", "en--US", "123456789"] {
+        for tag in [
+            "",
+            "e",
+            "en-",
+            "en--US",
+            "123456789",
+            // An extension needs at least one subtag of two characters.
+            "en-a-b",
+            "en-US-u",
+            // A subtag of nine characters is not a subtag.
+            "en-123456789",
+        ] {
             assert!(!is_locale_tag(tag), "{tag} must be refused");
         }
     }

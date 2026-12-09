@@ -276,3 +276,91 @@ async fn firefox_web_storage_works() {
     let _guard = FIREFOX_SESSION_LOCK.lock().await;
     web_storage_works(BrowserEngine::Firefox).await;
 }
+
+/// A cookie with no name, or an expiry that is not a timestamp, is refused
+/// before the browser sees it.
+async fn cookie_refusals(engine: BrowserEngine) {
+    let (url, _stop) = start_server();
+    let mut session = launch(engine).await;
+    session.open(&url).await.expect("open");
+
+    let empty_name = CookieSpec {
+        name: String::new(),
+        value: "x".to_string(),
+        ..CookieSpec::default()
+    };
+    let error = session
+        .set_cookie(&empty_name)
+        .await
+        .expect_err("a cookie with no name");
+    assert!(error.to_string().contains("name"), "{error}");
+
+    let negative = CookieSpec {
+        name: "fb_neg".to_string(),
+        value: "x".to_string(),
+        expires: Some(-1.0),
+        ..CookieSpec::default()
+    };
+    let error = session
+        .set_cookie(&negative)
+        .await
+        .expect_err("an expiry that is not a timestamp");
+    assert!(error.to_string().contains("Unix timestamp"), "{error}");
+    assert!(
+        session.cookie("fb_neg").await.expect("read back").is_none(),
+        "a refused cookie must not be in the jar"
+    );
+
+    session.shutdown().await;
+}
+
+/// A storage state that is not a state is refused as a storage state, and the
+/// message does not blame a navigation that never happened.
+async fn storage_state_refusals() {
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+    for state in [
+        serde_json::json!([]),
+        serde_json::json!(null),
+        serde_json::json!("text"),
+        serde_json::json!(7),
+    ] {
+        let error = session
+            .import_storage_state(&state)
+            .await
+            .expect_err("a state that is not a state");
+        let message = error.to_string();
+        assert!(message.contains("storage state refused"), "{message}");
+        assert!(
+            !message.contains("browser error page"),
+            "a storage-state problem must not blame a navigation: {message}"
+        );
+    }
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn chrome_cookie_refusals() {
+    if !chrome_available() {
+        return;
+    }
+    cookie_refusals(BrowserEngine::Chrome).await;
+}
+
+#[tokio::test]
+async fn firefox_cookie_refusals() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    cookie_refusals(BrowserEngine::Firefox).await;
+}
+
+#[tokio::test]
+async fn chrome_storage_state_refusals() {
+    if !chrome_available() {
+        return;
+    }
+    storage_state_refusals().await;
+}

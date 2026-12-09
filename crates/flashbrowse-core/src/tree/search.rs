@@ -9,7 +9,7 @@ use regex::Regex;
 use crate::tree::node::SemanticNode;
 
 /// What to search for.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SearchOptions {
     /// The text or the pattern to look for.
     pub query: String,
@@ -17,8 +17,23 @@ pub struct SearchOptions {
     pub regex: bool,
     /// Only match nodes with this role.
     pub role: Option<String>,
-    /// The most hits to return. 0 means no limit.
+    /// The most hits to return.
+    ///
+    /// A limit is a maximum, not a switch: 0 returns no hits at all, and
+    /// `usize::MAX` is the value that means no limit.
     pub limit: usize,
+}
+
+impl Default for SearchOptions {
+    /// A search that returns every hit.
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            regex: false,
+            role: None,
+            limit: usize::MAX,
+        }
+    }
 }
 
 /// One matching node.
@@ -90,7 +105,7 @@ pub fn search_tree(
             continue;
         }
         results.total_matches = results.total_matches.saturating_add(1);
-        if options.limit > 0 && results.hits.len() >= options.limit {
+        if results.hits.len() >= options.limit {
             results.truncated = true;
             continue;
         }
@@ -169,6 +184,23 @@ mod tests {
         assert_eq!(results.total_matches, 3);
         assert_eq!(results.hits.len(), 2);
         assert!(results.truncated);
+    }
+
+    #[test]
+    fn a_limit_of_zero_returns_no_hits_and_still_counts_the_matches() {
+        let nodes = vec![
+            node(Some(1), "button", "Save"),
+            node(Some(2), "button", "Save"),
+        ];
+        let options = SearchOptions {
+            query: "save".to_string(),
+            limit: 0,
+            ..SearchOptions::default()
+        };
+        let results = search_tree(&nodes, &options).expect("search");
+        assert_eq!(results.total_matches, 2, "the matches are still counted");
+        assert!(results.hits.is_empty(), "a limit of 0 returns no hits");
+        assert!(results.truncated, "the result says the hits were cut short");
     }
 
     #[test]

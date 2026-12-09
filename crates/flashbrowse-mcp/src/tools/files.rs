@@ -373,11 +373,16 @@ pub(super) async fn call_storage_state(
             let state: Value = serde_json::from_slice(&encoded).map_err(|error| {
                 McpError::InvalidParams(format!("invalid storage-state JSON: {error}"))
             })?;
-            session
-                .import_storage_state(&state)
-                .await
-                .map(ToolResult::text)
-                .map_err(|error| McpError::Internal(error.to_string()))
+            match session.import_storage_state(&state).await {
+                Ok(tree) => Ok(ToolResult::text(tree)),
+                // A state the session refuses is the caller's file, not a
+                // server fault, and the message must name the file instead of
+                // blaming a navigation that never happened.
+                Err(flashbrowse_core::CoreError::StorageState(message)) => {
+                    Err(McpError::InvalidParams(message))
+                }
+                Err(error) => Err(McpError::Internal(error.to_string())),
+            }
         }
         _ => Err(McpError::InvalidParams(
             "action must be import or export".into(),

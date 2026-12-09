@@ -618,6 +618,35 @@ impl BidiSession {
         if let Err(error) = self.driver.evaluate(&restore).await {
             tracing::warn!(target: "flashbrowse_core::session", %error, "could not give the page its own locale back");
         }
+        // The browser has no command that clears every grant, so every
+        // permission this session granted is set back to `prompt`. A reset
+        // that left a grant behind would leave the page with a permission the
+        // caller asked to take away, which is what the Chrome path refuses to
+        // do as well.
+        let granted: Vec<(String, String)> = match self.granted_permissions.lock() {
+            Ok(mut map) => std::mem::take(&mut *map)
+                .into_iter()
+                .flat_map(|(origin, names)| {
+                    names
+                        .into_iter()
+                        .map(move |name| (origin.clone(), name))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        for (origin, name) in granted {
+            remember(
+                permissions::set_permission(
+                    &self.client,
+                    &name,
+                    "prompt",
+                    &origin,
+                    self.target_user_context.as_deref(),
+                )
+                .await,
+            );
+        }
         match first_err {
             Some(err) => Err(err),
             None => Ok(()),
@@ -655,6 +684,20 @@ impl BidiSession {
                 self.target_user_context.as_deref(),
             )
             .await?;
+        }
+        // WebDriver BiDi sets one permission at a time, so a grant adds to
+        // the set instead of replacing it. The names the browser knows are
+        // recorded, because a reset has to name them to take them away.
+        if !permission_names.is_empty() {
+            if let Ok(mut map) = self.granted_permissions.lock() {
+                let entry = map.entry(target_origin.clone()).or_default();
+                for name in permission_names {
+                    entry.insert(match name.as_str() {
+                        "clipboardReadWrite" => "clipboard-read".to_string(),
+                        other => other.to_string(),
+                    });
+                }
+            }
         }
         Ok(())
     }

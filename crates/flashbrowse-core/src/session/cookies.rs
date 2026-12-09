@@ -132,7 +132,7 @@ impl CdpSession {
         if let Some(page_host) = host_of(&self.url) {
             if let Some(domain) = spec.domain.as_deref() {
                 if !cookie_domain_allowed(&page_host, domain) {
-                    return Err(CoreError::NavigationFailed(format!(
+                    return Err(CoreError::CookieRefused(format!(
                         "a cookie for '{domain}' was refused: the page is on '{page_host}', and a cookie may only be set for that host or one of its parent domains"
                     )));
                 }
@@ -140,7 +140,7 @@ impl CdpSession {
             if let Some(url) = spec.url.as_deref() {
                 if let Some(host) = host_of(url) {
                     if !cookie_domain_allowed(&page_host, &host) {
-                        return Err(CoreError::NavigationFailed(format!(
+                        return Err(CoreError::CookieRefused(format!(
                             "a cookie for '{host}' was refused: the page is on '{page_host}', and a cookie may only be set for that host or one of its parent domains"
                         )));
                     }
@@ -176,7 +176,7 @@ impl CdpSession {
             flashbrowse_cdp::protocol::network::set_cookie(&self.client, &self.session_id, params)
                 .await?;
         if !ok {
-            return Err(CoreError::NavigationFailed(format!(
+            return Err(CoreError::CookieRefused(format!(
                 "the browser refused the cookie {}",
                 spec.name
             )));
@@ -236,7 +236,7 @@ impl BidiSession {
         if let Some(page_host) = host_of(&self.url) {
             if let Some(domain) = spec.domain.as_deref() {
                 if !cookie_domain_allowed(&page_host, domain) {
-                    return Err(CoreError::NavigationFailed(format!(
+                    return Err(CoreError::CookieRefused(format!(
                         "a cookie for '{domain}' was refused: the page is on '{page_host}', and a cookie may only be set for that host or one of its parent domains"
                     )));
                 }
@@ -244,7 +244,7 @@ impl BidiSession {
             if let Some(url) = spec.url.as_deref() {
                 if let Some(host) = host_of(url) {
                     if !cookie_domain_allowed(&page_host, &host) {
-                        return Err(CoreError::NavigationFailed(format!(
+                        return Err(CoreError::CookieRefused(format!(
                             "a cookie for '{host}' was refused: the page is on '{page_host}', and a cookie may only be set for that host or one of its parent domains"
                         )));
                     }
@@ -397,7 +397,24 @@ impl EngineSession {
     }
 
     /// Set one cookie.
+    ///
+    /// The name and the expiry are judged before the browser sees the cookie.
+    /// A cookie with no name cannot be read back, and an expiry that is not a
+    /// timestamp used to produce a live cookie that was stored and sent to
+    /// the server.
     pub async fn set_cookie(&self, spec: &CookieSpec) -> Result<(), CoreError> {
+        if spec.name.is_empty() {
+            return Err(CoreError::CookieRefused(
+                "a cookie needs a name that is not empty".to_string(),
+            ));
+        }
+        if let Some(expires) = spec.expires {
+            if !expires.is_finite() || expires < 0.0 {
+                return Err(CoreError::CookieRefused(format!(
+                    "the expiry {expires} is not a Unix timestamp in seconds: pass a time in the future, 0 to drop the cookie, or leave the expiry out for a cookie that lasts until the browser closes"
+                )));
+            }
+        }
         match &self.backend {
             SessionBackend::Cdp(session) => session.set_cookie_cdp(spec).await,
             SessionBackend::Bidi(session) => session.set_cookie_bidi(spec).await,
@@ -452,6 +469,12 @@ impl EngineSession {
     }
 
     /// Write one entry of a web storage area.
+    ///
+    /// The value travels inside the expression, so the size that matters is
+    /// the size of the expression. The refusal names the storage value rather
+    /// than the mechanism it happens to use, and the limit is what a browser
+    /// can hold rather than the smaller one an arbitrary expression is held
+    /// to.
     pub async fn web_storage_set(
         &self,
         area: StorageArea,
@@ -464,7 +487,11 @@ impl EngineSession {
             key = serde_json::to_string(key)?,
             value = serde_json::to_string(value)?,
         );
-        self.evaluate(&script).await?;
+        crate::session::limits::check_storage_value_size(script.len())?;
+        match &self.backend {
+            SessionBackend::Cdp(session) => session.evaluate(&script).await?,
+            SessionBackend::Bidi(session) => session.evaluate(&script).await?,
+        };
         Ok(())
     }
 

@@ -381,6 +381,85 @@ pub(super) async fn call_contexts(
 }
 
 /// The media feature values the tool accepts.
+/// The keys `browser_emulate` understands.
+///
+/// A key the tool does not know is refused instead of ignored: a caller that
+/// misspelled a knob was told the emulation was updated while nothing changed.
+const EMULATE_KEYS: &[&str] = &[
+    "viewport",
+    "timezone",
+    "locale",
+    "geolocation",
+    "permissions",
+    "color_scheme",
+    "reduced_motion",
+    "forced_colors",
+    "offline",
+    "touch",
+    "max_touch_points",
+    "reset",
+];
+
+/// Refuse a key `browser_emulate` does not know.
+fn refuse_unknown_emulate_keys(arguments: &Value) -> Result<(), McpError> {
+    let Some(map) = arguments.as_object() else {
+        return Ok(());
+    };
+    for key in map.keys() {
+        if !EMULATE_KEYS.contains(&key.as_str()) {
+            return Err(McpError::InvalidParams(format!(
+                "unknown key '{key}': browser_emulate takes {}",
+                EMULATE_KEYS.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The object a key holds.
+///
+/// A key that is absent means "leave this alone". A key that is present and
+/// null is not the same thing: the caller named the knob, so a null is a
+/// mistake worth naming instead of a silent no-op.
+fn arg_object<'a>(
+    arguments: &'a Value,
+    key: &str,
+) -> Result<Option<&'a serde_json::Map<String, Value>>, McpError> {
+    match arguments.get(key) {
+        None => Ok(None),
+        Some(Value::Object(map)) => Ok(Some(map)),
+        Some(Value::Null) => Err(McpError::InvalidParams(format!(
+            "'{key}' must be an object; omit the key instead of passing null"
+        ))),
+        Some(_) => Err(McpError::InvalidParams(format!(
+            "'{key}' must be an object"
+        ))),
+    }
+}
+
+/// A readable message for a permission grant the browser refused.
+///
+/// The raw protocol text is not something a caller can act on, so the known
+/// shape is translated and the grant that was refused is named.
+fn permission_error_text(raw: &str, origin: Option<&str>, grants: &[String]) -> String {
+    let target = origin.unwrap_or("the current page");
+    let names = if grants.is_empty() {
+        "no permission".to_string()
+    } else {
+        grants.join(", ")
+    };
+    let protocol_noise = raw.contains("Invalid parameters")
+        || raw.contains("Failed to deserialize")
+        || raw.contains("invalid argument")
+        || raw.contains("Protocol error");
+    if protocol_noise {
+        return format!(
+            "the browser refused the grant of {names} for {target}: it does not accept that permission for that origin"
+        );
+    }
+    format!("the browser refused the grant of {names} for {target}: {raw}")
+}
+
 fn arg_color_scheme(arguments: &Value) -> Result<Option<ColorScheme>, McpError> {
     let Some(raw) = arguments.get("color_scheme").and_then(Value::as_str) else {
         return Ok(None);
@@ -424,27 +503,64 @@ fn arg_forced_colors(arguments: &Value) -> Result<Option<ForcedColors>, McpError
 }
 
 /// The touch support the tool accepts.
+///
+/// `max_touch_points` only means something when touch is named in the same
+/// call, and a number the browser cannot hold is refused instead of being
+/// quietly replaced by 1.
 fn arg_touch(arguments: &Value) -> Result<Option<TouchEmulation>, McpError> {
-    let Some(enabled) = arguments.get("touch").and_then(Value::as_bool) else {
+    let touch = arguments.get("touch");
+    let max_touch_points = arguments.get("max_touch_points");
+    if touch.is_none() && max_touch_points.is_none() {
         return Ok(None);
+    }
+    if max_touch_points.is_some() && touch.is_none() {
+        return Err(McpError::InvalidParams(
+            "'max_touch_points' needs 'touch' in the same call: the number of touch points says nothing on its own"
+                .to_string(),
+        ));
+    }
+    let Some(enabled) = touch.and_then(Value::as_bool) else {
+        return Err(McpError::InvalidParams(
+            "'touch' must be true or false".to_string(),
+        ));
     };
-    let max_touch_points = arguments
-        .get("max_touch_points")
-        .and_then(Value::as_u64)
-        .map(|value| u32::try_from(value).unwrap_or(1))
-        .unwrap_or(1);
+    let points = match max_touch_points {
+        None => 1,
+        Some(raw) => {
+            let number = raw.as_u64().ok_or_else(|| {
+                McpError::InvalidParams(format!(
+                    "'max_touch_points' must be an integer between 1 and {}, not {raw}",
+                    u32::MAX
+                ))
+            })?;
+            let points = u32::try_from(number).map_err(|_| {
+                McpError::InvalidParams(format!(
+                    "'max_touch_points' must be an integer between 1 and {}, not {number}",
+                    u32::MAX
+                ))
+            })?;
+            if points == 0 {
+                return Err(McpError::InvalidParams(
+                    "'max_touch_points' must be at least 1: a device with no touch point is not a touch device"
+                        .to_string(),
+                ));
+            }
+            points
+        }
+    };
     Ok(Some(TouchEmulation {
         enabled,
-        max_touch_points: max_touch_points.max(1),
+        max_touch_points: points,
     }))
 }
 pub(super) async fn call_emulate(
     arguments: &Value,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
+    refuse_unknown_emulate_keys(arguments)?;
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
-    let viewport = if let Some(vp) = arguments.get("viewport").and_then(Value::as_object) {
+    let viewport = if let Some(vp) = arg_object(arguments, "viewport")? {
         let width = vp
             .get("width")
             .and_then(Value::as_i64)
@@ -483,7 +599,7 @@ pub(super) async fn call_emulate(
     } else {
         None
     };
-    let geolocation = if let Some(g) = arguments.get("geolocation").and_then(Value::as_object) {
+    let geolocation = if let Some(g) = arg_object(arguments, "geolocation")? {
         let latitude = g
             .get("latitude")
             .and_then(Value::as_f64)
@@ -518,7 +634,7 @@ pub(super) async fn call_emulate(
         locale: arg_locale(arguments, "locale")?,
         geolocation,
     };
-    let permissions = if let Some(perms) = arguments.get("permissions").and_then(Value::as_object) {
+    let permissions = if let Some(perms) = arg_object(arguments, "permissions")? {
         let origin = perms
             .get("origin")
             .and_then(Value::as_str)
@@ -543,7 +659,19 @@ pub(super) async fn call_emulate(
     } else {
         None
     };
-    if arg_bool(arguments, "reset") {
+    // A call that names nothing is not an update. Saying so is the point: an
+    // agent that sent an empty call must not read "emulation updated" and
+    // believe something changed.
+    let reset_requested = arg_bool(arguments, "reset");
+    let named_knob = EMULATE_KEYS
+        .iter()
+        .any(|key| *key != "reset" && arguments.get(*key).is_some());
+    if !named_knob && !reset_requested {
+        return Ok(ToolResult::text(
+            "emulation unchanged: the call named no override".to_string(),
+        ));
+    }
+    if reset_requested {
         if let Err(e) = session.reset_emulation().await {
             return Ok(ToolResult::error(e.to_string()));
         }
@@ -646,10 +774,19 @@ note: the effective viewport could not be read back ({error}), so the requested 
     }
     if let Some((origin, grants)) = permissions {
         if let Err(e) = session.grant_permissions(origin.as_deref(), &grants).await {
-            return Ok(ToolResult::error(e.to_string()));
+            return Ok(ToolResult::error(permission_error_text(
+                &e.to_string(),
+                origin.as_deref(),
+                &grants,
+            )));
         }
     }
-    Ok(ToolResult::text(format!("emulation updated{note}")))
+    let headline = if named_knob {
+        "emulation updated"
+    } else {
+        "emulation reset"
+    };
+    Ok(ToolResult::text(format!("{headline}{note}")))
 }
 
 /// MCP URL allowlist.
@@ -831,5 +968,104 @@ pub(super) async fn call_tabs(
         _ => Err(McpError::InvalidParams(
             "action must be list, select, or close".into(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{arg_object, arg_touch, permission_error_text, refuse_unknown_emulate_keys};
+    use crate::protocol::McpError;
+    use serde_json::json;
+
+    fn message(error: McpError) -> String {
+        error.to_string()
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused() {
+        let error = refuse_unknown_emulate_keys(&json!({"viewort": {"width": 800, "height": 600}}))
+            .expect_err("a key the tool does not know");
+        let text = message(error);
+        assert!(text.contains("unknown key 'viewort'"), "{text}");
+    }
+
+    #[test]
+    fn every_known_key_is_accepted() {
+        refuse_unknown_emulate_keys(&json!({
+            "viewport": {"width": 800, "height": 600},
+            "timezone": "UTC",
+            "locale": "en-US",
+            "geolocation": {"latitude": 1.0, "longitude": 2.0},
+            "permissions": {"grants": ["geolocation"]},
+            "color_scheme": "dark",
+            "reduced_motion": "reduce",
+            "forced_colors": "active",
+            "offline": false,
+            "touch": true,
+            "max_touch_points": 2,
+            "reset": false
+        }))
+        .expect("every known key");
+    }
+
+    #[test]
+    fn a_null_object_is_a_type_error_and_not_a_silent_no_op() {
+        for key in ["viewport", "geolocation", "permissions"] {
+            let arguments = json!({ key: null });
+            let error = arg_object(&arguments, key).expect_err("a null is not an object");
+            let text = message(error);
+            assert!(text.contains("omit the key"), "{text}");
+        }
+        assert!(arg_object(&json!({}), "viewport")
+            .expect("an absent key")
+            .is_none());
+    }
+
+    #[test]
+    fn touch_points_need_touch() {
+        let error =
+            arg_touch(&json!({"max_touch_points": 3})).expect_err("touch points without touch");
+        let text = message(error);
+        assert!(text.contains("needs 'touch'"), "{text}");
+    }
+
+    #[test]
+    fn a_touch_point_count_the_browser_cannot_hold_is_refused() {
+        let error = arg_touch(&json!({"touch": true, "max_touch_points": 4294967296u64}))
+            .expect_err("a count that does not fit");
+        assert!(
+            message(error).contains("4294967295"),
+            "the limit must be named"
+        );
+        let error = arg_touch(&json!({"touch": true, "max_touch_points": 0}))
+            .expect_err("no touch point at all");
+        assert!(message(error).contains("at least 1"));
+        let error = arg_touch(&json!({"touch": null})).expect_err("a null touch");
+        assert!(message(error).contains("must be true or false"));
+    }
+
+    #[test]
+    fn a_touch_request_is_read_as_asked() {
+        let touch = arg_touch(&json!({"touch": true, "max_touch_points": 5}))
+            .expect("a touch request")
+            .expect("touch is named");
+        assert!(touch.enabled);
+        assert_eq!(touch.max_touch_points, 5);
+        assert!(arg_touch(&json!({})).expect("no touch key").is_none());
+    }
+
+    #[test]
+    fn a_permission_failure_reads_as_a_sentence() {
+        let text = permission_error_text(
+            "CDP error -32602: Invalid parameters: Failed to deserialize params: unknown permission",
+            Some("https://example.com"),
+            &["geolocation".to_string()],
+        );
+        assert!(text.contains("geolocation"), "{text}");
+        assert!(text.contains("https://example.com"), "{text}");
+        assert!(
+            !text.contains("Failed to deserialize"),
+            "the raw protocol text must not be surfaced: {text}"
+        );
     }
 }

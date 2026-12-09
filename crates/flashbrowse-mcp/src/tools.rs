@@ -275,7 +275,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "query": {"type": "string", "description": "The text or the regular expression to look for."},
                     "regex": {"type": "boolean", "default": false, "description": "Treat the query as a regular expression."},
                     "role": {"type": "string", "description": "Only match nodes with this role, for example button."},
-                    "limit": {"type": "integer", "minimum": 0, "maximum": 200, "default": 20, "description": "The most hits to return. The result always states the total number of matches."}
+                    "limit": {"type": "integer", "minimum": 0, "maximum": 200, "default": 20, "description": "The most hits to return. 0 returns no hits. The result always states the total number of matches."}
                 },
                 "required": ["query"]
             }
@@ -292,7 +292,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "kind": {"type": "string", "enum": ["visible", "text_visible", "value"], "description": "visible: is the element rendered? text_visible: does the visible text match? value: does the element hold the expected value?"},
+                                "kind": {"type": "string", "enum": ["visible", "text_visible", "value"], "description": "visible: is the element rendered? text_visible: does the visible text match? value: does the element hold the expected value? An element that is not a form control has no value, so a value check on it fails."},
                                 "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
                                 "selector": {"type": "string", "description": "CSS selector of the element, instead of action_id."},
                                 "role": {"type": "string", "description": "Role of the element, instead of action_id."},
@@ -302,7 +302,7 @@ pub fn tool_definitions() -> Vec<Value> {
                                 "equals": {"type": "string", "description": "The value the element must hold exactly, for a value check."},
                                 "contains": {"type": "string", "description": "Text the value of the element must contain, for a value check."},
                                 "non_empty": {"type": "boolean", "default": false, "description": "The value of the element must not be empty, for a value check."},
-                                "regex": {"description": "For a text_visible check: true when 'text' is a regular expression. For a value check: the regular expression the value must match."}
+                                "regex": {"description": "For a text_visible check: true when 'text' is a regular expression, matched against the whole visible text, so ^ and $ anchor the text and not one line of it. For a value check: the regular expression the value must match."}
                             },
                             "required": ["kind"]
                         }
@@ -435,7 +435,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "forced_colors": {"type": "string", "enum": ["active", "none"], "description": "The forced colors preference the page sees."},
                     "offline": {"type": "boolean", "default": false, "description": "Make the session fail every network request."},
                     "touch": {"type": "boolean", "default": false, "description": "Tell the page it runs on a touch device."},
-                    "max_touch_points": {"type": "integer", "minimum": 1, "default": 1, "description": "The number of touch points the page reports when touch is enabled."},
+                    "max_touch_points": {"type": "integer", "minimum": 1, "default": 1, "description": "The number of touch points the page reports. Needs 'touch' in the same call."},
                     "reset": {"type": "boolean", "default": false, "description": "Clear device metrics, geolocation, permission, media, offline and touch overrides"}
                 }
             }

@@ -348,6 +348,14 @@ pub(super) struct BidiSession {
     /// They belong to the browser session, not to the page, so a tab switch
     /// applies them again on the new session.
     pub(super) media_emulation: MediaEmulation,
+    /// The permissions this session granted, per origin.
+    ///
+    /// WebDriver BiDi sets one permission at a time, so a grant adds to the
+    /// set instead of replacing it. The record is what a reset needs: the
+    /// browser has no command that clears every grant, so every permission
+    /// this session granted is set back to `prompt`.
+    pub(super) granted_permissions:
+        Arc<std::sync::Mutex<HashMap<String, std::collections::BTreeSet<String>>>>,
     /// Inline observer that answers every blocked request. It must stay alive
     /// for the life of the session: the emitter only holds a weak reference.
     pub(super) _blocked_request_observer: Arc<BidiEventObserver>,

@@ -385,6 +385,7 @@ impl BidiSession {
             network_entries,
             extra_headers: HashMap::new(),
             media_emulation: MediaEmulation::default(),
+            granted_permissions: Arc::default(),
             _blocked_request_observer: blocked_request_observer,
             _stop_tx: stop_tx,
         };
