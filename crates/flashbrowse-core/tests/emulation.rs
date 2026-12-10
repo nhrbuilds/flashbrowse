@@ -4,9 +4,11 @@
 //! actually told the page and not what the code intended to set.
 //!
 //! Firefox 161 has no WebDriver BiDi command for the media, offline and
-//! touch knobs, and no touch event without a profile pref flashbrowse does
-//! not own. Those paths must fail with an explicit error, never with a
-//! silent no-op, so the Firefox test asserts the error.
+//! touch knobs, so those paths must fail with an explicit error, never with
+//! a silent no-op. A tap is different: a touch pointer action delivers a
+//! real `touchstart` and `touchend` to the page, so the Firefox tests assert
+//! what the page received, on a profile flashbrowse launches and on a
+//! profile the caller owns alike.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -56,6 +58,27 @@ for (const type of ['touchstart','touchend','click','mousedown','mouseup']) {
 const OTHER: &str = r##"<!doctype html>
 <html><body><p>Other tab</p></body></html>"##;
 
+/// A page with a frame, so a tap whose point lies over the frame has to be
+/// judged from the frame and not from the top document.
+const FRAME: &str = r##"<!doctype html>
+<html><body style="margin:0">
+<iframe src="/inner.html" style="position:absolute;left:40px;top:60px;width:300px;height:200px;border:0"></iframe>
+</body></html>"##;
+
+/// The document of that frame, recording the touch events it receives.
+const INNER: &str = r##"<!doctype html>
+<html><body style="margin:0">
+<button id="inner" style="position:absolute;left:10px;top:10px;width:200px;height:80px">Inner</button>
+<script>
+window.__events = [];
+for (const type of ['touchstart','touchend']) {
+  document.addEventListener(type, function (e) {
+    window.__events.push({ type: type, target: e.target && e.target.id });
+  }, true);
+}
+</script>
+</body></html>"##;
+
 fn start_server() -> (String, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");
@@ -99,6 +122,10 @@ fn serve(mut stream: std::net::TcpStream) {
     }
     let body = if req.contains("/other.html") {
         OTHER
+    } else if req.contains("/inner.html") {
+        INNER
+    } else if req.contains("/frame.html") {
+        FRAME
     } else {
         PAGE
     };
@@ -855,21 +882,177 @@ async fn firefox_media_and_offline_and_touch_fail_explicitly() {
         );
     }
 
-    // A tap fails too: Firefox only fires a touch event with a profile pref
-    // flashbrowse does not own.
-    let error = session
-        .mouse(&MouseCommand::Tap { x: 100.0, y: 90.0 })
-        .await
-        .expect_err("Firefox must reject a tap");
-    assert!(
-        matches!(error, CoreError::UnsupportedOnEngine { .. }),
-        "the error must say the engine cannot carry a tap: {error}"
-    );
-
     // Nothing was applied, so the session remembers no override.
     assert!(
         session.media_emulation().is_default(),
         "a rejected knob must not be remembered"
+    );
+
+    session.shutdown().await;
+}
+
+/// A tap at coordinates sends touch events to the page.
+///
+/// A profile flashbrowse launches enables touch events, so the touch arrives
+/// as a real `touchstart` and `touchend`.
+#[tokio::test]
+async fn firefox_tap_sends_touch_events() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Firefox).await;
+    session.open(&url).await.expect("open");
+
+    // The button occupies x 40..240, y 60..120 of the viewport.
+    session
+        .mouse(&MouseCommand::Tap { x: 100.0, y: 90.0 })
+        .await
+        .expect("tap");
+
+    let events = events(&session).await;
+    for kind in ["touchstart", "touchend"] {
+        let event = events
+            .iter()
+            .find(|e| e.get("type").and_then(|t| t.as_str()) == Some(kind))
+            .unwrap_or_else(|| panic!("a {kind} must be recorded: {events:?}"));
+        assert_eq!(
+            event.get("target").and_then(|t| t.as_str()),
+            Some("target"),
+            "the {kind} must land on the button: {events:?}"
+        );
+    }
+
+    session.shutdown().await;
+}
+
+/// A tap on an action id sends touch events to that element.
+#[tokio::test]
+async fn firefox_tap_on_an_action_id_sends_touch_events() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Firefox).await;
+    let tree = session.open(&url).await.expect("open");
+
+    let action_id = tree
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with('[') {
+                return None;
+            }
+            let end = trimmed.find(']')?;
+            let id: u32 = trimmed.get(1..end)?.parse().ok()?;
+            if trimmed.contains("Tap me") {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("the tree must expose the button: {tree}"));
+
+    session.tap(action_id).await.expect("tap by action id");
+
+    let events = events(&session).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.get("type").and_then(|t| t.as_str()) == Some("touchstart")),
+        "the tap by action id must send a touchstart: {events:?}"
+    );
+
+    session.shutdown().await;
+}
+
+/// A profile the caller owns is never written by flashbrowse, and a tap
+/// there delivers a real touch event all the same.
+#[tokio::test]
+async fn firefox_tap_sends_touch_events_on_a_caller_profile() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    let (url, _stop) = start_server();
+    let profile =
+        std::env::temp_dir().join(format!("flashbrowse-caller-profile-{}", std::process::id()));
+    std::fs::create_dir_all(&profile).expect("create caller profile");
+    let config = EngineSessionConfig {
+        base: SessionConfig {
+            engine: BrowserEngine::Firefox,
+            resource_policy: ResourcePolicy::FullRender,
+            user_data_dir: Some(profile.clone()),
+            ..SessionConfig::default()
+        },
+        ..EngineSessionConfig::default()
+    };
+    let mut session = EngineSession::launch(config).await.expect("launch");
+    session.open(&url).await.expect("open");
+
+    session
+        .mouse(&MouseCommand::Tap { x: 100.0, y: 90.0 })
+        .await
+        .expect("a tap on a caller profile");
+
+    let events = events(&session).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.get("type").and_then(|t| t.as_str()) == Some("touchstart")),
+        "the tap must send a touchstart on a caller profile: {events:?}"
+    );
+    assert!(
+        !profile.join("user.js").exists(),
+        "a caller profile must never be written"
+    );
+
+    session.shutdown().await;
+    let _ = std::fs::remove_dir_all(profile);
+}
+
+/// A tap whose point lies over a frame delivers its event inside that
+/// frame. The probe of the top document cannot see it, so the tap must not
+/// be reported as a failure, and the frame itself has to have recorded it.
+#[tokio::test]
+async fn firefox_tap_over_a_frame_reaches_the_frame() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Firefox).await;
+    session
+        .open(&format!("{url}frame.html"))
+        .await
+        .expect("open the frame page");
+
+    // The frame has to carry its recorder before the tap lands in it.
+    let ready = "!!(document.querySelector('iframe') && document.querySelector('iframe').contentWindow && document.querySelector('iframe').contentWindow.__events)";
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !page_bool(&session, ready).await && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        page_bool(&session, ready).await,
+        "the frame must be loaded before the tap"
+    );
+
+    session
+        .mouse(&MouseCommand::Tap { x: 100.0, y: 100.0 })
+        .await
+        .expect("a tap over a frame must not fail");
+
+    let frame_events = page_text(
+        &session,
+        "JSON.stringify(document.querySelector('iframe').contentWindow.__events || [])",
+    )
+    .await;
+    assert!(
+        frame_events.contains("touchstart"),
+        "the frame must record the touchstart: {frame_events}"
     );
 
     session.shutdown().await;

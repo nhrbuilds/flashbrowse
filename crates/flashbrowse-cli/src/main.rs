@@ -345,7 +345,28 @@ enum Commands {
         #[arg(long)]
         session_id: String,
         /// Action to perform.
-        #[arg(long, default_value = "click")]
+        ///
+        /// The value is checked while the command line is parsed, so an
+        /// unusable action fails with the usage error and the exit code an
+        /// unknown flag gets, instead of a different exit code for the same
+        /// kind of mistake.
+        #[arg(
+            long,
+            default_value = "click",
+            value_parser = [
+                "click",
+                "tap",
+                "double_click",
+                "right_click",
+                "drag_and_drop",
+                "fill",
+                "hover",
+                "press_key",
+                "scroll",
+                "select",
+                "upload"
+            ]
+        )]
         action: String,
         /// Text payload for `fill`, key for `press_key`, direction for `scroll`, or file path for `upload`.
         #[arg(long)]
@@ -360,7 +381,11 @@ enum Commands {
         /// `axtree-nested` (compressed, indented by depth), `raw`, or
         /// `fidelity` (raw and rendered snapshots from one open)
         /// (uncompressed CDP AX tree as JSON).
-        #[arg(long, default_value = "markdown")]
+        #[arg(
+            long,
+            default_value = "markdown",
+            value_parser = ["markdown", "axtree", "axtree-nested", "raw", "fidelity"]
+        )]
         format: String,
         /// Skip compressor pruning (eval arm C/D): every non-ignored AX node.
         #[arg(long)]

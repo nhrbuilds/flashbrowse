@@ -716,9 +716,7 @@ impl CdpDriver {
     pub async fn evaluate(&self, expression: &str) -> Result<Value, CoreError> {
         let r = runtime::evaluate(&self.client, &self.session_id, expression).await?;
         if let Some(details) = r.exception_details {
-            return Err(CoreError::NavigationFailed(format!(
-                "page evaluation failed: {details}"
-            )));
+            return Err(CoreError::EvaluationFailed(details.to_string()));
         }
         Ok(r.result.value.unwrap_or(Value::Null))
     }
@@ -728,9 +726,7 @@ impl CdpDriver {
         let r =
             runtime::evaluate_awaiting_promise(&self.client, &self.session_id, expression).await?;
         if let Some(details) = r.exception_details {
-            return Err(CoreError::NavigationFailed(format!(
-                "page evaluation failed: {details}"
-            )));
+            return Err(CoreError::EvaluationFailed(details.to_string()));
         }
         Ok(r.result.value.unwrap_or(Value::Null))
     }
@@ -915,10 +911,6 @@ impl CdpDriver {
         // page is not content of this page, so it must not consume the budget
         // of the frames that are: a page with eight frames of its own used to
         // read nothing when thirty-two foreign frames came first.
-        let candidate_ids: Vec<String> = candidates
-            .iter()
-            .map(|candidate| candidate.frame_id.clone())
-            .collect();
         // The answers are collected in candidate order, because the decision
         // pairs each candidate with its own answer.
         let owner_requests: Vec<(String, Option<i64>)> = candidates
@@ -943,8 +935,22 @@ impl CdpDriver {
         // how many frames of this page the cap left out. The whole decision is
         // one pure function, so the tests exercise the code the driver runs.
         const MAX_FRAME_CONCURRENCY: usize = 4;
+        let candidate_id_list: Vec<String> = candidates
+            .iter()
+            .map(|candidate| candidate.frame_id.clone())
+            .collect();
         let (walkable, skipped) = plan_frame_walk(candidates, answers);
         frames.skipped = skipped;
+        // A candidate the cap left out was counted here, so the second pass
+        // must not read it again and count it a second time.
+        let walkable_ids: std::collections::HashSet<String> = walkable
+            .iter()
+            .map(|candidate| candidate.frame_id.clone())
+            .collect();
+        let skipped_ids: Vec<String> = candidate_id_list
+            .into_iter()
+            .filter(|id| !walkable_ids.contains(id))
+            .collect();
         let mut fetched: Vec<FetchedFrame> = stream::iter(walkable.into_iter().enumerate())
             .map(|(idx, candidate)| async move {
                 let (owner_backend, outcome) = self.fetch_frame(&candidate).await;
@@ -995,27 +1001,41 @@ impl CdpDriver {
         // the prefix their nodes carry, so a frame nested inside one of them
         // can be read and spliced into the right block.
         let mut walked_sessions: Vec<(String, String, String)> = Vec::new();
+        // The frames the main walk reported: read, or counted as missing. A
+        // frame it could not name an owner for is not reported here, because
+        // the second pass may still find it inside a frame of this page.
+        let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for frame in fetched {
+            let frame_id = frame.frame_id.clone();
             let (nodes, session_id, out_of_process) = match frame.outcome {
                 FrameOutcome::Walked {
                     nodes,
                     session_id,
                     out_of_process,
-                } => (nodes, session_id, out_of_process),
+                } => {
+                    reported.insert(frame_id.clone());
+                    (nodes, session_id, out_of_process)
+                }
                 FrameOutcome::Failed(reason) => {
+                    reported.insert(frame_id.clone());
                     frames.failed = frames.failed.saturating_add(1);
                     tracing::warn!(target: "flashbrowse_core::driver", reason, "a child frame could not be read");
                     continue;
                 }
                 FrameOutcome::Pending => {
+                    reported.insert(frame_id.clone());
                     frames.pending = frames.pending.saturating_add(1);
                     continue;
                 }
                 FrameOutcome::Empty => {
+                    reported.insert(frame_id.clone());
                     frames.empty = frames.empty.saturating_add(1);
                     continue;
                 }
+                // The main session could not name its owner, which is what a
+                // frame inside another frame looks like from here. The second
+                // pass decides; dropping it here would leave it uncounted.
                 FrameOutcome::NotOurs => continue,
             };
             frames.walked = frames.walked.saturating_add(1);
@@ -1055,7 +1075,8 @@ impl CdpDriver {
         // candidate the main session could not name an owner for, and a page
         // with many foreign frames in that list spent the whole budget on
         // them and never reached its own nested frames.
-        let mut seen: std::collections::HashSet<String> = candidate_ids.into_iter().collect();
+        let mut seen: std::collections::HashSet<String> = reported;
+        seen.extend(skipped_ids);
         let mut stack: Vec<(String, String, Vec<NestedFrame>)> = Vec::new();
         for (_frame_id, session_id, prefix) in &walked_sessions {
             let Ok(tree) = page::get_frame_tree(&self.client, session_id).await else {
@@ -1103,9 +1124,18 @@ impl CdpDriver {
                         frames.empty = frames.empty.saturating_add(1);
                         continue;
                     }
-                    FrameOutcome::NotOurs => continue,
+                    FrameOutcome::NotOurs => {
+                        // The frame tree of a frame of this page named it, so it
+                        // belongs to this page and nothing read it. Without a
+                        // count the caller sees an empty iframe and no reason.
+                        frames.failed = frames.failed.saturating_add(1);
+                        continue;
+                    }
                 };
                 if nodes.is_empty() {
+                    // Nothing was spliced, so the frame is not in the tree
+                    // and the note has to count it.
+                    frames.empty = frames.empty.saturating_add(1);
                     continue;
                 }
                 nested_read = nested_read.saturating_add(1);

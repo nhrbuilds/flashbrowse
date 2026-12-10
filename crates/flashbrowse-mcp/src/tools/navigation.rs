@@ -439,25 +439,17 @@ fn arg_object<'a>(
 
 /// A readable message for a permission grant the browser refused.
 ///
-/// The raw protocol text is not something a caller can act on, so the known
-/// shape is translated and the grant that was refused is named.
-fn permission_error_text(raw: &str, origin: Option<&str>, grants: &[String]) -> String {
+/// The raw protocol text is never surfaced: it is not something a caller can
+/// act on, and it can echo back what was refused. The sentence names the
+/// grant and the origin; the full text stays in the logs.
+fn permission_error_text(_raw: &str, origin: Option<&str>, grants: &[String]) -> String {
     let target = origin.unwrap_or("the current page");
     let names = if grants.is_empty() {
         "no permission".to_string()
     } else {
         grants.join(", ")
     };
-    let protocol_noise = raw.contains("Invalid parameters")
-        || raw.contains("Failed to deserialize")
-        || raw.contains("invalid argument")
-        || raw.contains("Protocol error");
-    if protocol_noise {
-        return format!(
-            "the browser refused the grant of {names} for {target}: it does not accept that permission for that origin"
-        );
-    }
-    format!("the browser refused the grant of {names} for {target}: {raw}")
+    format!("the browser refused the grant of {names} for {target}")
 }
 
 fn arg_color_scheme(arguments: &Value) -> Result<Option<ColorScheme>, McpError> {
@@ -869,7 +861,27 @@ pub(super) async fn call_open(
     let opener = session.target_id().to_string();
     let existing: std::collections::HashSet<String> =
         existing_tabs.into_iter().map(|t| t.target_id).collect();
-    let opened = session.open(&url).await;
+    // An HTTP auth challenge is answered with the credentials the caller
+    // gave. They are read here and never written anywhere else.
+    let opened = match arguments.get("http_auth").and_then(Value::as_object) {
+        Some(auth) => {
+            let username = auth
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let password = auth
+                .get("password")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if username.is_empty() || password.is_empty() {
+                return Ok(ToolResult::error(
+                    "'http_auth' needs a 'username' and a 'password'".to_string(),
+                ));
+            }
+            session.open_with_http_auth(&url, username, password).await
+        }
+        None => session.open(&url).await,
+    };
     let meta = session.snapshot_meta();
     match opened {
         Ok(tree) => match focus_new_popup(session, &opener, &existing, &cfg).await {

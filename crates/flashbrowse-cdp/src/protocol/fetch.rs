@@ -19,6 +19,47 @@ pub async fn enable(client: &CdpClient, session_id: &str) -> Result<(), CdpError
     Ok(())
 }
 
+/// Ask the browser to hand HTTP auth challenges to the client.
+///
+/// No request pattern is set, so no request is paused: only a challenge
+/// reaches the caller. A paused request would have to be answered by the
+/// route interceptor, which is not installed for every session.
+pub async fn enable_with_auth(client: &CdpClient, session_id: &str) -> Result<(), CdpError> {
+    let _: Value = client
+        .send(
+            Some(session_id),
+            "Fetch.enable",
+            json!({ "handleAuthRequests": true }),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Answer an auth challenge with credentials.
+pub async fn continue_with_auth(
+    client: &CdpClient,
+    session_id: &str,
+    request_id: &str,
+    username: &str,
+    password: &str,
+) -> Result<(), CdpError> {
+    let _: Value = client
+        .send(
+            Some(session_id),
+            "Fetch.continueWithAuth",
+            json!({
+                "requestId": request_id,
+                "authChallengeResponse": {
+                    "response": "ProvideCredentials",
+                    "username": username,
+                    "password": password
+                }
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
 /// Disable `Fetch` interception in `session_id`.
 pub async fn disable(client: &CdpClient, session_id: &str) -> Result<(), CdpError> {
     let _: Value = client

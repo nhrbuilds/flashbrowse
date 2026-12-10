@@ -32,6 +32,26 @@ fn with_children(mut n: AXNode, children: &[&str]) -> AXNode {
     n
 }
 
+/// An unnamed form is a landmark in some Chromium builds and not in others,
+/// so the tree must not depend on which build ran.
+#[test]
+fn an_unnamed_form_landmark_is_dropped_and_its_text_survives() {
+    let nodes = vec![
+        with_children(node("1", "rootwebarea", "page", None), &["2", "3"]),
+        with_children(node("2", "form", "", Some(11)), &["4"]),
+        node("4", "statictext", "Name", None),
+        with_children(node("3", "form", "Search", Some(12)), &["5"]),
+        node("5", "statictext", "Query", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    let forms = out.iter().filter(|n| n.role == "form").count();
+    assert_eq!(forms, 1, "only the named form survives: {out:?}");
+    assert!(
+        out.iter().any(|n| n.name == "Name"),
+        "the text inside the dropped form must survive: {out:?}"
+    );
+}
+
 #[test]
 fn cyclic_or_duplicate_links_preserve_non_ignored_text() {
     let input = serde_json::json!([

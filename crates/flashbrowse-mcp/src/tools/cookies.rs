@@ -6,6 +6,20 @@
 
 use super::*;
 
+/// A sentence for a refused cookie or storage call.
+///
+/// The browser's protocol text can echo the value that was refused and is not
+/// something a caller can act on, so the tool result names the operation and
+/// says the browser refused it. The full text stays in the logs.
+fn storage_error_text(operation: &str, error: &flashbrowse_core::CoreError) -> String {
+    match error {
+        flashbrowse_core::CoreError::Cdp(_) | flashbrowse_core::CoreError::Bidi(_) => {
+            format!("the {operation} failed: the browser refused it")
+        }
+        other => other.to_string(),
+    }
+}
+
 /// The same-site policy, as the browser spells it.
 fn same_site_of(arguments: &Value) -> Result<Option<String>, McpError> {
     let Some(raw) = arguments.get("same_site").and_then(Value::as_str) else {
@@ -117,7 +131,12 @@ pub(super) async fn call_cookies(
     .await;
     let json = match outcome {
         Ok(json) => json,
-        Err(error) => return Ok(ToolResult::error(error.to_string())),
+        Err(error) => {
+            return Ok(ToolResult::error(storage_error_text(
+                &format!("cookie {action}"),
+                &error,
+            )))
+        }
     };
     Ok(ToolResult::text(
         serde_json::to_string(&json).map_err(|e| McpError::Internal(e.to_string()))?,
@@ -197,7 +216,12 @@ pub(super) async fn call_web_storage(
     .await;
     let json = match outcome {
         Ok(json) => json,
-        Err(error) => return Ok(ToolResult::error(error.to_string())),
+        Err(error) => {
+            return Ok(ToolResult::error(storage_error_text(
+                &format!("web storage {action}"),
+                &error,
+            )))
+        }
     };
     Ok(ToolResult::text(
         serde_json::to_string(&json).map_err(|e| McpError::Internal(e.to_string()))?,

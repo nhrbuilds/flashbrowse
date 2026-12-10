@@ -143,14 +143,56 @@ impl BidiSession {
 
     /// `tap(action_id)`: a touch at the element center -> rebuild.
     ///
-    /// Firefox only fires a touch event when the profile sets
-    /// `dom.w3c_touch_events.enabled=1`. flashbrowse does not own the
-    /// caller's profile, so a tap here would silently do nothing. It fails
-    /// instead.
-    pub(in crate::session) async fn tap(&mut self, _action_id: u32) -> Result<String, CoreError> {
-        Err(CoreError::UnsupportedOnEngine {
-            feature: "tap".to_string(),
-        })
+    /// The page is the witness that the touch arrived: a tap the page never
+    /// saw is an error, never a success.
+    pub(in crate::session) async fn tap(&mut self, action_id: u32) -> Result<String, CoreError> {
+        let (context_id, x, y) = self.resolve_action_center(action_id).await?;
+        self.touch_tap_at(&context_id, x, y).await?;
+        self.post_action_settle(Duration::from_millis(300)).await?;
+        self.refresh_title_url().await;
+        self.rebuild_tree().await
+    }
+
+    /// One tap at a viewport point of a context.
+    ///
+    /// The page is the witness: the probe counts `touchstart`, and a tap the
+    /// page never received is an error instead of a success that changed
+    /// nothing. Two cases cannot be judged from here and are not failures: a
+    /// tap that navigated the page took the probe with it, and a tap whose
+    /// point lies over a frame delivers its event inside that frame.
+    pub(in crate::session) async fn touch_tap_at(
+        &self,
+        context: &str,
+        x: i64,
+        y: i64,
+    ) -> Result<(), CoreError> {
+        script::evaluate(
+            &self.client,
+            context,
+            crate::actions::touch::INSTALL_TOUCH_PROBE,
+            false,
+        )
+        .await?;
+        input::touch_tap(&self.client, context, x, y).await?;
+        let value = script::evaluate(
+            &self.client,
+            context,
+            &crate::actions::touch::read_probe_expression(x, y),
+            false,
+        )
+        .await
+        .ok()
+        .map(|result| result.value)
+        .unwrap_or(Value::Null);
+        let Some(outcome) = crate::actions::touch::TouchOutcome::from_value(&value) else {
+            return Ok(());
+        };
+        if outcome.delivered() || outcome.inconclusive() {
+            return Ok(());
+        }
+        Err(CoreError::NavigationFailed(
+            "the tap did not reach the page: it recorded no touchstart".to_string(),
+        ))
     }
 
     pub(in crate::session) async fn hover(&mut self, action_id: u32) -> Result<String, CoreError> {
@@ -269,12 +311,52 @@ impl BidiSession {
         Ok(())
     }
 
+    /// Whether the element is a colour input.
+    async fn is_color_input(&self, backend: i64) -> bool {
+        let Some(state) = self.element_state(backend).await else {
+            return false;
+        };
+        let control = if state.control_type.is_empty() {
+            state.input_type.as_str()
+        } else {
+            state.control_type.as_str()
+        };
+        control == "color"
+    }
+
+    /// Set the value of a colour input and tell the page about it.
+    async fn set_color_value(&self, backend: i64, text: &str) -> Result<(), CoreError> {
+        let Some(value) = crate::actions::guard::color_value(text) else {
+            return Err(CoreError::NavigationFailed(format!(
+                "a colour input takes a hex value such as #1a2b3c, not {text:?}"
+            )));
+        };
+        let script = format!(
+            "function(el) {{ el.value = {value}; el.dispatchEvent(new Event('input', {{ bubbles: true }})); el.dispatchEvent(new Event('change', {{ bubbles: true }})); return el.value; }}",
+            value = serde_json::to_string(&value).unwrap_or_default()
+        );
+        let result = self
+            .driver
+            .call_backend_function(backend, &script, Vec::new())
+            .await?;
+        let read = result.value.as_str().unwrap_or_default();
+        if read != value {
+            return Err(CoreError::NavigationFailed(format!(
+                "the colour input did not take {value}: the page reports {read:?}"
+            )));
+        }
+        Ok(())
+    }
+
     pub(in crate::session) async fn fill_backend(
         &self,
         action_id: u32,
         backend: i64,
         text: &str,
     ) -> Result<(), CoreError> {
+        if self.is_color_input(backend).await {
+            return self.set_color_value(backend, text).await;
+        }
         let target = self
             .driver
             .action_target(backend)

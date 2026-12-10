@@ -1,9 +1,10 @@
 //! Read-only verification of what a page currently shows.
 //!
 //! A verification call answers questions about the page without touching it:
-//! no focus, no typing, no scrolling, and no tree in the answer. It re-reads
-//! the page first, so a tree the caller holds from an earlier moment cannot
-//! produce a pass that the page no longer supports.
+//! no focus, no typing, no scrolling, and no tree in the answer. It reads the
+//! page once per call, so a tree the caller holds from an earlier moment
+//! cannot produce a pass that the page no longer supports, and a call with
+//! many checks costs one page read rather than one per check.
 //!
 //! Three checks are supported:
 //!
@@ -168,6 +169,10 @@ struct Snapshot {
     backend_by_node: HashMap<String, i64>,
     /// Accessibility node id to the frame session that owns it.
     sessions: HashMap<String, FrameSession>,
+    /// The DOM sessions a selector probe searches, the main document first.
+    selector_sessions: Vec<String>,
+    /// Frames that share the process of their parent, as (session, frame id).
+    in_process_frames: Vec<(String, String)>,
 }
 
 /// What an in-page probe found about one element.
@@ -290,11 +295,48 @@ async fn snapshot_cdp(session: &CdpSession) -> Result<Snapshot, CoreError> {
             backend_by_node.insert(node.node_id.clone(), backend);
         }
     }
+    // The ground a selector probe searches is found once per call and not
+    // once per check: the target list and every frame tree are the same for
+    // every check of the call.
+    let mut selector_sessions = vec![session.session_id.clone()];
+    for frame in sessions.values() {
+        if !selector_sessions.contains(&frame.session_id) {
+            selector_sessions.push(frame.session_id.clone());
+        }
+    }
+    let out_of_process: Vec<String> =
+        flashbrowse_cdp::protocol::target::get_targets(&session.client)
+            .await
+            .ok()
+            .map(|response| {
+                response
+                    .target_infos
+                    .into_iter()
+                    .filter(|info| info.kind == "iframe")
+                    .map(|info| info.target_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+    let mut in_process_frames: Vec<(String, String)> = Vec::new();
+    for session_id in &selector_sessions {
+        let Ok(tree) =
+            flashbrowse_cdp::protocol::page::get_frame_tree(&session.client, session_id).await
+        else {
+            continue;
+        };
+        for child in &tree.frame_tree.child_frames {
+            if !out_of_process.contains(&child.frame.id) {
+                in_process_frames.push((session_id.clone(), child.frame.id.clone()));
+            }
+        }
+    }
     Ok(Snapshot {
         nodes,
         map,
         backend_by_node,
         sessions,
+        selector_sessions,
+        in_process_frames,
     })
 }
 
@@ -313,7 +355,24 @@ async fn snapshot_bidi(session: &BidiSession) -> Result<Snapshot, CoreError> {
         map,
         backend_by_node,
         sessions: HashMap::new(),
+        selector_sessions: Vec::new(),
+        in_process_frames: Vec::new(),
     })
+}
+
+/// Whether the visible text of a freshly read tree contains the needle.
+///
+/// The tree carries the frames of the page spliced in, so this answers for
+/// the whole page and not only for the main document, and it uses the rule a
+/// `text_visible` check and `browser_find` use.
+pub(super) async fn tree_contains_text_cdp(session: &CdpSession, needle: &str) -> bool {
+    // The wait polls this every 50 ms, so it reads the tree and compresses it
+    // without building the selector ground, which no text check uses.
+    let Ok(tree) = session.driver.get_full_ax_tree_with_sessions().await else {
+        return false;
+    };
+    let (nodes, _map) = compress(&tree.nodes);
+    nodes.iter().any(|node| name_contains(&node.name, needle))
 }
 
 /// The DOM session that owns a backend node, when the tree knows one.
@@ -420,16 +479,10 @@ async fn probe_selector_cdp(
     selector: &str,
 ) -> Result<SelectorProbe, CoreError> {
     let script = probe_selector_script(selector)?;
-    let mut sessions = vec![session.session_id.clone()];
-    for frame in snapshot.sessions.values() {
-        if !sessions.contains(&frame.session_id) {
-            sessions.push(frame.session_id.clone());
-        }
-    }
     let mut total = 0usize;
     let mut invalid = false;
     let mut single: Option<SelectorProbe> = None;
-    for session_id in &sessions {
+    for session_id in &snapshot.selector_sessions {
         let Ok(response) =
             flashbrowse_cdp::protocol::runtime::evaluate(&session.client, session_id, &script)
                 .await
@@ -453,36 +506,11 @@ async fn probe_selector_cdp(
     // their own, and a script evaluated in the parent document does not see
     // into them: a selector that matches only inside such a frame used to be
     // answered with "no element matches the selector". A frame in another
-    // process is a target of its own and was probed in its own session.
-    let out_of_process: Vec<String> =
-        flashbrowse_cdp::protocol::target::get_targets(&session.client)
-            .await
-            .ok()
-            .map(|response| {
-                response
-                    .target_infos
-                    .into_iter()
-                    .filter(|info| info.kind == "iframe")
-                    .map(|info| info.target_id)
-                    .collect()
-            })
-            .unwrap_or_default();
-    let mut frames: Vec<(String, String)> = Vec::new();
-    for session_id in &sessions {
-        let Ok(tree) =
-            flashbrowse_cdp::protocol::page::get_frame_tree(&session.client, session_id).await
-        else {
-            continue;
-        };
-        for child in &tree.frame_tree.child_frames {
-            if !out_of_process.contains(&child.frame.id) {
-                frames.push((session_id.clone(), child.frame.id.clone()));
-            }
-        }
-    }
-    for (session_id, frame_id) in frames {
+    // process is a target of its own and was probed in its own session. The
+    // list of those frames was found once for the whole call.
+    for (session_id, frame_id) in &snapshot.in_process_frames {
         let Ok(Some(probe)) =
-            probe_selector_in_frame_cdp(session, &session_id, &frame_id, &script).await
+            probe_selector_in_frame_cdp(session, session_id, frame_id, &script).await
         else {
             continue;
         };
@@ -628,6 +656,36 @@ fn expectation_text(expect: &ValueExpect) -> String {
     }
 }
 
+/// Judge the shape of a check before the page is read.
+fn check_shape(check: &VerifyCheck) -> Result<(), CoreError> {
+    match check.kind {
+        VerifyKind::TextVisible => {
+            let missing = match check.text.as_ref() {
+                Some(text) => text.trim().is_empty(),
+                None => true,
+            };
+            if missing {
+                return Err(CoreError::TargetNotFound {
+                    query: "a text check without text".to_string(),
+                });
+            }
+        }
+        VerifyKind::Visible | VerifyKind::Value => {
+            if check.target.is_none() {
+                return Err(CoreError::TargetNotFound {
+                    query: "a visibility check without a target".to_string(),
+                });
+            }
+            if check.kind == VerifyKind::Value && check.expect.is_none() {
+                return Err(CoreError::TargetNotFound {
+                    query: "a value check without an expectation".to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The verdict of a visibility check, from a probe.
 fn visible_outcome(probe: &Probe) -> CheckOutcome {
     if !probe.found || !probe.connected {
@@ -655,12 +713,12 @@ fn visible_outcome(probe: &Probe) -> CheckOutcome {
 /// The verdict of a visibility check for a target that names an element.
 async fn visible_for_target_cdp(
     session: &CdpSession,
+    snapshot: &Snapshot,
     target: &Target,
 ) -> Result<CheckOutcome, CoreError> {
     match target {
         Target::Selector(selector) => {
-            let snapshot = snapshot_cdp(session).await?;
-            let probe = probe_selector_cdp(session, &snapshot, selector).await?;
+            let probe = probe_selector_cdp(session, snapshot, selector).await?;
             if probe.invalid {
                 return Err(CoreError::InvalidSelector {
                     selector: selector.clone(),
@@ -692,7 +750,6 @@ async fn visible_for_target_cdp(
             }))
         }
         Target::RoleName { role, name, exact } => {
-            let snapshot = snapshot_cdp(session).await?;
             let candidates = role_name_candidates(&snapshot.nodes, role, name, *exact);
             if candidates.len() > 1 {
                 return Err(CoreError::AmbiguousTarget {
@@ -717,7 +774,7 @@ async fn visible_for_target_cdp(
                     "the node is in the tree, but the page gives it no element to check",
                 ));
             };
-            match probe_element_cdp_in(session, &snapshot, backend, Some(&node.node_id)).await? {
+            match probe_element_cdp_in(session, snapshot, backend, Some(&node.node_id)).await? {
                 Some(probe) => Ok(visible_outcome(&probe)),
                 None => Ok(CheckOutcome::new(
                     VerifyKind::Visible,
@@ -730,8 +787,7 @@ async fn visible_for_target_cdp(
             let Some(&backend) = session.action_map.get(action_id) else {
                 return Err(CoreError::ActionNotFound(*action_id));
             };
-            let snapshot = snapshot_cdp(session).await?;
-            match probe_element_cdp(session, &snapshot, backend).await? {
+            match probe_element_cdp(session, snapshot, backend).await? {
                 Some(probe) => Ok(visible_outcome(&probe)),
                 None => Ok(CheckOutcome::new(
                     VerifyKind::Visible,
@@ -746,6 +802,7 @@ async fn visible_for_target_cdp(
 /// The verdict of a visibility check for a target that names an element.
 async fn visible_for_target_bidi(
     session: &BidiSession,
+    snapshot: &Snapshot,
     target: &Target,
 ) -> Result<CheckOutcome, CoreError> {
     match target {
@@ -782,7 +839,6 @@ async fn visible_for_target_bidi(
             }))
         }
         Target::RoleName { role, name, exact } => {
-            let snapshot = snapshot_bidi(session).await?;
             let candidates = role_name_candidates(&snapshot.nodes, role, name, *exact);
             if candidates.len() > 1 {
                 return Err(CoreError::AmbiguousTarget {
@@ -843,12 +899,12 @@ async fn visible_for_target_bidi(
 /// The value of the element a target names, and whether the target resolved.
 async fn value_for_target_cdp(
     session: &CdpSession,
+    snapshot: &Snapshot,
     target: &Target,
 ) -> Result<(Option<String>, String), CoreError> {
     match target {
         Target::Selector(selector) => {
-            let snapshot = snapshot_cdp(session).await?;
-            let probe = probe_selector_cdp(session, &snapshot, selector).await?;
+            let probe = probe_selector_cdp(session, snapshot, selector).await?;
             if probe.invalid {
                 return Err(CoreError::InvalidSelector {
                     selector: selector.clone(),
@@ -870,7 +926,6 @@ async fn value_for_target_cdp(
             ))
         }
         Target::RoleName { role, name, exact } => {
-            let snapshot = snapshot_cdp(session).await?;
             let candidates = role_name_candidates(&snapshot.nodes, role, name, *exact);
             if candidates.len() > 1 {
                 return Err(CoreError::AmbiguousTarget {
@@ -887,7 +942,7 @@ async fn value_for_target_cdp(
             let Some(backend) = snapshot.backend_by_node.get(&node.node_id).copied() else {
                 return Ok((None, "the node has no element handle".to_string()));
             };
-            match probe_element_cdp_in(session, &snapshot, backend, Some(&node.node_id)).await? {
+            match probe_element_cdp_in(session, snapshot, backend, Some(&node.node_id)).await? {
                 Some(probe) => Ok((
                     probe.value,
                     describe_value(&probe.value_kind, &probe.selected_text),
@@ -899,8 +954,7 @@ async fn value_for_target_cdp(
             let Some(&backend) = session.action_map.get(action_id) else {
                 return Err(CoreError::ActionNotFound(*action_id));
             };
-            let snapshot = snapshot_cdp(session).await?;
-            match probe_element_cdp(session, &snapshot, backend).await? {
+            match probe_element_cdp(session, snapshot, backend).await? {
                 Some(probe) => Ok((
                     probe.value,
                     describe_value(&probe.value_kind, &probe.selected_text),
@@ -914,6 +968,7 @@ async fn value_for_target_cdp(
 /// The value of the element a target names, and whether the target resolved.
 async fn value_for_target_bidi(
     session: &BidiSession,
+    snapshot: &Snapshot,
     target: &Target,
 ) -> Result<(Option<String>, String), CoreError> {
     match target {
@@ -940,7 +995,6 @@ async fn value_for_target_bidi(
             ))
         }
         Target::RoleName { role, name, exact } => {
-            let snapshot = snapshot_bidi(session).await?;
             let candidates = role_name_candidates(&snapshot.nodes, role, name, *exact);
             if candidates.len() > 1 {
                 return Err(CoreError::AmbiguousTarget {
@@ -1000,9 +1054,28 @@ impl EngineSession {
     /// The call reads the page and never changes it: no focus, no typing and
     /// no scrolling. It returns one verdict per check and no tree.
     pub async fn verify(&self, checks: &[VerifyCheck]) -> Result<VerifyReport, CoreError> {
+        // The shape of every check is judged before the page is read, so a
+        // malformed call costs nothing.
+        for check in checks {
+            check_shape(check)?;
+        }
+        if checks.is_empty() {
+            return Ok(VerifyReport {
+                checks: Vec::new(),
+                all_ok: true,
+            });
+        }
+        // One read of the page answers every check of the call. Reading it
+        // once per check made a bulk verification cost a full tree read for
+        // every check, which is the opposite of the small call the tool asks
+        // for.
+        let snapshot = match &self.backend {
+            SessionBackend::Cdp(session) => snapshot_cdp(session).await?,
+            SessionBackend::Bidi(session) => snapshot_bidi(session).await?,
+        };
         let mut outcomes = Vec::with_capacity(checks.len());
         for check in checks {
-            outcomes.push(self.verify_one(check).await?);
+            outcomes.push(self.verify_one(&snapshot, check).await?);
         }
         let all_ok = outcomes.iter().all(|outcome| outcome.ok);
         Ok(VerifyReport {
@@ -1011,10 +1084,14 @@ impl EngineSession {
         })
     }
 
-    /// Run one check.
-    async fn verify_one(&self, check: &VerifyCheck) -> Result<CheckOutcome, CoreError> {
+    /// Run one check against the page state the call read.
+    async fn verify_one(
+        &self,
+        snapshot: &Snapshot,
+        check: &VerifyCheck,
+    ) -> Result<CheckOutcome, CoreError> {
         match check.kind {
-            VerifyKind::TextVisible => self.verify_text(check).await,
+            VerifyKind::TextVisible => self.verify_text(snapshot, check).await,
             VerifyKind::Visible => {
                 let Some(target) = check.target.as_ref() else {
                     return Err(CoreError::TargetNotFound {
@@ -1022,8 +1099,12 @@ impl EngineSession {
                     });
                 };
                 match &self.backend {
-                    SessionBackend::Cdp(session) => visible_for_target_cdp(session, target).await,
-                    SessionBackend::Bidi(session) => visible_for_target_bidi(session, target).await,
+                    SessionBackend::Cdp(session) => {
+                        visible_for_target_cdp(session, snapshot, target).await
+                    }
+                    SessionBackend::Bidi(session) => {
+                        visible_for_target_bidi(session, snapshot, target).await
+                    }
                 }
             }
             VerifyKind::Value => {
@@ -1038,8 +1119,12 @@ impl EngineSession {
                     });
                 };
                 let (value, detail) = match &self.backend {
-                    SessionBackend::Cdp(session) => value_for_target_cdp(session, target).await?,
-                    SessionBackend::Bidi(session) => value_for_target_bidi(session, target).await?,
+                    SessionBackend::Cdp(session) => {
+                        value_for_target_cdp(session, snapshot, target).await?
+                    }
+                    SessionBackend::Bidi(session) => {
+                        value_for_target_bidi(session, snapshot, target).await?
+                    }
                 };
                 let ok = value_matches(value.as_deref(), expect)?;
                 let mut outcome = CheckOutcome::new(
@@ -1056,8 +1141,12 @@ impl EngineSession {
         }
     }
 
-    /// Search the visible text of a freshly read tree.
-    async fn verify_text(&self, check: &VerifyCheck) -> Result<CheckOutcome, CoreError> {
+    /// Search the visible text of the tree the call read.
+    async fn verify_text(
+        &self,
+        snapshot: &Snapshot,
+        check: &VerifyCheck,
+    ) -> Result<CheckOutcome, CoreError> {
         let Some(wanted) = check.text.as_ref() else {
             return Err(CoreError::TargetNotFound {
                 query: "a text check without text".to_string(),
@@ -1068,10 +1157,7 @@ impl EngineSession {
                 query: "a text check without text".to_string(),
             });
         }
-        let nodes = match &self.backend {
-            SessionBackend::Cdp(session) => snapshot_cdp(session).await?.nodes,
-            SessionBackend::Bidi(session) => snapshot_bidi(session).await?.nodes,
-        };
+        let nodes = &snapshot.nodes;
         if check.regex {
             // A pattern is matched against the whole visible text, so `^` and
             // `$` anchor the text and not one line of it. A caller that wants
@@ -1118,7 +1204,7 @@ impl EngineSession {
         }
         let mut count = 0usize;
         let mut first: Option<String> = None;
-        for node in &nodes {
+        for node in nodes {
             if !name_contains(&node.name, wanted) {
                 continue;
             }

@@ -182,18 +182,33 @@ pub async fn navigate(
     url: &str,
     wait: &str,
 ) -> Result<NavigateResult, BidiError> {
-    let result = client
-        .send_with_timeout(
-            "browsingContext.navigate",
-            json!({
-                "context": context,
-                "url": url,
-                "wait": wait,
-            }),
-            CALL_TIMEOUT.max(NAVIGATE_TIMEOUT),
-        )
-        .await?;
-    Ok(serde_json::from_value(result)?)
+    let params = json!({
+        "context": context,
+        "url": url,
+        "wait": wait,
+    });
+    let timeout = CALL_TIMEOUT.max(NAVIGATE_TIMEOUT);
+    let value = match client
+        .send_with_timeout("browsingContext.navigate", params.clone(), timeout)
+        .await
+    {
+        Ok(value) => value,
+        // The first navigation of a cold browser can outlast the budget on a
+        // loaded machine, and the browser is warm by the time it is retried.
+        // One retry covers that case; a second timeout is reported as before,
+        // so a page that genuinely never loads still fails with the same error.
+        Err(BidiError::Timeout { method }) if method == "browsingContext.navigate" => {
+            tracing::warn!(
+                url,
+                "navigation timed out; retrying once on the warm browser"
+            );
+            client
+                .send_with_timeout("browsingContext.navigate", params, timeout)
+                .await?
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(serde_json::from_value(value)?)
 }
 
 pub async fn create(

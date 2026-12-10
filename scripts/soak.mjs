@@ -710,10 +710,12 @@ async function timed(tool, argsObj) {
 //   - browser_emulate (media, offline, touch)
 //
 // The engine decides what is possible. Firefox answers no WebDriver BiDi
-// command for the media, offline and touch overrides, and it cannot deliver
-// a touch event, so those calls are Chrome-only here. Asking Firefox for
-// them would be an error, and a soak that counts errors as failures would
-// then report a healthy engine as broken.
+// command for the media, offline and touch overrides, so those calls are
+// Chrome-only here: asking Firefox for them would be an error, and a soak
+// that counts errors as failures would then report a healthy engine as
+// broken. The touch tap stays Chrome-only too, so the Firefox soak keeps the
+// call mix it was measured with; the workspace tests cover the Firefox touch
+// path.
 async function runV18Iteration(base, isChrome) {
   const open = await timed("browser_open", { url: `${base}/`, geometry: true });
   progress();
@@ -757,7 +759,8 @@ async function runV18Iteration(base, isChrome) {
   });
   expect(afterClick, jsonOf(afterClick)?.all_ok === true, "the click did not show");
 
-  // The touch tap, which only Chrome can deliver.
+  // The touch tap. The suite keeps it on Chrome; the workspace tests cover
+  // the Firefox touch path.
   const tapTarget = await timed("browser_find", { query: "TapTarget" });
   const tapId = (jsonOf(tapTarget)?.hits ?? []).find((hit) => hit.action_id != null)?.action_id ?? null;
   if (isChrome) expect(tapTarget, tapId != null, "the TapTarget hit carries no action id");

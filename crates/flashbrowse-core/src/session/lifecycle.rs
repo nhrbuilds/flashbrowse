@@ -642,11 +642,43 @@ pub async fn probe_attach_endpoint(config: &SessionConfig) -> Result<(), CoreErr
         })?;
     }
     if let Some(endpoint) = config.cdp_url.as_deref() {
-        flashbrowse_cdp::protocol::browser::resolve_websocket_url_with_tls(endpoint, &tls)
-            .await
-            .map_err(|error| {
-                CoreError::AttachUnreachable(format!("{endpoint} did not answer: {error}"))
-            })?;
+        let ws_url =
+            flashbrowse_cdp::protocol::browser::resolve_websocket_url_with_tls(endpoint, &tls)
+                .await
+                .map_err(|error| {
+                    CoreError::AttachUnreachable(format!("{endpoint} did not answer: {error}"))
+                })?;
+        if endpoint.starts_with("ws://") || endpoint.starts_with("wss://") {
+            // A direct browser WebSocket URL is handed back without a
+            // request, so nothing has answered yet. The connection is opened
+            // and closed again: that is the proof that the endpoint is there.
+            let client = CdpClient::connect_with_tls(&ws_url, &tls)
+                .await
+                .map_err(|error| {
+                    CoreError::AttachUnreachable(format!("{endpoint} did not answer: {error}"))
+                })?;
+            client.shutdown();
+        }
+    }
+    Ok(())
+}
+
+/// Check every attach endpoint of an engine configuration.
+///
+/// The Chrome endpoint and the trust configuration are checked by
+/// [`probe_attach_endpoint`]. A Firefox WebDriver BiDi endpoint is a WebSocket
+/// URL, so it is opened and closed for the same reason: a server that was
+/// told to attach has to fail at startup rather than on the first tool call.
+pub async fn probe_attach_endpoints(config: &EngineSessionConfig) -> Result<(), CoreError> {
+    probe_attach_endpoint(&config.base).await?;
+    if let Some(endpoint) = config.bidi_url.as_deref() {
+        let client =
+            flashbrowse_bidi::BidiClient::connect_with_tls(endpoint, &config.base.tls_options())
+                .await
+                .map_err(|error| {
+                    CoreError::AttachUnreachable(format!("{endpoint} did not answer: {error}"))
+                })?;
+        client.shutdown();
     }
     Ok(())
 }

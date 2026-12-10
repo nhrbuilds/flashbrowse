@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use flashbrowse_cdp::protocol::dom;
+use flashbrowse_cdp::protocol::{dom, runtime};
 
 use crate::tree::formatter::{render_nested_with_options, render_with_options};
 use crate::tree::snapshot::{GeometryMap, NodeBox, SnapshotMeta, SnapshotOptions};
@@ -98,6 +98,13 @@ impl CdpSession {
     ) -> Option<(u32, NodeBox)> {
         let backend = *map.get(&action_id)?;
         let (dom_sid, owner, out_of_process) = self.frame_for_action(action_id);
+        // A CSS transform is not part of the box model: a rotated element
+        // keeps its untransformed quad, so a box taken from it is not where
+        // the element is, and a click at that box misses. The page's own rect
+        // accounts for the transform.
+        if let Some(node_box) = self.transformed_box(&dom_sid, owner, backend).await {
+            return Some((action_id, node_box));
+        }
         let response = dom::get_box_model(&self.client, &dom_sid, backend)
             .await
             .ok()?;
@@ -126,6 +133,42 @@ impl CdpSession {
                 height,
             },
         ))
+    }
+
+    /// The box of an element that carries a CSS transform, or `None` when it
+    /// carries none.
+    ///
+    /// `getBoundingClientRect` reports the axis-aligned box of the element as
+    /// it is drawn, which is what a coordinate click needs. The rect is in
+    /// the coordinates of the frame the element lives in, so the offset of
+    /// that frame is added.
+    async fn transformed_box(
+        &self,
+        dom_sid: &str,
+        owner: Option<i64>,
+        backend: i64,
+    ) -> Option<NodeBox> {
+        let resolved = dom::resolve_node(&self.client, dom_sid, backend)
+            .await
+            .ok()?;
+        let object_id = resolved.object.object_id?;
+        let script = "function() { const view = this.ownerDocument && this.ownerDocument.defaultView; const style = view ? view.getComputedStyle(this) : null; if (!style || !style.transform || style.transform === 'none') return null; const r = this.getBoundingClientRect(); return JSON.stringify([r.left, r.top, r.width, r.height]); }";
+        let response =
+            runtime::call_function_on(&self.client, dom_sid, &object_id, script, Vec::new())
+                .await
+                .ok()?;
+        let text = response.result.value.as_ref()?.as_str()?;
+        let rect: [f64; 4] = serde_json::from_str(text).ok()?;
+        if !(rect[2] > 0.0 && rect[3] > 0.0) {
+            return None;
+        }
+        let (ox, oy) = self.frame_offset(owner).await;
+        Some(NodeBox {
+            x: rect[0] + ox,
+            y: rect[1] + oy,
+            width: rect[2],
+            height: rect[3],
+        })
     }
 }
 

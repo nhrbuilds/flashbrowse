@@ -4,6 +4,131 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-09
+
+### Added
+- **`tap` delivers a real touch on Firefox.** A touch pointer action sends
+  `touchstart` and `touchend` to the page, and the tap reads the page back: a
+  `touchstart` that never arrived is an explicit error, never a success. A tap
+  whose point lies over a frame, and a tap that navigated the page, cannot be
+  judged from the context the tap was sent to, and neither is reported as a
+  failure. `tap` was refused on Firefox before, on the belief that a touch
+  event needed the profile preference `dom.w3c_touch_events.enabled=1`.
+  Measured on Firefox 161.0 the events arrive with the preference off, and the
+  preference only exposes the `TouchEvent` interface to page scripts. The
+  check is on both engines: the Chrome path installs the same probe, so a tap
+  the page never received is an error there too.
+- **`act --action tap` is available on the command line.** The action existed
+  on `browser_act` only, so the CLI could not send a touch at all. The CLI
+  accepts it now, and `crates/flashbrowse-cli/tests/act_tap.rs` proves the
+  page received the touch.
+- **`browser_open` answers an HTTP auth challenge.** A `http_auth` argument with
+  a `username` and a `password` lets the session answer a basic auth challenge
+  over the DevTools protocol, so a protected page loads instead of stalling on
+  the browser's own dialog. The credentials are never logged and never reach
+  the metrics trail. Firefox has no WebDriver BiDi command for it and says so.
+
+### Fixed
+- **`browser_verify` reads the page once per call.** Every check took a fresh
+  accessibility tree, so a call with many checks cost a full page read per
+  check: 100 checks on a large page took 65 seconds and 500 timed out. One
+  read now answers the whole call, and the shape of every check is judged
+  before the page is read.
+- **An attach endpoint that cannot be reached fails at startup for every
+  scheme.** A direct `ws://` or `wss://` endpoint was handed back without a
+  connection, so `initialize` and `tools/list` succeeded against a browser
+  that was never there. The probe opens and closes the socket now, and a
+  `--bidi-url` endpoint is probed as well.
+- **A permission grant no longer denies the permissions the caller never
+  named.** Chrome replaces the whole set of an origin on a grant, so the first
+  grant turned every other permission into a denial. Each permission is set on
+  its own now. The three permissions Chrome cannot set on its own
+  (`accessibilityEvents`, `protectedMediaIdentifier`,
+  `top-level-storage-access`) are refused with the reason instead of being
+  granted with a side effect.
+- **`browser_wait_for` by text sees the frames of the page.** The text walk
+  looked at the main document only, so text inside a cross-site frame timed
+  out while `browser_verify` and `browser_find` found it. The freshly read tree
+  answers for the whole page now, with the same rule those two tools use.
+- **A frame that is cross-site to the frame it lives in is never dropped in
+  silence.** The first pass cannot name its owner, so it left the frame alone,
+  and the second pass skipped it as already seen. Only a frame the first pass
+  reported is skipped now, so such a frame is read or counted.
+- **`prepare_lazy_content` brings lazy images into view.** The page was
+  scrolled through in one synchronous loop, so no rendering opportunity ever
+  happened at the intermediate positions and neither an IntersectionObserver
+  nor the native `loading="lazy"` loader saw an image in view. The scroll
+  yields a frame at every step.
+- **An unusable enum value exits like an unknown flag.** `act --action` and
+  `dump --format` exited 1 for a value that is not an action or a format;
+  both are checked while the command line is parsed now and exit 2.
+- **A refusal no longer carries the browser's protocol text.** A refused
+  permission grant and a refused cookie or storage call answer with a
+  sentence that names the operation; the protocol text stays in the logs.
+- **A page of the browser itself is not listed as a tab.** A `chrome://newtab/`
+  target is not a tab an agent can drive; the tab the session is on is always
+  kept.
+- **A rotated element reports the box it is drawn in.** The geometry of a
+  Chrome node came from the box model, which ignores a CSS transform, so a
+  rotated element reported its untransformed box and a coordinate click at
+  that box missed. An element that carries a transform is measured with its
+  own rect now.
+- **A plugin exposes the MIME types it supports.** `plugin[i]`, `item(i)` and
+  `namedItem(type)` answer with a MimeType instead of the plugin itself.
+- **A colour input can be filled.** A colour input takes no typed text, so the
+  fill sets a `#rgb` or `#rrggbb` value directly and tells the page with
+  `input` and `change`, and a value the page did not take is an error.
+- **An expression that throws says so.** `browser_evaluate` reported a
+  JavaScript exception as a navigation failure with a browser error page. It
+  has its own error now.
+- **An unreadable frame inside another frame is counted.** The note covered
+  the frames that were read; a frame the second pass could not read rendered
+  as an empty iframe with no reason. It is counted as unreadable now, and a
+  frame is never counted twice.
+- **A mobile viewport is the size that was asked for.** Chrome lays a mobile
+  page out at 980 CSS pixels when the page carries no viewport meta tag. A
+  mobile viewport now gives such a page a tag that asks for the device width,
+  and a reset takes it out again.
+- **A response body the browser no longer holds says so.** A request of a
+  document the session has left answered with the browser's protocol text.
+- **A permission grant grants everything or nothing.** Every name is resolved
+  before anything is granted, and a grant that names no origin applies to
+  every origin, as it always did.
+- **A Firefox navigation that times out is retried once.** The first
+  navigation of a cold browser can outlast the 30-second budget on a loaded
+  machine, and the browser is warm by the time it is retried. A page that never
+  loads still fails with the same error.
+- **The lazy-content prepare cannot hang, and a cancelled capture puts the
+  page back.** The scroll waits for a frame at every step, with a timeout that
+  moves it on when a tab is not visible and a deadline for a very tall page. A
+  screenshot cancelled while the page is still scrolling restores the agent's
+  scroll position instead of leaving the page where the scroll stopped.
+- **A set-of-marks number no longer covers the text it marks.** The tag sat
+  just above the element, and an element within 18 px of the top of the picture
+  had no room above it, so the tag was drawn inside the element and covered the
+  start of its label: 26 label pixels on a measured capture. With no room above,
+  the tag now goes just below the element, and only an element that touches both
+  edges falls back to the inside placement.
+- **Both engines render a page the same way.** Chrome reads Chromium's own
+  accessibility tree and Firefox is walked by an in-page script, so one page
+  could hand an agent different lines, a different number of action ids and a
+  different indentation. The indentation now counts the ancestors that
+  produced a line instead of every node in the raw tree, so a wrapper the
+  renderer drops no longer pushes everything below it deeper. A `<summary>`
+  carries an action id on both engines, a wrapping label's text is no longer
+  printed next to the control it names, a blocked image's `alt` is no longer
+  printed twice, a collapsed `<select>` lists its options on both engines, a
+  fieldset is a group named after its legend, and a form with no accessible
+  name is not a landmark. `crates/flashbrowse-core/tests/engine_parity.rs`
+  opens nine fixtures on both engines and requires identical trees.
+
+### Known limits
+- **An HTML5 drag on Firefox.** A pointer drag reaches the page, but Firefox
+  starts an HTML5 drag from the operating system and not from synthesized
+  pointer events, so a draggable source never receives a `drop`. `drag_and_drop`
+  keeps answering with that reason instead of reporting a drop that did not
+  happen.
+
 ## [1.8.1] - 2026-12-09
 
 ### Fixed

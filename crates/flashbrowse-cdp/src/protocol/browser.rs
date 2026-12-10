@@ -190,6 +190,121 @@ pub async fn grant_permissions(
     Ok(())
 }
 
+/// The descriptor `Browser.setPermission` takes for one permission.
+///
+/// The command names permissions the way the Permissions API does, while the
+/// names a caller grants are the ones `Browser.grantPermissions` takes. The
+/// table below is Chromium's own mapping, from
+/// `PermissionDescriptorToPermissionType` in
+/// `content/browser/devtools/protocol/browser_handler.cc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionDescriptor {
+    /// The Permissions API name of the permission.
+    pub name: &'static str,
+    /// `midi` with system exclusive access, which is `midiSysex`.
+    pub sysex: bool,
+    /// `clipboard-write` without sanitization, which is `clipboardReadWrite`.
+    pub allow_without_sanitization: bool,
+    /// `camera` with pan and tilt, which this build does not grant.
+    pub pan_tilt_zoom: bool,
+}
+
+/// The descriptor for a permission name, or `None` when the command has none.
+///
+/// `accessibilityEvents`, `protectedMediaIdentifier` and
+/// `top-level-storage-access` have no descriptor, so they cannot be set one
+/// at a time.
+pub fn permission_descriptor(name: &str) -> Option<PermissionDescriptor> {
+    let plain = |name: &'static str| PermissionDescriptor {
+        name,
+        sysex: false,
+        allow_without_sanitization: false,
+        pan_tilt_zoom: false,
+    };
+    Some(match name {
+        "geolocation" => plain("geolocation"),
+        "notifications" => plain("notifications"),
+        "midi" => plain("midi"),
+        "midiSysex" => PermissionDescriptor {
+            sysex: true,
+            ..plain("midi")
+        },
+        "audioCapture" => plain("microphone"),
+        "videoCapture" | "camera" => plain("camera"),
+        "durableStorage" => plain("persistent-storage"),
+        "backgroundSync" => plain("background-sync"),
+        "backgroundFetch" => plain("background-fetch"),
+        "periodicBackgroundSync" => plain("periodic-background-sync"),
+        "paymentHandler" => plain("payment-handler"),
+        "idleDetection" => plain("idle-detection"),
+        "nfc" => plain("nfc"),
+        "window-management" | "windowManagement" => plain("window-management"),
+        "localFonts" => plain("local-fonts"),
+        "displayCapture" => plain("display-capture"),
+        "storageAccess" => plain("storage-access"),
+        "pointerLock" => plain("pointer-lock"),
+        "clipboardReadWrite" => plain("clipboard-read"),
+        "clipboardSanitizedWrite" => plain("clipboard-write"),
+        // Every sensor name maps to the one sensor permission.
+        "sensors" => plain("accelerometer"),
+        _ => return None,
+    })
+}
+
+/// Set one permission of an origin.
+///
+/// `Browser.grantPermissions` replaces the whole set of an origin, so every
+/// permission the caller did not name becomes a denial. Setting one
+/// permission leaves the others as the browser had them.
+pub async fn set_permission(
+    client: &CdpClient,
+    descriptor: &PermissionDescriptor,
+    setting: &str,
+    origin: Option<&str>,
+    browser_context_id: Option<&str>,
+) -> Result<(), CdpError> {
+    let mut permission = serde_json::Map::from_iter([(
+        "name".into(),
+        serde_json::Value::String(descriptor.name.to_string()),
+    )]);
+    if descriptor.sysex {
+        permission.insert("sysex".into(), serde_json::Value::Bool(true));
+    }
+    if descriptor.allow_without_sanitization {
+        permission.insert(
+            "allowWithoutSanitization".into(),
+            serde_json::Value::Bool(true),
+        );
+    }
+    if descriptor.pan_tilt_zoom {
+        permission.insert("panTiltZoom".into(), serde_json::Value::Bool(true));
+    }
+    let mut params = serde_json::Map::from_iter([
+        ("permission".into(), serde_json::Value::Object(permission)),
+        (
+            "setting".into(),
+            serde_json::Value::String(setting.to_string()),
+        ),
+    ]);
+    if let Some(o) = origin {
+        params.insert("origin".into(), serde_json::Value::String(o.to_string()));
+    }
+    if let Some(cid) = browser_context_id {
+        params.insert(
+            "browserContextId".into(),
+            serde_json::Value::String(cid.to_string()),
+        );
+    }
+    let _: serde_json::Value = client
+        .send(
+            None,
+            "Browser.setPermission",
+            serde_json::Value::Object(params),
+        )
+        .await?;
+    Ok(())
+}
+
 /// Reset granted permissions for the default or isolated browser context.
 pub async fn reset_permissions(
     client: &CdpClient,
@@ -214,7 +329,7 @@ pub async fn reset_permissions(
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_websocket_url_with_tls;
+    use super::{permission_descriptor, resolve_websocket_url_with_tls};
     use flashbrowse_tls::TlsOptions;
 
     #[tokio::test]
@@ -265,5 +380,50 @@ mod tests {
             .await
             .expect_err("a missing CA file is an error");
         assert!(error.to_string().contains("CA file"), "{error}");
+    }
+
+    #[test]
+    fn a_browser_permission_name_maps_to_its_descriptor() {
+        assert_eq!(
+            permission_descriptor("durableStorage").map(|d| d.name),
+            Some("persistent-storage")
+        );
+        assert_eq!(
+            permission_descriptor("audioCapture").map(|d| d.name),
+            Some("microphone")
+        );
+        assert_eq!(
+            permission_descriptor("videoCapture").map(|d| d.name),
+            Some("camera")
+        );
+        assert_eq!(
+            permission_descriptor("clipboardReadWrite").map(|d| d.name),
+            Some("clipboard-read")
+        );
+        assert_eq!(
+            permission_descriptor("clipboardSanitizedWrite").map(|d| d.name),
+            Some("clipboard-write")
+        );
+        let sysex = permission_descriptor("midiSysex").expect("midi sysex");
+        assert_eq!(sysex.name, "midi");
+        assert!(
+            sysex.sysex,
+            "midiSysex must ask for system exclusive access"
+        );
+    }
+
+    #[test]
+    fn a_name_the_command_cannot_set_has_no_descriptor() {
+        for name in [
+            "accessibilityEvents",
+            "protectedMediaIdentifier",
+            "top-level-storage-access",
+            "not-a-permission",
+        ] {
+            assert!(
+                permission_descriptor(name).is_none(),
+                "{name} must have no descriptor"
+            );
+        }
     }
 }

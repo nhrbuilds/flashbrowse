@@ -323,8 +323,15 @@ async fn depth_limit_reports_omissions_on_a_page(engine: BrowserEngine) {
         )),
         "{limited}"
     );
+    // The report line is not part of the tree, so the comparison counts the
+    // lines the page itself produced.
+    let tree_lines = |tree: &str| {
+        tree.lines()
+            .filter(|line| !line.starts_with("... "))
+            .count()
+    };
     assert!(
-        limited.lines().count() < full.lines().count(),
+        tree_lines(&limited) < tree_lines(&full),
         "a depth limit must shrink the tree"
     );
 

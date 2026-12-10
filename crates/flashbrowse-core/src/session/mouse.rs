@@ -101,7 +101,7 @@ impl CdpSession {
                 .await?;
             }
             MouseCommand::Tap { x, y } => {
-                self.touch_tap(*x, *y).await?;
+                self.touch_tap_verified(*x, *y).await?;
             }
             MouseCommand::Wheel {
                 x,
@@ -194,6 +194,41 @@ impl CdpSession {
         )
         .await?;
         Ok(())
+    }
+
+    /// One tap the page has to confirm.
+    ///
+    /// The page is the witness: the probe counts `touchstart`, and a tap the
+    /// page never received is an error instead of a success that changed
+    /// nothing. Two cases cannot be judged from here and are not failures: a
+    /// tap that navigated the page took the probe with it, and a tap whose
+    /// point lies over a frame delivers its event inside that frame.
+    pub(super) async fn touch_tap_verified(&self, x: f64, y: f64) -> Result<(), CoreError> {
+        flashbrowse_cdp::protocol::runtime::evaluate(
+            &self.client,
+            &self.session_id,
+            crate::actions::touch::INSTALL_TOUCH_PROBE,
+        )
+        .await?;
+        self.touch_tap(x, y).await?;
+        let value = flashbrowse_cdp::protocol::runtime::evaluate(
+            &self.client,
+            &self.session_id,
+            &crate::actions::touch::read_probe_expression(x.round() as i64, y.round() as i64),
+        )
+        .await
+        .ok()
+        .and_then(|response| response.result.value)
+        .unwrap_or(serde_json::Value::Null);
+        let Some(outcome) = crate::actions::touch::TouchOutcome::from_value(&value) else {
+            return Ok(());
+        };
+        if outcome.delivered() || outcome.inconclusive() {
+            return Ok(());
+        }
+        Err(CoreError::NavigationFailed(
+            "the tap did not reach the page: it recorded no touchstart".to_string(),
+        ))
     }
 
     /// `Input.dispatchMouseEvent` with the fields that are always present.

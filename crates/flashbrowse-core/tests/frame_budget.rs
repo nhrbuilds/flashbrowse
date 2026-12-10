@@ -365,3 +365,148 @@ async fn a_frame_nested_in_a_cross_site_frame_is_read_but_not_actionable() {
 
     session.shutdown().await;
 }
+
+/// A frame that carries a frame of its own, from a third site.
+fn outer_cross_html(inner_port: u16) -> String {
+    format!(
+        "<!doctype html><html><body><p>OUTER-FRAME</p><iframe style=\"width:100px;height:40px;border:0\" src=\"http://127.0.0.1:{inner_port}/deep\"></iframe></body></html>"
+    )
+}
+
+fn deep_cross_html() -> String {
+    "<!doctype html><html><body><p>DEEP-CROSS-FRAME</p><button id=\"deep\">Deep button</button></body></html>"
+        .to_string()
+}
+
+/// Wait until a frame of the page has a target of its own.
+async fn a_frame_is_out_of_process(session: &EngineSession, path: &str) -> bool {
+    let Some(client) = session.client() else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(targets) = target::get_targets(&client).await {
+            if targets
+                .target_infos
+                .iter()
+                .any(|info| info.kind == "iframe" && info.url.contains(path))
+            {
+                return true;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A frame that is cross-site to the frame it lives in, which is itself
+/// cross-site to the page, is read or counted. It is never dropped in
+/// silence: the main session cannot name its owner, so the first pass leaves
+/// it alone, and the second pass has to judge it.
+#[tokio::test]
+async fn a_doubly_cross_site_nested_frame_is_never_dropped_in_silence() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let inner_port = spawn_server(|_port, path| match path {
+        "/deep" => deep_cross_html(),
+        _ => not_found(),
+    });
+    let outer_port = spawn_server(move |_port, path| match path {
+        "/outer" => outer_cross_html(inner_port),
+        _ => not_found(),
+    });
+    let parent_port = spawn_server(move |_port, path| {
+        match path {
+        "/nested" => format!(
+            "<!doctype html><html><body><p>PARENT</p><iframe style=\"width:200px;height:120px;border:0\" src=\"http://127.0.0.1:{outer_port}/outer\"></iframe></body></html>"
+        ),
+        _ => not_found(),
+    }
+    });
+    let url = format!("http://localhost:{parent_port}/nested");
+
+    let mut session = launch().await;
+    let mut tree = session.open(&url).await.expect("open the page");
+    if !a_frame_is_out_of_process(&session, "/outer").await {
+        flashbrowse_cdp::test_support::skip_environmental(
+            "the browser in use cannot put a cross-site frame in another process, so the nesting premise does not hold",
+        );
+        session.shutdown().await;
+        return;
+    }
+    // The frames commit after the page does, so the tree is read again until
+    // the outer frame is in it.
+    for _ in 0..10 {
+        if tree.contains("OUTER-FRAME") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tree = session.rebuild_tree().await.expect("read the tree again");
+    }
+    assert!(
+        tree.contains("OUTER-FRAME"),
+        "the outer frame is read: {tree}"
+    );
+
+    let read = tree.contains("DEEP-CROSS-FRAME");
+    let counted = tree.contains("of this page's child frame(s) are not in this tree");
+    assert!(
+        read || counted,
+        "a frame cross-site to the frame it lives in must be read or counted, never dropped in silence: {tree}"
+    );
+    if read {
+        assert!(
+            tree.contains("read but cannot be acted on"),
+            "a frame read inside another frame carries no action id, and the note says so: {tree}"
+        );
+    }
+
+    session.shutdown().await;
+}
+
+/// Waiting for text reaches into a cross-site frame, exactly as a check and
+/// a search do.
+#[tokio::test]
+async fn a_wait_for_text_reaches_into_a_cross_site_frame() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let child_port = spawn_server(child_body);
+    let parent_port = spawn_server(move |_port, path| match path {
+        "/one" => parent_html(child_port, 1),
+        _ => not_found(),
+    });
+    let url = format!("http://localhost:{parent_port}/one");
+
+    let mut session = launch().await;
+    session.open(&url).await.expect("open the page");
+    if !frames_are_out_of_process(&session).await {
+        flashbrowse_cdp::test_support::skip_environmental(
+            "the browser in use cannot put a cross-site frame in another process, so the text premise does not hold",
+        );
+        session.shutdown().await;
+        return;
+    }
+
+    let tree = session
+        .wait_for(WaitCondition::Text("CHILD-FRAME-0".to_string()), 5_000)
+        .await
+        .expect("a wait for text inside a cross-site frame");
+    assert!(tree.contains("CHILD-FRAME-0"), "{tree}");
+
+    // Text that is nowhere on the page still times out, and says what it
+    // waited for.
+    let error = session
+        .wait_for(WaitCondition::Text("NOT-ON-THIS-PAGE".to_string()), 1_000)
+        .await
+        .expect_err("text that never appears");
+    assert!(
+        error.to_string().contains("did not appear"),
+        "the timeout must name what was waited for: {error}"
+    );
+
+    session.shutdown().await;
+}

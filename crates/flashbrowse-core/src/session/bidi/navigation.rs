@@ -482,18 +482,23 @@ impl BidiSession {
         };
         loop {
             let matched = match &condition {
-                WaitCondition::Text(needle) => self
-                    .driver
-                    .get_full_ax_tree()
-                    .await
-                    .ok()
-                    .is_some_and(|nodes| {
-                        nodes.iter().any(|node| {
-                            node.name
-                                .as_ref()
-                                .is_some_and(|name| name.as_text().contains(needle))
+                WaitCondition::Text(needle) => {
+                    // The tree of the context carries its frames, and the
+                    // text is matched the way `browser_verify` and
+                    // `browser_find` match it.
+                    let wanted = needle.to_lowercase();
+                    self.driver
+                        .get_full_ax_tree()
+                        .await
+                        .ok()
+                        .is_some_and(|nodes| {
+                            nodes.iter().any(|node| {
+                                node.name.as_ref().is_some_and(|name| {
+                                    name.as_text().to_lowercase().contains(&wanted)
+                                })
+                            })
                         })
-                    }),
+                }
                 WaitCondition::Selector(selector) => {
                     // The main document is asked with a walk that also reaches
                     // open shadow roots. A frame of the context is not part of

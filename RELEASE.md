@@ -98,8 +98,10 @@ nothing publishes for you.
       record the exact compatible version used):
       `FLASHBROWSE_ENGINE=firefox FIREFOX_PATH=/path/to/firefox node scripts/soak.mjs --minutes 30 --suite v18 --screenshot 5 --interval 250 --bin target/release/flashbrowse --out eval/results/soak-vX.Y.Z-firefox.json`.
       Firefox carries the viewport override but no media, offline or touch
-      override and cannot deliver a touch event, so the suite keeps those
-      calls Chrome-only and says so in the report.
+      override, so the suite keeps those calls Chrome-only and says so in the
+      report. The suite also keeps `tap` Chrome-only, so the Firefox soak
+      keeps the call mix it was measured with; the Firefox touch path is
+      covered by the workspace tests.
 - [ ] Check each report's recorded engine, suite, browser version, binary
       SHA-256, host and load averages, error rate, drift, and memory gate. The
       browser process count is report-only and does not fail the soak;

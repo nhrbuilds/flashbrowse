@@ -98,17 +98,17 @@ pub struct ElementState {
 /// The input types that cannot hold a typed text value.
 ///
 /// A range input takes a number inside a bounded range, the date and time
-/// inputs take their own formats, a colour takes a hex triplet and a file
-/// input takes a file. Free text never fits into any of them, so a fill
-/// with text cannot work.
-pub const NON_TEXT_INPUT_TYPES: [&str; 8] = [
+/// inputs take their own formats and a file input takes a file. Free text
+/// never fits into any of them, so a fill with text cannot work. A colour
+/// input is not here: it takes a hex value, and the fill sets that value
+/// directly instead of typing it.
+pub const NON_TEXT_INPUT_TYPES: [&str; 7] = [
     "range",
     "date",
     "datetime-local",
     "time",
     "month",
     "week",
-    "color",
     "file",
 ];
 
@@ -269,6 +269,24 @@ pub fn fill_refusal(state: &ElementState) -> Option<String> {
         return Some("a spinbutton control cannot hold a typed text value".to_string());
     }
     None
+}
+
+/// The value a colour input accepts, or `None` when the text is not one.
+///
+/// A colour input takes `#rgb` or `#rrggbb`. The browser stores the long form
+/// in lower case, so the short form is expanded here and the answer is what
+/// the page reads back.
+pub fn color_value(text: &str) -> Option<String> {
+    let hex = text.trim().strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let long = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect::<String>(),
+        6 => hex.to_string(),
+        _ => return None,
+    };
+    Some(format!("#{}", long.to_ascii_lowercase()))
 }
 
 /// Why a click cannot work, in words the caller can act on.

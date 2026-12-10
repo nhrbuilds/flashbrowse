@@ -1,0 +1,109 @@
+{
+  "generated": "2026-12-09T13:54:27.328Z",
+  "binary": "/home/nhrdev/Rust/flashbrowse/target/release/flashbrowse",
+  "chrome": "/usr/bin/google-chrome-stable",
+  "iterations": 30,
+  "tokenEstimate": "1 token = 4 characters, rounded",
+  "methods": {
+    "flashbrowse": "MCP browser_open, one session",
+    "puppeteer": "page.accessibility.snapshot({interestingOnly:false}), JSON",
+    "playwright": "locator('body').ariaSnapshot()"
+  },
+  "local": {
+    "flashbrowse": {
+      "warm": {
+        "min": 460,
+        "median": 570,
+        "p95": 625,
+        "max": 1135,
+        "tokens": 649,
+        "chars": 2596
+      },
+      "cold": {
+        "min": 937,
+        "median": 1001,
+        "p95": 1114,
+        "max": 1162,
+        "tokens": 617,
+        "chars": 2467
+      },
+      "repeatTokens": [
+        617,
+        617,
+        617
+      ],
+      "stable": true
+    },
+    "puppeteer": {
+      "warm": {
+        "min": 534,
+        "median": 554,
+        "p95": 597,
+        "max": 650,
+        "tokens": 16697,
+        "chars": 66789
+      },
+      "cold": {
+        "min": 538,
+        "median": 550,
+        "p95": 692,
+        "max": 709,
+        "tokens": 16469,
+        "chars": 65877
+      },
+      "repeatTokens": [
+        16469,
+        16469,
+        16469
+      ],
+      "stable": true
+    },
+    "playwright": {
+      "warm": {
+        "min": 562,
+        "median": 574,
+        "p95": 613,
+        "max": 647,
+        "tokens": 1341,
+        "chars": 5365
+      },
+      "cold": {
+        "min": 563,
+        "median": 584,
+        "p95": 631,
+        "max": 640,
+        "tokens": 1341,
+        "chars": 5365
+      },
+      "repeatTokens": [
+        1341,
+        1341,
+        1341
+      ],
+      "stable": true
+    }
+  },
+  "sites": [
+    {
+      "url": "https://example.com",
+      "rawHtml": 144,
+      "flashbrowse": 262,
+      "puppeteer": 1358,
+      "playwright": 262
+    },
+    {
+      "url": "https://news.ycombinator.com",
+      "rawHtml": 8105,
+      "flashbrowse": 2070,
+      "puppeteer": 43163,
+      "playwright": 9068
+    },
+    {
+      "url": "https://github.com",
+      "rawHtml": 134781,
+      "flashbrowse": 2202,
+      "puppeteer": 42602,
+      "playwright": 3543
+    }
+  ]
+}

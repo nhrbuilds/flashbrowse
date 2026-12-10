@@ -19,6 +19,7 @@ use flashbrowse_core::observability;
 #[derive(Debug)]
 enum ActionRequest {
     Click,
+    Tap,
     DoubleClick,
     RightClick,
     DragAndDrop(u32),
@@ -33,6 +34,7 @@ enum ActionRequest {
 fn parse_action(action: &str, value: Option<String>) -> anyhow::Result<ActionRequest> {
     match action {
         "click" => Ok(ActionRequest::Click),
+        "tap" => Ok(ActionRequest::Tap),
         "double_click" => Ok(ActionRequest::DoubleClick),
         "right_click" => Ok(ActionRequest::RightClick),
         "drag_and_drop" => {
@@ -63,7 +65,7 @@ fn parse_action(action: &str, value: Option<String>) -> anyhow::Result<ActionReq
             value.ok_or_else(|| anyhow::anyhow!("upload requires --value <file-path>"))?,
         ))),
         other => anyhow::bail!(
-            "unknown action '{other}' (expected click|double_click|right_click|drag_and_drop|fill|hover|press_key|scroll|select|upload)"
+            "unknown action '{other}' (expected click|tap|double_click|right_click|drag_and_drop|fill|hover|press_key|scroll|select|upload)"
         ),
     }
 }
@@ -75,6 +77,7 @@ async fn perform_action(
 ) -> anyhow::Result<String> {
     let tree = match request {
         ActionRequest::Click => session.click(action_id).await?,
+        ActionRequest::Tap => session.tap(action_id).await?,
         ActionRequest::DoubleClick => session.double_click(action_id).await?,
         ActionRequest::RightClick => session.right_click(action_id).await?,
         ActionRequest::DragAndDrop(target_id) => {
@@ -94,7 +97,7 @@ async fn perform_action(
     Ok(tree)
 }
 
-/// Perform one action (`click|fill|hover|press_key|scroll`) on `[action_id]`.
+/// Perform one action (`click|tap|fill|hover|press_key|scroll`) on `[action_id]`.
 ///
 /// `requested_engine` is `Some` only when the user typed `--engine` on the
 /// command line; the session record stays authoritative, so a mismatch is a

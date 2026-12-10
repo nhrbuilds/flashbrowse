@@ -816,12 +816,23 @@ impl CdpSession {
       return false;
     }})()"#
                     );
-                    self.driver
+                    let in_main = self
+                        .driver
                         .evaluate(&expr)
                         .await
                         .ok()
                         .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
+                        .unwrap_or(false);
+                    if in_main {
+                        true
+                    } else {
+                        // The frames of the page are separate documents, so
+                        // the text of a cross-site frame is not in the walk
+                        // above. A freshly read tree carries the frames of
+                        // the page, and it is searched with the rule
+                        // `browser_verify` and `browser_find` use.
+                        super::verify::tree_contains_text_cdp(self, needle).await
+                    }
                 }
                 WaitCondition::Selector(selector) => {
                     // The main document is asked with a walk that also reaches

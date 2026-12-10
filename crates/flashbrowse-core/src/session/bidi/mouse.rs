@@ -58,14 +58,8 @@ impl BidiSession {
                 )
                 .await?;
             }
-            MouseCommand::Tap { .. } => {
-                // Firefox only fires a touch event when the profile sets
-                // `dom.w3c_touch_events.enabled=1`. flashbrowse does not own
-                // the caller's profile, so a tap here would silently do
-                // nothing. It fails instead.
-                return Err(CoreError::UnsupportedOnEngine {
-                    feature: "tap".to_string(),
-                });
+            MouseCommand::Tap { x, y } => {
+                self.touch_tap_at(&context, px(*x), px(*y)).await?;
             }
             MouseCommand::Wheel {
                 x,

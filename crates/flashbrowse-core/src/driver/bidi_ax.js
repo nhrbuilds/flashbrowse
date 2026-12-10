@@ -6,6 +6,7 @@
     "button", "link", "menuitem", "menuitemcheckbox", "menuitemradio",
     "tab", "checkbox", "radio", "switch", "textbox", "searchbox",
     "combobox", "spinbutton", "slider", "color", "fileinput",
+    "disclosuretriangle",
   ]);
   const SUBTREE_SKIP_NAME_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
   const NON_ARIA_SKIP_TAGS = new Set([
@@ -125,11 +126,22 @@
     return null;
   }
 
+  // A landmark needs an accessible name to be exposed as one.
+  function hasLandmarkName(el) {
+    if (normSpace(el.getAttribute("aria-label") || "")) return true;
+    if (normSpace(el.getAttribute("aria-labelledby") || "")) return true;
+    if (normSpace(el.getAttribute("title") || "")) return true;
+    return false;
+  }
+
   function implicitRole(el, ancestorsInsideArticle) {
     const tag = el.tagName;
     if (/^H[1-6]$/.test(tag)) return "heading";
     if (tag === "A" && el.hasAttribute("href")) return "link";
-    if (tag === "BUTTON" || tag === "SUMMARY") return "button";
+    if (tag === "BUTTON") return "button";
+    // Chromium reports a <summary> as a disclosure triangle, so both
+    // engines name the same control the same way.
+    if (tag === "SUMMARY") return "disclosuretriangle";
     if (tag === "INPUT") {
       const t = (el.type || "text").toLowerCase();
       if (t === "checkbox") return "checkbox";
@@ -168,9 +180,15 @@
     if (tag === "FOOTER") return ancestorsInsideArticle ? "generic" : "contentinfo";
     if (tag === "ASIDE") return "complementary";
     if (tag === "ARTICLE") return "article";
-    if (tag === "FORM") return "form";
+    // A form is a landmark only when it has an accessible name; Chromium
+    // exposes an unnamed one as a plain container.
+    if (tag === "FORM") return hasLandmarkName(el) ? "form" : "generic";
     if (tag === "DIALOG") return "dialog";
     if (tag === "LABEL") return "LabelText";
+    // Chromium reports a fieldset as a group named after its legend, and
+    // the legend itself as its own node.
+    if (tag === "FIELDSET") return "group";
+    if (tag === "LEGEND") return "legend";
     // A draggable element without a role has no entry of its own in the
     // tree, so it gets a role of its own and becomes a target.
     if (el.getAttribute && el.getAttribute("draggable") === "true") {
@@ -199,6 +217,9 @@
   // Elements whose derived name could not be read completely because the
   // name-text walk hit its depth limit.
   let omittedTextNodes = 0;
+  // The accessible name a wrapping <label> already gave its control. Text
+  // inside that label which the name already carries is not emitted again.
+  let suppressName = null;
 
   // Count the element descendants of a node without building AX nodes for
   // them. The count is what the tree reports as left out.
@@ -348,13 +369,26 @@
       role === "tab" || role === "menuitem" || role === "option" ||
       role === "checkbox" || role === "radio" || role === "switch" ||
       role === "columnheader" || role === "rowheader" || role === "cell" ||
-      role === "fileinput" || role === "draggable"
+      role === "fileinput" || role === "draggable" ||
+      role === "disclosuretriangle"
     ) {
       const txt = textFromSubtree(el, win, true);
       if (txt) return txt;
       return normSpace(el.getAttribute("title") || "");
     }
     if (role === "Iframe") {
+      return normSpace(el.getAttribute("title") || "");
+    }
+    if (el.tagName === "FIELDSET") {
+      // Chromium names a fieldset after its legend.
+      const legend = el.querySelector ? el.querySelector("legend") : null;
+      if (legend) {
+        const text = textFromSubtree(legend, win, true);
+        if (text) return text;
+      }
+      return "";
+    }
+    if (role === "form") {
       return normSpace(el.getAttribute("title") || "");
     }
     return "";
@@ -415,6 +449,9 @@
     }
     if (el.getAttribute("aria-expanded") === "true" || (el.tagName === "DETAILS" && el.open)) {
       addBool("expanded", true);
+    }
+    if (el.tagName === "SUMMARY" && el.parentElement && el.parentElement.tagName === "DETAILS") {
+      addBool("expanded", Boolean(el.parentElement.open));
     }
     addBool("readonly", Boolean(el.readOnly) || el.getAttribute("aria-readonly") === "true");
     addBool("required", Boolean(el.required) || el.getAttribute("aria-required") === "true");
@@ -487,7 +524,9 @@
       if (child.nodeType === 3) {
         if (skipText) continue;
         const txt = normSpace(child.nodeValue);
-        if (txt) {
+        // Chromium puts a wrapping label's text on the control's name and
+        // exposes it nowhere else, so the same words must not appear twice.
+        if (txt && !(suppressName && suppressName.indexOf(txt) !== -1)) {
           const textNode = makeAxNode("StaticText", txt, null, null, null);
           parentNode.childIds.push(textNode.nodeId);
         }
@@ -510,7 +549,17 @@
     }
   }
 
+  // The label-name suppression is scoped to the element's own subtree.
   function walkElement(parentNode, el, doc, win, frameChain, inArticle, depth) {
+    const previousSuppressName = suppressName;
+    try {
+      walkElementInner(parentNode, el, doc, win, frameChain, inArticle, depth);
+    } finally {
+      suppressName = previousSuppressName;
+    }
+  }
+
+  function walkElementInner(parentNode, el, doc, win, frameChain, inArticle, depth) {
     const level = depth || 0;
     if (level > MAX_AX_DEPTH) {
       // The page nests deeper than the walk reads. The subtree is counted
@@ -538,6 +587,16 @@
     const name = computeName(el, role, doc, win);
     const props = collectProperties(el, role, win);
     const val = controlValue(el, role);
+    if (el.tagName === "LABEL") {
+      // Only a label that WRAPS its control: Chromium keeps the text of a
+      // separate `<label for>` in the tree next to the control it names.
+      const control = el.querySelector ? el.querySelector("input, select, textarea, button") : null;
+      if (control && !isElementHidden(control, win)) {
+        const controlRole = explicitRole(control) || implicitRole(control, inArticle);
+        const controlName = computeName(control, controlRole, doc, win);
+        if (controlName) suppressName = controlName;
+      }
+    }
     const needsBackend =
       ACTIONABLE_TAG_ROLES.has(role) ||
       role === "Iframe" ||
@@ -562,11 +621,9 @@
     const afterText = generatedContent(el, win, "::after");
     const finish = () => addPseudo(afterText);
 
-    // Collapsed <select> options do not need individual nodes.
-    if (el.tagName === "SELECT" && role === "combobox") {
-      finish();
-      return;
-    }
+    // A collapsed <select> still lists its options: Chromium exposes
+    // them in the accessibility tree, so both engines report the same
+    // choices.
     // <textarea> internal text is already in `value`.
     if (el.tagName === "TEXTAREA") {
       finish();

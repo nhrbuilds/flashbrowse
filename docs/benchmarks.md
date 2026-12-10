@@ -2,58 +2,63 @@
 
 ## Benchmarks
 
-**Original agent-loop comparison:** every tool was measured **sequentially** -
-one tool at a time, one page open at a time - against the same Chrome 147 binary
-and the same local page (a 30-row table with 60 links). Nothing runs in parallel,
-so the numbers are not distorted by machine load. 30 iterations per tool, 0
-failures, 0 leaked browser processes. Token estimate: 1 token = 4 characters.
+**Agent-loop comparison, measured on v1.8.2:** every tool was measured
+**sequentially** - one tool at a time, one page open at a time - against the
+same Chrome 147.0.7727.116 binary and the same local page (a 30-row table with
+60 links). Nothing runs in parallel, so the numbers are not distorted by
+machine load. 30 iterations per tool, 0 failures, 0 leaked browser processes.
+Token estimate: 1 token = 4 characters, rounded. The script is
+`eval/bench-arms.mjs` and its raw output is `eval/results/bench-arms.json`.
 
-The comparison below is an earlier baseline, not a matched v1.5.0 release
-comparison. The v1.4.0 measurements and v1.5.0 development soaks later in this
-section use separate runs and should not be read as proof of a p95 change
-between those versions.
+What each arm returns:
+
+- **flashbrowse**: MCP `browser_open` on one session, the compressed action
+  tree.
+- **Puppeteer** (`puppeteer-core` 26.1.0):
+  `page.accessibility.snapshot({ interestingOnly: false })` as JSON.
+- **Playwright** (1.65.1): `locator('body').ariaSnapshot()`. Playwright has
+  removed `page.accessibility`, so the full accessibility tree is no longer
+  something that arm can return.
+
+The Puppeteer and Playwright arms wait for `domcontentloaded` and then 500 ms,
+which is why they can answer a page that is still rendering.
 
 ### Agent loop (the real workload: one browser, N pages)
 
 | | min | median | p95 | max | agent payload |
 |---|---|---|---|---|---|
-| **flashbrowse** | **490 ms** | **524 ms** | **568 ms** | 1579 ms | **1215 tokens** |
-| Puppeteer | 538 ms | 564 ms | 666 ms | 731 ms | 21817 tokens |
-| Playwright | 541 ms | 579 ms | 786 ms | 843 ms | 8589 tokens |
+| **flashbrowse** | 460 ms | 570 ms | 625 ms | 1135 ms | **649 tokens** |
+| Puppeteer | 534 ms | 554 ms | 597 ms | 650 ms | 16697 tokens |
+| Playwright | 562 ms | 574 ms | 613 ms | 647 ms | 1341 tokens |
 
-**flashbrowse is 1.08x faster than Puppeteer, 1.10x faster than Playwright,
-and uses 18.0x / 7.1x fewer tokens.** (The single 1579 ms outlier is the very
-first open of a session, which spawns Chromium.)
-
-> The payload grew from an earlier 813 tokens to 1215 because the compressor
-> stopped **dropping table cells**. The old number was smaller because the
-> table content was missing, not because it was compressed better.
+**flashbrowse uses 25.7x fewer tokens than Puppeteer and 2.1x fewer than
+Playwright, and its open takes about as long as theirs** (median 570 ms against
+554 ms and 574 ms). The payload is the 30th open of one session: action ids keep
+growing across documents, so the first open of a session is smaller, 617 tokens.
 
 ### Cold open (a fresh browser per page)
 
 | | min | median | p95 | tokens |
 |---|---|---|---|---|
-| flashbrowse | 1066 ms | 2066 ms | 2490 ms | 1215 |
-| Puppeteer | 827 ms | 896 ms | 1008 ms | 21555 |
-| Playwright | 884 ms | 1059 ms | 1291 ms | 8589 |
+| flashbrowse | 937 ms | 1001 ms | 1114 ms | 617 |
+| Puppeteer | 538 ms | 550 ms | 692 ms | 16469 |
+| Playwright | 563 ms | 584 ms | 631 ms | 1341 |
 
 Cold open is a browser-startup benchmark more than a page benchmark: everyone
 pays the Chrome spawn, and flashbrowse additionally waits for the page to be
-*complete* (see below). The agent loop is where flashbrowse is designed to win.
+*complete* (see below).
 
 ### Real sites (tokens, observed)
 
 | URL | flashbrowse | Puppeteer | Playwright | raw HTML |
 |---|---|---|---|---|
-| example.com | **272 t** | 1358 t | 814 t | 145 t |
-| news.ycombinator.com | **2143 t** | 47 930 t | 19 269 t | 8620 t |
-| github.com | **1719 t** | 40 137 t | 17 102 t | 131 319 t |
+| example.com | **262 t** | 1358 t | 262 t | 144 t |
+| news.ycombinator.com | **2070 t** | 43 163 t | 9068 t | 8105 t |
+| github.com | **2202 t** | 42 602 t | 3543 t | 134 781 t |
 
-> The Puppeteer and Playwright columns are much larger than in earlier
-> revisions of this table because they are measured with
-> `interestingOnly: false` - the full accessibility tree, which is what an
-> agent actually has to sift through. The flashbrowse column is the
-> compressed action tree, which is what flashbrowse returns.
+> Every payload was measured three times in a fresh browser and came back
+> byte-identical each time: flashbrowse 617 tokens, Puppeteer 16 469 and
+> Playwright 1341 on the local page.
 
 ### Stress suite (`cargo test --workspace`)
 
@@ -98,10 +103,11 @@ also checks the answers, not only the calls: a verification that reports a
 failed check, a locator that is not unique, a cookie that does not read back
 and a depth-limited tree that does not say what it left out are all counted
 as failures. Firefox carries the viewport override but no media, offline or
-touch override, and it cannot deliver a touch event, so those calls are
-Chrome-only in the suite; asking Firefox for them would be an error, and a
-soak that counts errors as failures would then report a healthy engine as
-broken.
+touch override, so those calls are Chrome-only in the suite; asking Firefox
+for them would be an error, and a soak that counts errors as failures would
+then report a healthy engine as broken. The suite keeps `tap` Chrome-only as
+well, so the Firefox soak keeps the call mix it was measured with; the
+Firefox touch path is covered by the workspace tests.
 
 **The drift gate is measured per tool.** The report keeps the global
 first-tenth versus last-tenth p50 ratio, but the gate uses the median of the
@@ -214,10 +220,10 @@ accessible name (verified against Chromium 147), so the AX tree is unchanged -
 the page is just 20-40% lighter. `browser_screenshot` lifts the block for the
 capture so pixels are still real.
 
-### Why flashbrowse is faster (and still complete)
+### Why flashbrowse waits (and stays complete)
 
-Playwright/Puppeteer snapshot after `domcontentloaded` + 500 ms. That is fast
-because it can catch a half-rendered page - measured on Hacker News, a
+The Puppeteer and Playwright arms above snapshot after `domcontentloaded` plus
+500 ms, which can catch a half-rendered page - measured on Hacker News, a
 `domcontentloaded` snapshot yields **65 tokens instead of 1770**.
 
 flashbrowse waits for a stable accessibility tree before returning it:

@@ -39,6 +39,7 @@ mod cookies;
 mod dispatch;
 pub mod emulation_overrides;
 mod geometry;
+mod http_auth;
 mod lifecycle;
 pub mod limits;
 mod media_emulation;
@@ -60,7 +61,7 @@ use settling::NetActivity;
 pub use cookies::{CookieAction, CookieInfo, CookieSpec, StorageAction, StorageArea};
 pub use emulation_overrides::{is_locale_tag, is_timezone_id};
 pub use flashbrowse_cdp::launcher::ChromeVariant;
-pub use lifecycle::probe_attach_endpoint;
+pub use lifecycle::{probe_attach_endpoint, probe_attach_endpoints};
 pub use media_emulation::{
     ColorScheme, ForcedColors, MediaEmulation, ReducedMotion, TouchEmulation,
 };
@@ -254,6 +255,12 @@ pub enum CoreError {
     UnsupportedKey(String),
     #[error("navigation failed (browser error page): {0}")]
     NavigationFailed(String),
+    /// An expression evaluated in the page threw.
+    ///
+    /// The page did not move: the script failed. A caller that reads
+    /// "navigation failed" goes looking for the wrong problem.
+    #[error("the expression threw in the page: {0}")]
+    EvaluationFailed(String),
     /// An attach endpoint that could not be reached.
     ///
     /// The message names the endpoint, because the failure is a

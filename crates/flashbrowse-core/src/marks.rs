@@ -384,15 +384,19 @@ fn draw_mark(
     draw_outline(rgba, width, height, left, top, right, bottom, thickness);
     // The tag sits just above the element when there is room for it there,
     // so the number never covers the first characters of the text it marks.
-    // When there is no room above, the tag goes inside the element at its
-    // top left, which is the only place left.
+    // With no room above it goes just below the element, which keeps it off
+    // the text as well. Only an element that touches both edges falls back to
+    // the inside placement.
     let (tag_width, tag_height) = tag_size(
         u32::try_from(action_id.to_string().len()).unwrap_or(0),
         glyph_scale(scale),
     );
     let above = top >= tag_height;
+    let below = !above && bottom.saturating_add(tag_height) <= height;
     let tag_top = if above {
         top.saturating_sub(tag_height)
+    } else if below {
+        bottom
     } else {
         top
     };
@@ -773,16 +777,59 @@ mod tests {
             let base = ((y * width) + x) as usize * 4;
             [rgba[base], rgba[base + 1], rgba[base + 2], rgba[base + 3]]
         };
-        // The tag is taller than this 10px box, so the left edge is covered
-        // and only the right edge is asserted.
+        // The tag is taller than this 10px box and there is no room above it,
+        // so it is drawn just below the box and the box itself stays clear.
         assert_eq!(
             at(39, 10),
             OUTLINE,
             "top-right corner after the origin shift"
         );
         assert_eq!(at(39, 19), OUTLINE, "right edge after the origin shift");
-        assert_eq!(at(21, 11), TAG_BACKGROUND, "the tag moved with the origin");
+        assert_eq!(
+            at(21, 11),
+            [255, 255, 255, 255],
+            "the box interior stays clear"
+        );
+        assert_eq!(
+            at(21, 21),
+            TAG_BACKGROUND,
+            "the tag sits just below the box"
+        );
         assert_eq!(at(0, 0), [255, 255, 255, 255]);
+    }
+
+    /// An element at the top of the picture has no room above it. The tag
+    /// then goes below the element, so the number never covers the text it
+    /// marks. Measured on a real capture before this change: 26 pixels of a
+    /// button label were covered by the tag.
+    #[test]
+    fn a_tag_without_room_above_goes_below_the_element() {
+        let png = blank_png(200, 100);
+        let out = composite(
+            &png,
+            &[mark(7, 20.0, 4.0, 60.0, 20.0)],
+            MarkTransform {
+                origin_x: 0.0,
+                origin_y: 0.0,
+                scale: 1.0,
+            },
+        )
+        .expect("composite");
+        let (width, _, rgba) = decode(&out.png_base64);
+        let at = |x: u32, y: u32| {
+            let base = ((y * width) + x) as usize * 4;
+            [rgba[base], rgba[base + 1], rgba[base + 2], rgba[base + 3]]
+        };
+        assert_eq!(
+            at(21, 6),
+            [255, 255, 255, 255],
+            "the element interior stays page white"
+        );
+        assert_eq!(
+            at(21, 25),
+            TAG_BACKGROUND,
+            "the tag sits just below the element"
+        );
     }
 
     #[test]

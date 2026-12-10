@@ -104,5 +104,13 @@ pub(super) fn compress_full(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) 
         });
     }
 
+    let rendered = {
+        let emitted: HashSet<&str> = out.iter().map(|n| n.node_id.as_str()).collect();
+        rendered_depths(&ordered, &parent_of, &emitted)
+    };
+    for node in out.iter_mut() {
+        node.depth = rendered.get(node.node_id.as_str()).copied().unwrap_or(0);
+    }
+
     (out, map)
 }

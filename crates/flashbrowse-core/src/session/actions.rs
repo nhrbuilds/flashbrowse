@@ -165,7 +165,7 @@ impl CdpSession {
         let resp = dom::get_box_model(&self.client, &dom_sid, backend).await?;
         let (cx, cy) = box_center(&resp.model).ok_or(CoreError::NoBoxModel(action_id))?;
         let (ox, oy) = self.box_model_offset(owner, out_of_process).await;
-        self.touch_tap(cx + ox, cy + oy).await?;
+        self.touch_tap_verified(cx + ox, cy + oy).await?;
         self.post_action_settle(Duration::from_millis(300)).await?;
         self.refresh_title_url().await;
         self.rebuild_tree().await
@@ -352,6 +352,61 @@ impl CdpSession {
         Ok(())
     }
 
+    /// Whether the element is a colour input.
+    async fn is_color_input(&self, dom_sid: &str, backend: i64) -> bool {
+        let Some(state) = self.element_state(dom_sid, backend).await else {
+            return false;
+        };
+        let control = if state.control_type.is_empty() {
+            state.input_type.as_str()
+        } else {
+            state.control_type.as_str()
+        };
+        control == "color"
+    }
+
+    /// Set the value of a colour input and tell the page about it.
+    ///
+    /// A colour input takes no typed text, so the value is set the way a
+    /// picker sets it and the page gets `input` and `change`. The value the
+    /// page reads back has to be the one that was asked for, or the fill did
+    /// not work.
+    async fn set_color_value(
+        &self,
+        dom_sid: &str,
+        backend: i64,
+        text: &str,
+    ) -> Result<(), CoreError> {
+        let Some(value) = crate::actions::guard::color_value(text) else {
+            return Err(CoreError::NavigationFailed(format!(
+                "a colour input takes a hex value such as #1a2b3c, not {text:?}"
+            )));
+        };
+        let resolved = dom::resolve_node(&self.client, dom_sid, backend).await?;
+        let Some(object_id) = resolved.object.object_id else {
+            return Err(CoreError::NoBoxModel(0));
+        };
+        let script = format!(
+            "function() {{ this.value = {value}; this.dispatchEvent(new Event('input', {{ bubbles: true }})); this.dispatchEvent(new Event('change', {{ bubbles: true }})); return this.value; }}",
+            value = serde_json::to_string(&value).unwrap_or_default()
+        );
+        let response =
+            runtime::call_function_on(&self.client, dom_sid, &object_id, &script, Vec::new())
+                .await?;
+        let read = response
+            .result
+            .value
+            .as_ref()
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if read != value {
+            return Err(CoreError::NavigationFailed(format!(
+                "the colour input did not take {value}: the page reports {read:?}"
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) async fn fill_backend(
         &self,
         dom_sid: &str,
@@ -360,6 +415,9 @@ impl CdpSession {
         backend: i64,
         text: &str,
     ) -> Result<(), CoreError> {
+        if self.is_color_input(dom_sid, backend).await {
+            return self.set_color_value(dom_sid, backend, text).await;
+        }
         self.click_at_backend(dom_sid, owner, out_of_process, backend)
             .await?;
         // The text that follows replaces the selection. The selection is made

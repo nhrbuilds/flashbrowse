@@ -34,7 +34,26 @@ impl CdpSession {
         if let Some(refusal) = body_fetch_refusal(&self.network_log.list(false), request_id) {
             return Err(CoreError::NavigationFailed(refusal));
         }
-        let resp = network::get_response_body(&self.client, &self.session_id, request_id).await?;
+        let resp = match network::get_response_body(&self.client, &self.session_id, request_id)
+            .await
+        {
+            Ok(resp) => resp,
+            Err(error) => {
+                // The browser drops the body of a response once the document
+                // it belongs to is gone, so a request of an earlier document
+                // has no body left to read. That is a sentence for the caller,
+                // not a protocol error it has to decode.
+                if error
+                    .to_string()
+                    .contains("No resource with given identifier")
+                {
+                    return Err(CoreError::NavigationFailed(format!(
+                        "the browser no longer holds the body of request {request_id}: it belonged to a document this session has left, so its body cannot be read"
+                    )));
+                }
+                return Err(error.into());
+            }
+        };
         let text = if resp.base64_encoded {
             match flashbrowse_cdp::protocol::fetch::decode_base64(&resp.body) {
                 Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),

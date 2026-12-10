@@ -192,8 +192,8 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   scheme, reduced motion, forced colors, offline, touch, full `reset`),
   `browser_screenshot` with `action_id` bounding-box clipping, and
   `browser_pdf` confined under `--file-root/pdfs/`. The color scheme, motion,
-  forced colors, offline and touch knobs and `tap` are Chrome-only, and
-  Firefox reports an explicit error for them.
+  forced colors, offline and touch knobs are Chrome-only, and Firefox reports
+  an explicit error for them. `tap` works on both engines.
 
 ## Coordinate mouse input
 
@@ -475,14 +475,23 @@ exactly like the stealth script and the blocked URL list. A session that is
 attached to a running browser starts from its configuration.
 
 **Engine support.** Chrome carries every knob and `tap`. Firefox 161 answers
-no WebDriver BiDi command for them: `emulation.setEmulatedMedia`,
+no WebDriver BiDi command for the knobs: `emulation.setEmulatedMedia`,
 `emulation.setReducedMotion`, `emulation.setOffline`,
 `emulation.setTouchEmulation` and `network.setCacheDisabled` are all
-`unknown command`, and a BiDi touch pointer action fires `pointerdown` and
-`click` but no touch event unless the profile sets
-`dom.w3c_touch_events.enabled=1`, which flashbrowse does not own. So on
-Firefox each knob and `tap` return an explicit "not supported on this
-engine" error instead of doing nothing.
+`unknown command`, so on Firefox each knob returns an explicit "not supported
+on this engine" error instead of doing nothing.
+
+`tap` works on Firefox. A BiDi touch pointer action sends `touchstart` and
+`touchend` to the page, and the tap reads the page back: a `touchstart` that
+never arrived is an error, never a success. Two cases cannot be judged from
+the context the tap was sent to, and neither is reported as a failure: a tap
+whose point lies over a frame delivers its event inside that frame, and a tap
+that navigated the page took the probe with it.
+
+The profile preference `dom.w3c_touch_events.enabled` is not needed for that.
+Measured on Firefox 161.0 a tap delivers its touch events with the preference
+off; the preference only exposes the `TouchEvent` interface to page scripts,
+and flashbrowse never writes a profile it does not own.
 
 **The touch point count is the one knob Chrome does not always answer.** The
 managed headless Chrome reports `navigator.maxTouchPoints` as 0 with touch

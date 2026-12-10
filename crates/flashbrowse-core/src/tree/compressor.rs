@@ -60,6 +60,10 @@ const ACTIONABLE_ROLES: &[&str] = &[
     // A draggable element is a drag source, so it has to carry an action
     // id like every other element that can be acted on.
     "draggable",
+    // A `<summary>` opens and closes its `<details>`. Chromium reports
+    // it as a disclosure triangle and the Firefox walk as a button, so
+    // without this the same element is actionable on one engine only.
+    "disclosuretriangle",
 ];
 
 /// Structural roles dropped unless they bear text.
@@ -140,6 +144,7 @@ const NAME_FROM_CHILDREN_ROLES: &[&str] = &[
     "slider",
     "option",
     "draggable",
+    "disclosuretriangle",
 ];
 
 /// Roles whose accessible name may be empty while their visible text lives
@@ -740,6 +745,38 @@ impl Default for CompressOptions {
     fn default() -> Self {
         Self { prune: true }
     }
+}
+
+/// The depth a reader actually sees: how many ancestors produced a line.
+///
+/// [`forest_depths`] counts every node in the raw tree, including the
+/// wrappers the renderer drops, so a page nests deeper or shallower
+/// depending on which structural nodes the engine happens to expose.
+/// Chromium does not create a node for every wrapper element and the
+/// Firefox walk does, so the same page was drawn at different depths on
+/// the two engines. Counting only the ancestors that reach the output
+/// makes the indentation a property of the rendered lines.
+///
+/// `ordered` is document order, so a parent is always seen before its
+/// children and one pass is enough.
+fn rendered_depths<'a>(
+    ordered: &[&'a AXNode],
+    parent_of: &HashMap<&'a str, &'a str>,
+    emitted: &HashSet<&str>,
+) -> HashMap<&'a str, usize> {
+    let mut base: HashMap<&'a str, usize> = HashMap::with_capacity(ordered.len());
+    for node in ordered {
+        let id = node.node_id.as_str();
+        let depth = match parent_of.get(id) {
+            Some(parent) => {
+                let inherited = base.get(*parent).copied().unwrap_or(0);
+                inherited.saturating_add(usize::from(emitted.contains(*parent)))
+            }
+            None => 0,
+        };
+        base.insert(id, depth);
+    }
+    base
 }
 
 /// Memoize depths across parent walks. A path longer than the number of

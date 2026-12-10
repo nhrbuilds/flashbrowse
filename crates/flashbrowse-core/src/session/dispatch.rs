@@ -533,6 +533,20 @@ impl EngineSession {
         self.finish_tree(tree).await
     }
 
+    /// Open a URL, answering an HTTP auth challenge with these credentials.
+    pub async fn open_with_http_auth(
+        &mut self,
+        url: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<String, CoreError> {
+        let tree = match &mut self.backend {
+            SessionBackend::Cdp(s) => s.open_with_http_auth(url, username, password).await,
+            SessionBackend::Bidi(s) => s.open_with_http_auth(url, username, password).await,
+        }?;
+        self.finish_tree(tree).await
+    }
+
     pub async fn open_with_raw_snapshot(
         &mut self,
         url: &str,

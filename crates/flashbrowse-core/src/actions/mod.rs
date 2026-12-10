@@ -10,6 +10,7 @@ pub mod guard;
 pub mod keys;
 pub mod mouse;
 pub mod scroll;
+pub mod touch;
 
 pub use click::box_center;
 pub use mouse::{MouseAction, MouseButton, MouseCommand};

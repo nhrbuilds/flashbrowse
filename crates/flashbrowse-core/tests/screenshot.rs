@@ -293,6 +293,86 @@ async fn screenshot_preserves_the_scroll_position() {
     session.shutdown().await;
 }
 
+/// The lazy-content prepare has to bring a lazy image into view.
+///
+/// An IntersectionObserver callback and the native `loading="lazy"` loader
+/// both run on a rendering opportunity, so a scroll that never yields leaves
+/// the source of a below-the-fold image unset and the capture shows the
+/// placeholder.
+#[tokio::test]
+async fn the_lazy_prepare_assigns_the_sources_of_lazy_images() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let html = r#"<html><body style="margin:0">
+<h1>Lazy</h1>
+<div style="height:200vh"></div>
+<img id="observer" width="32" height="20" alt="observer lazy" data-src="/p.png">
+<img id="native" loading="lazy" width="32" height="20" alt="native lazy" src="/p.png">
+<script>
+const img = document.getElementById('observer');
+const io = new IntersectionObserver(function (entries) {
+  for (const entry of entries) {
+    if (entry.isIntersecting) {
+      img.src = img.dataset.src;
+      io.disconnect();
+    }
+  }
+});
+io.observe(img);
+</script>
+</body></html>"#;
+    let port = spawn_server_with(html);
+    let url = format!("http://127.0.0.1:{port}/");
+
+    let mut session = BrowserSession::launch(SessionConfig {
+        resource_policy: ResourcePolicy::FullRender,
+        ..Default::default()
+    })
+    .await
+    .expect("launch");
+    session.open(&url).await.expect("open");
+
+    let before = session
+        .evaluate("document.getElementById('observer').getAttribute('src')")
+        .await
+        .expect("read the source before the capture");
+    assert!(
+        before.is_null(),
+        "the observer image is below the fold and has no source yet: {before:?}"
+    );
+
+    session
+        .screenshot(ScreenshotOptions {
+            full_page: false,
+            prepare_lazy_content: true,
+            timeout_ms: 8_000,
+            ..Default::default()
+        })
+        .await
+        .expect("screenshot");
+
+    for id in ["observer", "native"] {
+        let width = session
+            .evaluate(&format!("document.getElementById('{id}').naturalWidth"))
+            .await
+            .expect("read the decoded width");
+        assert_eq!(
+            width.as_u64(),
+            Some(u64::from(IMG_W)),
+            "the {id} image must have loaded after the prepare: {width:?}"
+        );
+    }
+
+    let scroll = session.evaluate_scroll_y().await;
+    assert!(
+        scroll.abs() < 5.0,
+        "the scroll position must be restored: {scroll}"
+    );
+
+    session.shutdown().await;
+}
+
 #[tokio::test]
 async fn cancelled_screenshot_preserves_session_and_restores_scroll() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {

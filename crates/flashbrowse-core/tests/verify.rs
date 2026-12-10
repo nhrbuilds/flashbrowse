@@ -33,6 +33,23 @@ const PAGE: &str = r##"<!doctype html>
 <p>VISIBLE TEXT</p>
 </body></html>"##;
 
+/// A page with a thousand buttons, so a page read per check is expensive.
+fn big_page() -> String {
+    let mut body = String::from("<!doctype html><html><body style=\"margin:0\">");
+    for i in 0..1000 {
+        body.push_str(&format!(
+            "<button id=\"b{i}\" style=\"position:absolute;left:{}px;top:{}px;width:80px;height:24px\">Button {i}</button>",
+            (i % 10) * 90,
+            (i / 10) * 30
+        ));
+    }
+    body.push_str(
+        "<input id=\"field\" type=\"text\" value=\"hello\" style=\"position:absolute;left:0;top:3200px\">",
+    );
+    body.push_str("</body></html>");
+    body
+}
+
 fn start_server() -> (String, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");
@@ -74,12 +91,102 @@ fn serve(mut stream: std::net::TcpStream) {
     if req.is_empty() {
         return;
     }
+    let body = if req.contains("/big.html") {
+        big_page()
+    } else {
+        PAGE.to_string()
+    };
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        PAGE.len()
+        body.len()
     );
     let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(PAGE.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+}
+
+/// A call with many checks reads the page once.
+///
+/// Reading it once per check made a bulk verification cost a full tree read
+/// for every check. On a page of this size that is hundreds of milliseconds
+/// per check, so the small call the tool description asks for timed out.
+#[tokio::test]
+async fn chrome_many_checks_read_the_page_once() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session
+        .open(&format!("{url}big.html"))
+        .await
+        .expect("open the big page");
+
+    let mut checks = Vec::new();
+    for i in 0..300 {
+        checks.push(VerifyCheck::visible(Target::Selector(format!("#b{i}"))));
+    }
+    for i in 0..50 {
+        checks.push(VerifyCheck::text_visible(format!("Button {i}"), false));
+    }
+    checks.push(VerifyCheck::value(
+        Target::Selector("#field".to_string()),
+        ValueExpect::Equals("hello".to_string()),
+    ));
+
+    let started = std::time::Instant::now();
+    let report = tokio::time::timeout(Duration::from_secs(90), session.verify(&checks))
+        .await
+        .expect("a call with 351 checks must not hang")
+        .expect("verify");
+    let elapsed = started.elapsed();
+
+    assert_eq!(report.checks.len(), checks.len());
+    assert!(report.all_ok, "every check must pass: {report:?}");
+    assert!(
+        elapsed < Duration::from_secs(45),
+        "351 checks took {elapsed:?}; a page read per check is the regression this locks"
+    );
+
+    session.shutdown().await;
+}
+
+/// The same on Firefox, whose tree read is the expensive half of a check.
+#[tokio::test]
+async fn firefox_many_checks_read_the_page_once() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    let (url, _stop) = start_server();
+    let mut session = launch(BrowserEngine::Firefox).await;
+    session
+        .open(&format!("{url}big.html"))
+        .await
+        .expect("open the big page");
+
+    let mut checks = Vec::new();
+    for i in 0..150 {
+        checks.push(VerifyCheck::visible(Target::Selector(format!("#b{i}"))));
+    }
+    for i in 0..25 {
+        checks.push(VerifyCheck::text_visible(format!("Button {i}"), false));
+    }
+
+    let started = std::time::Instant::now();
+    let report = tokio::time::timeout(Duration::from_secs(90), session.verify(&checks))
+        .await
+        .expect("a call with 175 checks must not hang")
+        .expect("verify");
+    let elapsed = started.elapsed();
+
+    assert_eq!(report.checks.len(), checks.len());
+    assert!(report.all_ok, "every check must pass: {report:?}");
+    assert!(
+        elapsed < Duration::from_secs(45),
+        "175 checks took {elapsed:?}; a page read per check is the regression this locks"
+    );
+
+    session.shutdown().await;
 }
 
 fn chrome_available() -> bool {

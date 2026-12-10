@@ -225,6 +225,34 @@ pub async fn move_to(client: &BidiClient, context: &str, x: i64, y: i64) -> Resu
     .await
 }
 
+/// The pointer actions of one tap: a touch pointer that moves to the point,
+/// presses and releases.
+///
+/// WebDriver gives a touch pointer a single button, `0`, so the press and the
+/// release carry button 0.
+pub fn touch_tap_actions(x: i64, y: i64) -> Vec<Value> {
+    vec![json!({
+        "type": "pointer",
+        "id": "touch",
+        "parameters": { "pointerType": "touch" },
+        "actions": [
+            { "type": "pointerMove", "x": x, "y": y, "origin": "viewport" },
+            { "type": "pointerDown", "button": 0 },
+            { "type": "pointerUp", "button": 0 },
+        ],
+    })]
+}
+
+/// One tap: a touch that starts at a point and ends there.
+pub async fn touch_tap(
+    client: &BidiClient,
+    context: &str,
+    x: i64,
+    y: i64,
+) -> Result<(), BidiError> {
+    perform_actions(client, context, touch_tap_actions(x, y)).await
+}
+
 pub async fn drag_and_drop_points(
     client: &BidiClient,
     context: &str,
@@ -319,7 +347,7 @@ pub async fn type_text(client: &BidiClient, context: &str, text: &str) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{key_chord_actions, webdriver_key_value};
+    use super::{key_chord_actions, touch_tap_actions, webdriver_key_value};
 
     #[test]
     fn maps_keys_and_chords() {
@@ -334,5 +362,22 @@ mod tests {
         assert_eq!(actions[2]["type"], "keyUp");
         assert_eq!(actions[2]["value"], "a");
         assert_eq!(actions[3]["value"], "\u{E009}");
+    }
+
+    #[test]
+    fn a_tap_uses_a_touch_pointer() {
+        let actions = touch_tap_actions(12, 34);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0]["parameters"]["pointerType"], "touch");
+        let steps = actions[0]["actions"].as_array().unwrap();
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0]["type"], "pointerMove");
+        assert_eq!(steps[0]["x"], 12);
+        assert_eq!(steps[0]["y"], 34);
+        assert_eq!(steps[0]["origin"], "viewport");
+        assert_eq!(steps[1]["type"], "pointerDown");
+        assert_eq!(steps[1]["button"], 0);
+        assert_eq!(steps[2]["type"], "pointerUp");
+        assert_eq!(steps[2]["button"], 0);
     }
 }

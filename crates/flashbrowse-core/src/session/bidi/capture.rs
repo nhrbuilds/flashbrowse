@@ -436,31 +436,47 @@ impl BidiSession {
             .ok_or_else(|| {
                 CoreError::NavigationFailed("could not read the page scroll position".to_string())
             })?;
+        // The scroll yields a frame at every step: an IntersectionObserver
+        // callback and the native `loading="lazy"` loader both run on a
+        // rendering opportunity, so a loop that scrolls without yielding
+        // never brings an image into view for them.
         let script = format!(
-            r#"(function(){{
+            r#"(async function(){{
+      const root = document.documentElement;
+      if (!root) return true;
+      const saved = {saved_y};
+      const h = Math.max(document.body ? document.body.scrollHeight : 0, root.scrollHeight || 0);
+      const step = Math.max(400, window.innerHeight);
+      const deadline = Date.now() + 8000;
+      // A frame is a rendering opportunity, and a tab that is not visible
+      // never gets one, so a timeout moves the scroll on instead of hanging
+      // the call, and the deadline stops a very tall page from running past
+      // the call budget.
+      const frame = () => new Promise((resolve) => {{
+        let done = false;
+        const finish = () => {{ if (!done) {{ done = true; resolve(); }} }};
+        requestAnimationFrame(() => setTimeout(finish, 0));
+        setTimeout(finish, 120);
+      }});
       try {{
-        const root = document.documentElement;
-        if (!root) return true;
-        const h = Math.max(document.body ? document.body.scrollHeight : 0, root.scrollHeight || 0);
-        const step = Math.max(400, window.innerHeight);
-        for (let y = 0; y < h; y += step) {{ window.scrollTo(0, y); }}
+        for (let y = 0; y <= h && Date.now() < deadline; y += step) {{
+          window.scrollTo({{ top: y, left: 0, behavior: 'instant' }});
+          await frame();
+        }}
+        window.scrollTo({{ top: h, left: 0, behavior: 'instant' }});
+        await frame();
         return true;
       }} finally {{
-        const key = Symbol.for('flashbrowse.screenshot.scroll.restore');
-        window[key] = setTimeout(() => {{ delete window[key]; window.scrollTo(0, {saved_y}); }}, 150);
+        window.scrollTo({{ top: saved, left: 0, behavior: 'instant' }});
       }}
     }})()"#
         );
-        self.driver.evaluate(&script).await?;
+        self.driver.evaluate_awaiting_promise(&script).await?;
         // A page that loads its images lazily assigns the source in an
         // IntersectionObserver callback, which runs after the scroll. The
         // capture has to wait for that callback, or the picture shows the
         // placeholders instead of the images.
         self.wait_for_lazy_sources().await;
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        self.driver
-            .evaluate(&format!("(() => {{ const key = Symbol.for('flashbrowse.screenshot.scroll.restore'); clearTimeout(window[key]); delete window[key]; window.scrollTo(0, {saved_y}); return true; }})()"))
-            .await?;
         Ok(())
     }
 
@@ -476,7 +492,7 @@ impl BidiSession {
     /// page whose observer never fires does not stall the capture.
     async fn wait_for_lazy_sources(&self) {
         let deadline = tokio::time::Instant::now()
-            .checked_add(Duration::from_millis(600))
+            .checked_add(Duration::from_millis(1200))
             .unwrap_or_else(tokio::time::Instant::now);
         loop {
             let pending = self

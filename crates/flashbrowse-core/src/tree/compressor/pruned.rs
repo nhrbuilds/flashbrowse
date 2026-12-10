@@ -257,6 +257,21 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
                 if name_bearing_parent.get(pid).copied().unwrap_or(false) {
                     continue;
                 }
+                // The parent renders its own name and that name already
+                // carries this text. Firefox exposes a blocked image's
+                // `alt` as `::before` content, so the image and its text
+                // child would otherwise print the same words twice.
+                if let Some(parent) = index.get(pid) {
+                    let prole = role_of.get(pid).map(String::as_str).unwrap_or("");
+                    let pname = ax_name(parent);
+                    if !name.is_empty()
+                        && !pname.is_empty()
+                        && pname.contains(name.as_str())
+                        && ancestor_name_is_rendered(prole)
+                    {
+                        continue;
+                    }
+                }
                 // Text already present in an ancestor's name -> redundant.
                 if ancestor_contains(&parent_of, &index, &role_of, pid, &name, 3) {
                     continue;
@@ -309,6 +324,14 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
         }
         // `listmarker` is a pure bullet glyph - decoration, not content.
         if role == "listmarker" {
+            continue;
+        }
+        // An unnamed form is a landmark in some Chromium builds and not in
+        // others, and the Firefox walk exposes a form only when it has an
+        // accessible name. Dropping the unnamed one keeps the two engines
+        // identical on every build, and nothing is lost: the line carries no
+        // name at all, and the form's own text is emitted by its children.
+        if role == "form" && name.is_empty() {
             continue;
         }
         // Landmark roles (main/banner/navigation/...) carry a name that is
@@ -435,6 +458,17 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
                 .copied()
                 .unwrap_or_default(),
         });
+    }
+
+    // Indentation counts the ancestors that produced a line, not every
+    // node in the raw tree: a wrapper the renderer dropped must not push
+    // everything below it one level deeper.
+    let rendered = {
+        let emitted: HashSet<&str> = out.iter().map(|n| n.node_id.as_str()).collect();
+        rendered_depths(&ordered, &parent_of, &emitted)
+    };
+    for node in out.iter_mut() {
+        node.depth = rendered.get(node.node_id.as_str()).copied().unwrap_or(0);
     }
 
     (out, map)

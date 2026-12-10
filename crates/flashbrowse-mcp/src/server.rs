@@ -66,7 +66,7 @@ where
     // first tool call that needed the browser, so `initialize` and
     // `tools/list` succeeded against a browser that was never there.
     let probed =
-        flashbrowse_core::async_runtime::run(flashbrowse_core::probe_attach_endpoint(&config.base))
+        flashbrowse_core::async_runtime::run(flashbrowse_core::probe_attach_endpoints(&config))
             .await
             .map_err(|error| McpError::Internal(error.to_string()))?;
     probed.map_err(|error| McpError::InvalidParams(error.to_string()))?;

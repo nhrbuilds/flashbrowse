@@ -76,6 +76,12 @@ impl CdpSession {
             .into_iter()
             .filter(|t| t.kind == "page")
             .filter(|t| t.browser_context_id == self.target_context_id)
+            // A page of the browser itself (`chrome://newtab/`, a DevTools
+            // window) is not a tab an agent can drive, and listing it makes
+            // the tab list wrong. The tab this session is on is always kept,
+            // so a session that was told to open one is never hidden from
+            // itself.
+            .filter(|t| t.target_id == self.target_id || !is_browser_page(&t.url))
             .collect())
     }
 
@@ -270,5 +276,27 @@ impl CdpSession {
     /// Raw `CdpClient` handle (escape hatch for advanced callers).
     pub fn client(&self) -> Arc<CdpClient> {
         self.client.clone()
+    }
+}
+
+/// Whether a URL is a page of the browser itself rather than of the web.
+fn is_browser_page(url: &str) -> bool {
+    url.starts_with("chrome://")
+        || url.starts_with("devtools://")
+        || url.starts_with("chrome-untrusted://")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_browser_page;
+
+    #[test]
+    fn a_page_of_the_browser_is_not_a_tab_of_the_page() {
+        assert!(is_browser_page("chrome://newtab/"));
+        assert!(is_browser_page(
+            "devtools://devtools/bundled/inspector.html"
+        ));
+        assert!(!is_browser_page("about:blank"));
+        assert!(!is_browser_page("https://example.com/"));
     }
 }

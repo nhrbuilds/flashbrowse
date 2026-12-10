@@ -197,15 +197,23 @@ pub const STEALTH_SCRIPT: &str = r#"(() => {
     // One plugin, built on the browser's own Plugin prototype so that
     // it reports '[object Plugin]' and carries the accessors a real
     // plugin has.
-    const plugin = (name, filename, description) => {
+    const plugin = (name, filename, description, types) => {
       const item = typeof Plugin === 'function' ? Object.create(Plugin.prototype) : {};
       Object.defineProperty(item, 'name', { value: name, configurable: true });
       Object.defineProperty(item, 'filename', { value: filename, configurable: true });
       Object.defineProperty(item, 'description', { value: description, configurable: true });
-      Object.defineProperty(item, 'length', { value: 1, configurable: true });
       Object.defineProperty(item, Symbol.toStringTag, { value: 'Plugin', configurable: true });
-      item.item = function (index) { return index === 0 ? this : null; };
-      item.namedItem = function (wanted) { return wanted === name ? this : null; };
+      // A real plugin exposes the MIME types it supports: `plugin[i]`,
+      // `plugin.item(i)` and `plugin.namedItem(type)` all answer with a
+      // MimeType, never with the plugin itself.
+      const mimes = (types || []).map(function (entry) { return mimeType(entry[0], entry[1], entry[2]); });
+      Object.defineProperty(item, 'length', { value: mimes.length, configurable: true });
+      mimes.forEach(function (mime, index) { item[index] = mime; item[mime.type] = mime; });
+      item.item = function (index) { return mimes[index] === undefined ? null : mimes[index]; };
+      item.namedItem = function (wanted) {
+        for (let i = 0; i < mimes.length; i += 1) { if (mimes[i].type === wanted) return mimes[i]; }
+        return null;
+      };
       return item;
     };
     const mimeType = (type, suffixes, description) => {
@@ -218,8 +226,8 @@ pub const STEALTH_SCRIPT: &str = r#"(() => {
     };
     const pluginArray = () => {
       const list = [
-        plugin('Chrome PDF Plugin', 'internal-pdf-viewer', 'Portable Document Format'),
-        plugin('Chrome PDF Viewer', 'mhjfbmdgcfjbpisiamfdolgcggjagofn', '')
+        plugin('Chrome PDF Plugin', 'internal-pdf-viewer', 'Portable Document Format', [['application/pdf', 'pdf', 'Portable Document Format']]),
+        plugin('Chrome PDF Viewer', 'mhjfbmdgcfjbpisiamfdolgcggjagofn', '', [['application/pdf', 'pdf', 'Portable Document Format']])
       ];
       const target = typeof PluginArray === 'function'
         ? Object.create(PluginArray.prototype)

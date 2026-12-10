@@ -39,6 +39,58 @@ pub(super) fn max_capture_pixels() -> f64 {
     crate::marks::MAX_CAPTURE_PIXELS as f64
 }
 
+/// Restore the agent's scroll position when a capture is cancelled while the
+/// page is still scrolling.
+///
+/// The prepare awaits an in-page scroll, so a cancelled capture drops that
+/// future and leaves the page scrolling until its own deadline. The guard
+/// schedules the cancel flag and the restore on that path, the way the
+/// faithful-render guard restores the resource policy.
+struct LazyScrollGuard {
+    client: Arc<CdpClient>,
+    session_id: String,
+    saved_y: f64,
+    armed: bool,
+}
+
+impl Drop for LazyScrollGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let client = Arc::clone(&self.client);
+        let session_id = self.session_id.clone();
+        let saved = self.saved_y;
+        let schedule = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match flashbrowse_cdp::runtime::spawn(async move {
+                let script = format!(
+                    "(() => {{ if ('__flashbrowseLazyCancel' in window) {{ window.__flashbrowseLazyCancel = true; }} window.scrollTo({{ top: {saved}, left: 0, behavior: 'instant' }}); return true; }})()"
+                );
+                match flashbrowse_cdp::runtime::run(flashbrowse_cdp::protocol::runtime::evaluate(
+                    &client,
+                    &session_id,
+                    &script,
+                ))
+                .await
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) | Err(error) => {
+                        tracing::warn!(%error, "deferred lazy-scroll restore failed");
+                    }
+                }
+            }) {
+                Ok(_task) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "could not schedule the lazy-scroll restore");
+                }
+            }
+        }));
+        if let Err(payload) = schedule {
+            flashbrowse_cdp::runtime::discard_panic_payload(payload);
+        }
+    }
+}
+
 /// Refuse a viewport request, naming the offending value.
 fn invalid_viewport(reason: String) -> CoreError {
     CoreError::NavigationFailed(format!("invalid viewport: {reason}"))
@@ -646,6 +698,17 @@ impl CdpSession {
                 {
                     tracing::warn!(target: "flashbrowse_core::session", %error, "could not tell the page how many touch points it has");
                 }
+                // Chrome lays a mobile page out at 980 CSS pixels when the
+                // page carries no viewport meta tag, so the size the caller
+                // asked for is not the size the page gets. A tag that asks for
+                // the device width makes the requested size the real one, and
+                // a reset takes it out again.
+                const VIEWPORT_META: &str = "(() => { if (document.querySelector('meta[name=viewport]')) return false; const meta = document.createElement('meta'); meta.name = 'viewport'; meta.content = 'width=device-width, initial-scale=1'; meta.setAttribute('data-flashbrowse', 'viewport'); (document.head || document.documentElement).appendChild(meta); return true; })()";
+                if let Err(error) =
+                    runtime::evaluate(&self.client, &self.session_id, VIEWPORT_META).await
+                {
+                    tracing::warn!(target: "flashbrowse_core::session", %error, "could not give the page a viewport meta tag");
+                }
             }
             match self.effective_viewport().await {
                 Ok(effective) => {
@@ -740,6 +803,14 @@ impl CdpSession {
         if let Err(error) = runtime::evaluate(&self.client, &self.session_id, &restore).await {
             tracing::warn!(target: "flashbrowse_core::session", %error, "could not give the page its own locale and touch values back");
         }
+        // The viewport meta tag a mobile viewport added is taken out, and only
+        // the one flashbrowse added.
+        const REMOVE_VIEWPORT_META: &str = "(() => { const meta = document.querySelector('meta[name=viewport][data-flashbrowse=viewport]'); if (meta && meta.parentNode) meta.parentNode.removeChild(meta); return true; })()";
+        if let Err(error) =
+            runtime::evaluate(&self.client, &self.session_id, REMOVE_VIEWPORT_META).await
+        {
+            tracing::warn!(target: "flashbrowse_core::session", %error, "could not take the viewport meta tag back out");
+        }
         remember(
             browser::reset_permissions(&self.client, self.browser_context_id.as_deref()).await,
         );
@@ -755,14 +826,14 @@ impl CdpSession {
         }
     }
 
-    /// Grant browser permissions (e.g. `geolocation`, `notifications`, `clipboardReadWrite`).
-    /// Grant permissions, keeping the ones this session already granted.
+    /// Grant permissions, one at a time.
     ///
-    /// The browser replaces the whole set of an origin on every call, so a
-    /// caller that grants one permission would silently turn every other
-    /// permission of that origin into a denial. The set this session granted
-    /// before is therefore granted again alongside the new ones, so a grant
-    /// adds to the set instead of replacing it.
+    /// `Browser.grantPermissions` replaces the whole set of an origin, so a
+    /// caller that grants one permission turned every permission it never
+    /// named into a denial. One `Browser.setPermission` per name leaves the
+    /// permissions the caller did not name as the browser had them, and a
+    /// permission this session granted before stays granted because nothing
+    /// takes it away.
     ///
     /// An empty list adds nothing: it does not deny anything. A caller that
     /// wants no grants at all asks for a reset.
@@ -774,26 +845,59 @@ impl CdpSession {
         if permissions.is_empty() {
             return Ok(());
         }
-        let key = origin.unwrap_or_default().to_string();
-        let granted: std::collections::BTreeSet<String> = {
-            let Ok(mut map) = self.granted_permissions.lock() else {
-                return Err(CoreError::NavigationFailed(
-                    "the granted permissions could not be read".to_string(),
-                ));
-            };
-            let entry = map.entry(key.clone()).or_default();
-            entry.extend(permissions.iter().cloned());
-            entry.clone()
+        // A grant names an origin and `Browser.setPermission` needs one, so
+        // the origin of the page is the one the caller means when it names
+        // none.
+        let target: Option<String> = match origin {
+            Some(o) if !o.is_empty() => Some(o.to_string()),
+            _ => self.current_origin().await,
         };
-        let all: Vec<String> = granted.into_iter().collect();
-        browser::grant_permissions(
-            &self.client,
-            origin,
-            &all,
-            self.browser_context_id.as_deref(),
-        )
-        .await?;
+        let named = target.as_deref().unwrap_or("every origin");
+        // Every name is resolved before anything is granted, so a call that
+        // names a permission Chrome cannot set on its own grants nothing
+        // instead of leaving the names before it granted.
+        let mut descriptors = Vec::with_capacity(permissions.len());
+        for name in permissions {
+            let Some(descriptor) = browser::permission_descriptor(name) else {
+                return Err(CoreError::NavigationFailed(format!(
+                    "the permission {name} cannot be granted on Chrome without denying every other permission of {named}, so it is refused; grant a permission Chrome can set on its own instead"
+                )));
+            };
+            descriptors.push(descriptor);
+        }
+        for descriptor in &descriptors {
+            browser::set_permission(
+                &self.client,
+                descriptor,
+                "granted",
+                target.as_deref(),
+                self.browser_context_id.as_deref(),
+            )
+            .await?;
+        }
+        // The record names what this session granted, so a later reset can
+        // put every one of them back.
+        if let Ok(mut map) = self.granted_permissions.lock() {
+            let entry = map.entry(named.to_string()).or_default();
+            entry.extend(permissions.iter().cloned());
+        }
         Ok(())
+    }
+
+    /// The origin of the page, or `None` when the page has none to name.
+    ///
+    /// A `data:` or `about:blank` document has an opaque origin. A grant for
+    /// such a page names no origin, which the browser applies to every
+    /// origin, the same way it always did.
+    async fn current_origin(&self) -> Option<String> {
+        let response = runtime::evaluate(&self.client, &self.session_id, "location.origin")
+            .await
+            .ok()?;
+        let origin = response.result.value.as_ref()?.as_str()?;
+        if origin.is_empty() || origin == "null" {
+            return None;
+        }
+        Some(origin.to_string())
     }
 
     /// Render the current page to PDF bytes via `Page.printToPDF`.
@@ -1125,32 +1229,61 @@ impl CdpSession {
             .ok_or_else(|| {
                 CoreError::NavigationFailed("could not read the page scroll position".to_string())
             })?;
+        // A cancelled capture drops this future while the page is still
+        // scrolling, so the guard puts the agent back where it was.
+        let mut guard = LazyScrollGuard {
+            client: Arc::clone(&self.client),
+            session_id: self.session_id.clone(),
+            saved_y,
+            armed: true,
+        };
+        // The scroll yields a frame at every step: an IntersectionObserver
+        // callback and the native `loading="lazy"` loader both run on a
+        // rendering opportunity, so a loop that scrolls without yielding
+        // never brings an image into view for them.
         let script = format!(
-            r#"(function(){{
-      try {{
+            r#"(async function(){{
       const root = document.documentElement;
       if (!root) return true;
+      const saved = {saved_y};
+      window.__flashbrowseLazyCancel = false;
       const h = Math.max(document.body ? document.body.scrollHeight : 0, root.scrollHeight || 0);
       const step = Math.max(400, window.innerHeight);
-      for (let y = 0; y < h; y += step) {{ window.scrollTo(0, y); }}
-      return true;
+      const deadline = Date.now() + 8000;
+      // A frame is a rendering opportunity, and a tab that is not visible
+      // never gets one, so a timeout moves the scroll on instead of hanging
+      // the call, and the deadline stops a very tall page from running past
+      // the call budget.
+      const frame = () => new Promise((resolve) => {{
+        let done = false;
+        const finish = () => {{ if (!done) {{ done = true; resolve(); }} }};
+        requestAnimationFrame(() => setTimeout(finish, 0));
+        setTimeout(finish, 120);
+      }});
+      try {{
+        for (let y = 0; y <= h && Date.now() < deadline; y += step) {{
+          if (window.__flashbrowseLazyCancel) break;
+          window.scrollTo({{ top: y, left: 0, behavior: 'instant' }});
+          await frame();
+        }}
+        if (!window.__flashbrowseLazyCancel) {{
+          window.scrollTo({{ top: h, left: 0, behavior: 'instant' }});
+          await frame();
+        }}
+        return true;
       }} finally {{
-        const key = Symbol.for('flashbrowse.screenshot.scroll.restore');
-        window[key] = setTimeout(() => {{ delete window[key]; window.scrollTo(0, {saved_y}); }}, 150);
+        window.scrollTo({{ top: saved, left: 0, behavior: 'instant' }});
+        delete window.__flashbrowseLazyCancel;
       }}
     }})()"#
         );
-        self.driver.evaluate(&script).await?;
+        self.driver.evaluate_awaiting_promise(&script).await?;
         // A page that loads its images lazily assigns the source in an
         // IntersectionObserver callback, which runs after the scroll. The
         // capture has to wait for that callback, or the picture shows the
         // placeholders instead of the images.
         self.wait_for_lazy_sources().await;
-        // Let the page restore its viewport before preparing the capture.
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        self.driver
-                .evaluate(&format!("(() => {{ const key = Symbol.for('flashbrowse.screenshot.scroll.restore'); clearTimeout(window[key]); delete window[key]; window.scrollTo(0, {saved_y}); return true; }})()"))
-                .await?;
+        guard.armed = false;
         Ok(())
     }
 
@@ -1166,7 +1299,7 @@ impl CdpSession {
     /// page whose observer never fires does not stall the capture.
     async fn wait_for_lazy_sources(&self) {
         let deadline = tokio::time::Instant::now()
-            .checked_add(Duration::from_millis(600))
+            .checked_add(Duration::from_millis(1200))
             .unwrap_or_else(tokio::time::Instant::now);
         loop {
             let pending = self

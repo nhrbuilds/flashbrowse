@@ -181,6 +181,109 @@ async fn chrome_a_grant_adds_to_the_set_and_a_reset_clears_it() {
     session.shutdown().await;
 }
 
+/// A grant must not turn the permissions the caller never named into
+/// denials.
+///
+/// `Browser.grantPermissions` replaces the whole set of an origin, so the
+/// first grant denied everything else. The state of a permission the caller
+/// never named is read before the grant and has to be the same after it.
+#[tokio::test]
+async fn chrome_a_grant_leaves_the_other_permissions_undecided() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let origin = url.trim_end_matches('/').to_string();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    let untouched = "persistent-storage";
+    let before = state(&session, untouched).await;
+
+    session
+        .grant_permissions(Some(&origin), &["midi".to_string()])
+        .await
+        .expect("grant midi");
+    if state(&session, "midi").await != "granted" {
+        flashbrowse_cdp::test_support::skip_environmental(
+            "the browser in use does not grant this permission, so the invariant cannot be observed",
+        );
+        session.shutdown().await;
+        return;
+    }
+
+    let now = state(&session, untouched).await;
+    assert_eq!(
+        now, before,
+        "a permission the caller never named must keep the state the browser gave it, and {untouched} went from {before} to {now}"
+    );
+    assert_ne!(now, "denied", "a grant must not deny {untouched}");
+
+    session.shutdown().await;
+}
+
+/// A permission Chrome cannot set on its own is refused, and nothing is
+/// granted behind the caller's back.
+#[tokio::test]
+async fn chrome_a_permission_without_a_descriptor_is_refused() {
+    if !chrome_available() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let origin = url.trim_end_matches('/').to_string();
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session.open(&url).await.expect("open");
+
+    let before = state(&session, "persistent-storage").await;
+    let error = session
+        .grant_permissions(Some(&origin), &["accessibilityEvents".to_string()])
+        .await
+        .expect_err("a permission Chrome cannot set on its own");
+    let message = error.to_string();
+    assert!(
+        message.contains("accessibilityEvents")
+            && message.contains("denying every other permission"),
+        "the message must name the permission and the reason: {message}"
+    );
+    assert_eq!(
+        state(&session, "persistent-storage").await,
+        before,
+        "a refused grant must change nothing"
+    );
+
+    session.shutdown().await;
+}
+
+/// The same on Firefox, where a grant is one permission at a time.
+#[tokio::test]
+async fn firefox_a_grant_leaves_the_other_permissions_undecided() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    let (url, _stop) = start_server();
+    let origin = url.trim_end_matches('/').to_string();
+    let mut session = launch(BrowserEngine::Firefox).await;
+    session.open(&url).await.expect("open");
+
+    let untouched = "persistent-storage";
+    let before = state(&session, untouched).await;
+
+    session
+        .grant_permissions(Some(&origin), &["geolocation".to_string()])
+        .await
+        .expect("grant geolocation");
+
+    let now = state(&session, untouched).await;
+    assert_eq!(
+        now, before,
+        "a permission the caller never named must keep the state the browser gave it, and {untouched} went from {before} to {now}"
+    );
+    assert_ne!(now, "denied", "a grant must not deny {untouched}");
+
+    session.shutdown().await;
+}
+
 /// Firefox has no command that clears every grant, so the session has to name
 /// the permissions it granted and put each of them back.
 #[tokio::test]

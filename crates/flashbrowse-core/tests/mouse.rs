@@ -130,16 +130,36 @@ fn firefox_available() -> bool {
 static FIREFOX_SESSION_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-async fn launch(engine: BrowserEngine) -> EngineSession {
-    let config = EngineSessionConfig {
+fn launch_config(engine: BrowserEngine) -> EngineSessionConfig {
+    EngineSessionConfig {
         base: SessionConfig {
             engine,
             resource_policy: ResourcePolicy::FullRender,
             ..SessionConfig::default()
         },
         ..EngineSessionConfig::default()
-    };
-    EngineSession::launch(config).await.expect("launch")
+    }
+}
+
+async fn launch(engine: BrowserEngine) -> EngineSession {
+    match EngineSession::launch(launch_config(engine)).await {
+        Ok(session) => session,
+        Err(err) => {
+            // Firefox can discard the browsing context it has just created
+            // while it is still starting, and a loaded runner makes that race
+            // more likely. One retry covers it; any other error fails here.
+            let text = err.to_string();
+            let discarded_context = text.contains("browsingContext.create")
+                && text.contains("DiscardedBrowsingContext");
+            if !discarded_context {
+                panic!("launch: {err}");
+            }
+            eprintln!("launch: {err}; retrying the Firefox launch once");
+            EngineSession::launch(launch_config(engine))
+                .await
+                .unwrap_or_else(|err| panic!("launch: {err}"))
+        }
+    }
 }
 
 /// The recorded events, as a JSON array.
