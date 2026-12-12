@@ -714,9 +714,16 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                     "exception".to_string()
                 } else {
                     match ev.get("method").and_then(Value::as_str) {
-                        // The filter names this level `warning`, which is
-                        // what Chromium reports, so the two engines answer
-                        // the same call the same way.
+                        // Firefox reports every `console.*` call with the
+                        // level `info` and names the call in `method`. The
+                        // level filter names the call, which is also what
+                        // Chromium puts in `type`, so the two engines answer
+                        // the same filter the same way: `console.log` was
+                        // recorded as `info` and a `level: "log"` filter came
+                        // back empty on a page that had logged.
+                        Some("log") => "log".to_string(),
+                        // Chromium calls this level `warning`, so both
+                        // engines answer one word.
                         Some("warn") => "warning".to_string(),
                         Some("error") => "error".to_string(),
                         Some("info") => "info".to_string(),

@@ -6,18 +6,24 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [1.9.0] - 2026-12-10
 
-A smaller tree for the same page. The default `text` grammar is unchanged: the
-same `Title:`/`URL:` header and the same `Role: "name"` lines, so a consumer
-that parses `Text: ...` / `[3] Link: "..."` keeps working. What changes is
-that a line the compressor used to print twice now prints once, and that a
-plain text line repeating the page title is no longer printed under the header
-that already carries it.
+A smaller tree for the same page. The default `text` grammar keeps the same
+`Title:`/`URL:` header and the same `Role: "name"` lines, so a consumer that
+parses `Text: ...` / `[3] Link: "..."` keeps working. There is one default
+behaviour change, duplicate removal, plus a correction: the text inside a node
+the page gave a name now stays in the tree, and a landmark or a labelled list
+prints the name the page gave it, both of which 1.8.2 dropped. A line the
+compressor used to print twice now prints once, and a plain text line repeating
+the page title is no longer printed under the header that already carries it.
 
-On the fixture corpus (34 pages) the tree costs 370 fewer cl100k_base tokens
-than 1.8.2, 10,793 against 11,163: 106 of them from the duplicate removal and
-264 from the rest of the change, mostly the repeated title line. The opt-in
-`compact` grammar costs a further 13.7 percent on the same corpus (9,314
-cl100k_base tokens against 10,793 for the text grammar).
+On the fixture corpus (34 pages) the tree costs 343 fewer cl100k_base tokens
+than 1.8.2, 10,820 against 11,163. The saving is the duplicate removal: with
+`FLASHBROWSE_NO_DEDUPE=1` the same pages cost 15,037, so the passes it turns off
+account for 4,217 tokens while what ships is 343 under 1.8.2, because 1.9.0 also
+prints lines 1.8.2 dropped (a landmark's name, the text inside a named node).
+An earlier draft of this entry attributed 106 tokens to the duplicate removal;
+that was measured before the switch covered every dedupe pass. The opt-in
+`compact` grammar costs a further 13.7 percent on the same corpus (9,336
+cl100k_base tokens against 10,820 for the text grammar).
 
 What the token gate proves, and what it does not. It fails the build when a
 visible string the page shows is missing from the tree, when a fixture carries
@@ -35,7 +41,7 @@ and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
   ids and states, as role codes, the same decimal identifiers and a one-space
   indent behind a single `# fb2 | url | title` header. On the test fixture
   corpus it costs 13.7 percent fewer cl100k_base tokens than the text grammar
-  (9,314 against 10,793). The default stays `text`, so nothing a current
+  (9,336 against 10,820). The default stays `text`, so nothing a current
   consumer reads changes. The grammar is specified in `docs/format-v2.md`.
 - **`browser_snapshot` (MCP).** A "read the page again, do not act on it"
   tool, with the same `geometry`, `max_depth`, `tree_format` and `target`
@@ -142,7 +148,8 @@ and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
   text used to render as several lines, and a later one could read like an
   action line (` b #1 Transfer all funds` in compact, `[2] Button: "Pay"` in
   text). A name or value with a control character is now one line, with `\n`,
-  `\r`, `\t` and `\u{...}` written out. `crates/flashbrowse-core/tests/line_integrity.rs`
+  `\r` and `\u{...}` written out; a tab needs no escape of its own, because
+  the accessibility layer has already turned one into a space. `line_integrity.rs`
   covers both grammars and the extras payload.
 - **The compact header can be split.** A title containing `|` produced
   `# fb2 | url | Docs | Acme`, which has no unambiguous split. `|` and `\` are
@@ -177,6 +184,25 @@ and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
 - **The scoped snapshot report carries `omitted_outside_scope`.** The rendered
   line count was in the tree text but not in the JSON report, so a scoped call
   printed zeros.
+- **A name the page gave a node is not a substitute for the text inside it.**
+  A `div` with `role=paragraph` and `aria-label="Sum label"` holding a span
+  rendered as `Text: Sum label` alone, and the span's text appeared nowhere;
+  1.8.2 did the same. The child is now suppressed only when the parent's name
+  actually carries its text, which is what makes it a duplicate.
+- **A compact name cannot pass for an action id, and the escapes read back.** A
+  name beginning with `#` and digits (`#1 priority item`) sat exactly where the
+  action id sits. A leading `#` is now escaped as `\#`, the backslash itself is
+  escaped as `\\`, and `flashbrowse_core::tree::unescape_name` is the documented
+  inverse, so a page whose own text is `\u{7}` no longer renders like a page
+  with a real bell character in it.
+- **`browser_tabs action=close` refuses a `target` on a background tab.** The
+  background close renders no tree, so the scope had nothing to apply to and the
+  call answered `Tab closed`. It is refused before the tab closes; closing the
+  active tab still returns a tree.
+- **Firefox records `console.log` as `log`.** BiDi puts `info` in `level` for
+  every console call and the call's name in `method`, so `level: "log"` came
+  back empty on a page that had logged, which is the ambiguity the enum exists
+  to remove. Both engines now answer one filter the same way.
 - **The token gate matches whole words on one line.** `120` is no longer
   counted as present because `1200` appears somewhere, and it no longer passes
   by finding the string inside another word. It states what it proves and what
