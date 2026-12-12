@@ -292,7 +292,10 @@ Three opt-in levers shrink what a tree costs in context. None of them changes
 the default grammar: a call that names none of them gets the same `Title:`/
 `URL:` header and the same `Role: "name"` lines 1.8.2 wrote. The one default
 behavior change in 1.9.0 is duplicate removal: a line the compressor used to
-print twice now prints once (see the changelog).
+print twice now prints once. With it comes a correction: the text inside a node
+the page gave a name now stays in the tree, and a landmark or a labelled list
+prints the name the page gave it, both of which 1.8.2 dropped (see the
+changelog).
 
 ### Turning duplicate removal off
 

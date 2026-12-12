@@ -14,7 +14,7 @@ compact grammar dropped while its children stayed indented.
 - `compact` is the 1.9 grammar: role codes, the same decimal action IDs as
   the text grammar, and a one-space indent. On the 34 pages of the test fixture
   corpus it costs 13.7 percent fewer cl100k_base tokens than the text grammar
-  for the same content (9,314 against 10,793).
+  for the same content (9,336 against 10,820).
 
 Pick it per call, never by surprise:
 
@@ -46,8 +46,9 @@ and the other tree-returning tools. A server started with
 - **Role code.** One to three characters, two for most roles and three for
   `tab` only. See the table below. A role the table does not know keeps its own
   name behind a `?` (`?sectionheader`), so an unfamiliar role is readable
-  rather than invented. Paragraph text is reported as `t`, so there is no `p`
-  code; a paragraph container that carries a name of its own keeps `p`.
+  rather than invented. Paragraph text is reported as `t`, the code the
+  compressor's own node carries; the `p` code appears only in the unpruned
+  render (`--no-prune`), which prints the raw roles.
 - **Action ID.** `#` followed by the decimal action ID, only on an actionable
   line. The ids are unique for the whole session and are never reused: a
   document keeps the ids it was given when it is left and returned to, and a
@@ -56,10 +57,18 @@ and the other tree-returning tools. A server started with
   `#3`/`#4`, `#5`/`#6`). The same number is what `--target`, `action_id` and
   every MCP action parameter take, so a caller never converts it.
 - **Name.** The accessible name, unquoted and never truncated. A name that
-  contains a newline is written on one line with the newline as `\n` (and
-  `\r`, `\t`, `\u{...}` for the other control characters), so a node never
-  occupies more than one line and page text can never start a line that reads
-  like an action line.
+  contains a newline is written on one line with the newline as `\n` (and `\r`
+  or `\u{...}` for the other control characters; a tab has already been
+  normalized to a space by the accessibility layer), so a node never occupies
+  more than one line and page text can never start a line that reads like an
+  action line.
+  A backslash in a name is written `\\`, and a name that starts with `#` writes
+  that first character as `\#`, because the same position holds an action id:
+  a page that names an element `#1 priority item` must not read as id 1. The
+  escapes are reversible, which is the point of escaping the backslash: a page
+  whose own text is the six characters `\u{7}` renders `\\u{7}`, while a page
+  with a real bell character in it renders `\u{7}`.
+  `flashbrowse_core::tree::unescape_name` reads a name back to its page text.
 - **Extras.** A parenthesised, comma-separated list of state and value, exactly
   as the text grammar writes it: `(disabled)`, `(checked)`, `(value="Ada")`.
 
@@ -97,7 +106,7 @@ so it can be reproduced offline with the fixture server on port 8098.
 | `ck` | checkbox | `rd` | radio | `sw` | switch |
 | `nv` | navigation | `bn` | banner | `mn` | main |
 | `ci` | contentinfo | `cp` | complementary | `fm` | form |
-| `rg` | region | `dg` | dialog | `p` | paragraph (named container only) |
+| `rg` | region | `dg` | dialog | `p` | paragraph (unpruned render only) |
 | `tl` | toolbar | `tab` | tab | `mi` | menuitem |
 | `mc` | menuitemcheckbox | `mr` | menuitemradio | `op` | option |
 | `sl` | slider | `sp` | spinbutton | `pb` | progressbar |
@@ -127,7 +136,10 @@ the two grammars never mix inside one payload.
 
 `eval/token-gate.mjs` renders every fixture with both tokenizers and fails a
 build that drops a visible string, carries more duplicate strings than the
-recorded 1.8.2 baseline, or spends more tokens than that baseline. It does not
+recorded 1.8.2 baseline, or spends more tokens than that baseline. It counts a
+string as still present when an ancestor's printed name carries it, and only
+then: a name the page gave a node (`aria-label`) does not excuse the text inside
+it, which is the rule the compressor follows. It does not
 claim that every string appears exactly once; see the 1.9.0 entry in
 `CHANGELOG.md` for what it can and cannot prove. `eval/bench-arms.mjs` compares the same pages against
 Playwright and Puppeteer.

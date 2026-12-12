@@ -325,7 +325,16 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         // cell whose name is the concatenation of its children).
         if role == "statictext" {
             if let Some(pid) = parent_of.get(node.node_id.as_str()) {
-                if name_bearing_parent.get(pid).copied().unwrap_or(false) {
+                // A name-bearing parent prints its own name in place of its
+                // text children, which is a duplicate only when that name was
+                // assembled from them. A paragraph or heading named by
+                // `aria-label` does not carry the child's words, so dropping
+                // the child would drop the only copy of that text.
+                if name_bearing_parent.get(pid).copied().unwrap_or(false)
+                    && index
+                        .get(pid)
+                        .is_some_and(|parent| word_contains(&ax_name(parent), name.as_str()))
+                {
                     continue;
                 }
                 // The parent renders its own name and that name already

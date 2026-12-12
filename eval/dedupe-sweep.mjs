@@ -20,7 +20,8 @@
 // Exit code: 0 when every page is ok or skipped, 1 when any page has a defect.
 // Sequential by design: one page at a time, one browser at a time.
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -214,9 +215,21 @@ async function main() {
     }
   }
 
+  // Whose evidence this is: a path alone cannot attest to a build, and the
+  // release binary is rewritten by `cargo test --workspace --release`.
+  const binaryBytes = await readFile(opts.bin);
+  const binary_sha256 = createHash("sha256").update(binaryBytes).digest("hex");
+  let binary_version = "unknown";
+  try {
+    binary_version = execFileSync(opts.bin, ["--version"], { encoding: "utf8" }).trim();
+  } catch {
+    binary_version = "unknown";
+  }
   const report = {
     engine: opts.engine || "chrome",
     binary: opts.bin,
+    binary_sha256,
+    binary_version,
     urlList: opts.urls,
     totals: { pages: urls.length, ok, defects, skipped: skips },
     results,
