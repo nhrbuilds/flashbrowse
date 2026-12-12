@@ -288,8 +288,10 @@ and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.
   prints the name the page gave it, both of which 1.8.2 dropped. Every visible
   string the page shows is still in the tree; the `eval/token-gate.mjs` gate
   checks that, and that no fixture carries more duplicates than its 1.8.2
-  baseline. The header and the `Role: "name"` lines are unchanged, so a parser
-  that reads the tree keeps working.
+  baseline. The header and the `Role: "name"` line shape are unchanged, so a
+  parser that reads the tree keeps working; what the correction adds is the
+  page's name on lines 1.8.2 printed bare, a line for a labelled list, and the
+  text inside a named node.
 - **A compact grammar, opt-in.** `--tree-format compact` (or
   `FLASHBROWSE_TREE_FORMAT=compact`, or `tree_format: "compact"` on an MCP
   tree tool) writes role codes, the same decimal action ids the text grammar

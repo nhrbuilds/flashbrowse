@@ -46,7 +46,7 @@ import { createHash } from "node:crypto";
 import { existsSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import os, { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import path, { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 
 // ---------------------------------------------------------------- arguments
@@ -1095,12 +1095,28 @@ const lastTenth = summarize(samples.slice(-Math.max(1, Math.floor(samples.length
 const durationSec = (Date.now() - startedAt) / 1000;
 const toolDrift = perToolDrift(perTool);
 
+// A shipped report names the build, not the machine: the binary path is
+// repository-relative, and the sha's meaning is stated so nobody reads it as a
+// reproducible artifact hash. Rust embeds build paths, so a rebuild of the same
+// source elsewhere produces a different sha.
+const binaryPathRelative = (() => {
+  const rel = path.relative(process.cwd(), BIN);
+  return rel.startsWith("..") ? null : rel;
+})();
+
 const report = {
   engine,
   suite: args.suite,
-  binary_path: BIN,
+  binary_path: binaryPathRelative,
   binary_version: binaryVersion,
   binary_sha256: binarySha256,
+  provenance:
+    "binary_sha256 identifies the build these soaks ran against, and the same " +
+    "sha is printed before and after the run. Rust embeds build paths, so " +
+    "rebuilding the same source on another machine produces a different sha: " +
+    "it is evidence of this build, not a reproducible artifact hash. " +
+    "binary_path is relative to the directory the soak was started from, or " +
+    "null when the binary lived outside it.",
   browser_version: browserVersion,
   browser_detail: browserDetail,
   startedAt: new Date(startedAt).toISOString(),
