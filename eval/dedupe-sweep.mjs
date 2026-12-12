@@ -53,7 +53,9 @@ function render(url, dedupe) {
   return new Promise((resolve) => {
     execFile(
       opts.bin,
-      ["dump", url, "--format", "axtree"],
+      // Nested, because the verdict needs the tree's own indentation: an
+      // ancestor is the shallower line above, and a flat list has none.
+      ["dump", url, "--format", "axtree-nested"],
       { env, maxBuffer: 1 << 28, timeout: opts.timeout },
       (err, stdout) => {
         if (err) resolve({ ok: false, error: err.message.split("\n")[0] });
@@ -63,14 +65,20 @@ function render(url, dedupe) {
   });
 }
 
-// Non-header body lines, trimmed, with the leading indent stripped so a line is
-// compared by its content (dedupe can change indent depth when a wrapper goes).
+// Non-header body lines with their indentation kept. The trim happens only for
+// counting; the indent is kept because an ancestor is defined by being
+// shallower than the line under test, which a trimmed list cannot express.
 function bodyLines(text) {
   return text
     .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith("Title:") && !l.startsWith("URL:") && l !== "---");
+    .map((l) => l.replace(/\s+$/, ""))
+    .filter((l) => {
+      const t = l.trim();
+      return t.length > 0 && !t.startsWith("Title:") && !t.startsWith("URL:") && t !== "---";
+    });
 }
+
+const indentOf = (line) => line.length - line.trimStart().length;
 
 // The visible text of one rendered line, with its role prefix removed, so the
 // check is over content ("FLASHBROWSE_ENGINE") not the label ("Text: ...").
@@ -80,6 +88,31 @@ function payload(line) {
   // `[7] Link: "name"`, `Heading 2: name`, `Text: name`, `Listitem: name`.
   const m = line.match(/^(?:\[\d+\]\s*)?[A-Za-z][A-Za-z0-9 ]*:\s*"?([\s\S]*?)"?$/);
   return m ? m[1].trim() : line.trim();
+}
+
+// Whether `needle` appears in `haystack` on word boundaries. A plain substring
+// test says `Info` is carried by the line `Group: Information`, which is the
+// shape of a real loss the earlier version of this check called a pass.
+function wordContains(haystack, needle) {
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![0-9A-Za-z])${escaped}(?![0-9A-Za-z])`).test(haystack);
+}
+
+// Whether an ancestor of `lines[index]` prints that line's payload in a line of
+// its own. This is the only shape of removal the compressor is allowed: the
+// extra copy goes, the text stays.
+function carriedByAncestor(lines, index) {
+  const needle = payload(lines[index].trim());
+  if (needle.length === 0) return false;
+  let depth = indentOf(lines[index]);
+  for (let j = index - 1; j >= 0; j -= 1) {
+    const d = indentOf(lines[j]);
+    if (d >= depth) continue;
+    if (wordContains(payload(lines[j].trim()), needle)) return true;
+    depth = d;
+    if (depth === 0) break;
+  }
+  return false;
 }
 
 async function main() {
@@ -102,24 +135,25 @@ async function main() {
       skips++;
       continue;
     }
-    // A page that changes between two consecutive dedupe-off renders rotates
-    // (ads, infinite scroll, rate-limit banners). Diffing dedupe-on against a
-    // different page load would flag the rotation as lost text, so the page is
-    // reported as unstable instead of trusted either way.
+    // A page that changes between two renders rotates (ads, vote counts,
+    // infinite scroll, rate-limit banners). Diffing dedupe-on against a
+    // different load of the page would report the rotation as lost text, so
+    // both sides are rendered twice and the page is skipped when either pair
+    // differs. The dedupe-on render comes first, which is why it needs its own
+    // repeat: a page whose comments or scores tick between the two dedupe-off
+    // renders is still rotating while the dedupe-on one was taken.
     const offAgain = await render(url, false);
-    if (off.ok && offAgain.ok) {
-      const a = bodyLines(off.text).join("\n");
-      const b = bodyLines(offAgain.text).join("\n");
-      if (a !== b) {
-        results.push({ url, status: "unstable", reason: "page content changed between two renders" });
-        skips++;
-        continue;
-      }
+    const onAgain = await render(url, true);
+    const same = (a, b) => bodyLines(a.text).join("\n") === bodyLines(b.text).join("\n");
+    if (!offAgain.ok || !onAgain.ok || !same(off, offAgain) || !same(on, onAgain)) {
+      results.push({ url, status: "unstable", reason: "page content changed between two renders" });
+      skips++;
+      continue;
     }
     const onLines = bodyLines(on.text);
     const offLines = bodyLines(off.text);
-    const onSet = multiset(onLines);
-    const offSet = multiset(offLines);
+    const onSet = multiset(onLines.map((l) => l.trim()));
+    const offSet = multiset(offLines.map((l) => l.trim()));
 
     // Lines that dedupe removed: present more times with dedupe off.
     const removed = [];
@@ -135,17 +169,31 @@ async function main() {
       if (count > had) added.push({ line, times: count - had });
     }
 
-    // A removed line is acceptable when either (a) at least one exact copy of
-    // it still survives with dedupe on (the extra copies were the duplicates),
-    // or (b) its visible payload is still present inside a *different* kept
-    // line (an ancestor printed those words in its own line, e.g. the removed
-    // `Text: FLASHBROWSE_ENGINE` is carried by the paragraph that contains it).
-    const badRemoved = removed.filter(({ line }) => {
-      if ((onSet.get(line) ?? 0) >= 1) return false;
-      const needle = payload(line);
-      if (needle.length === 0) return true;
-      return !onLines.some((kept) => kept !== line && payload(kept).includes(needle));
-    });
+    // A removed line is acceptable only when an ancestor of the dedupe-off
+    // occurrence prints its text in its own line, which is the duplicate the
+    // compressor is allowed to drop. Two more cases are never acceptable:
+    // an empty payload (nothing was carried), and an actionable line, whose
+    // action id disappears from the tree and cannot be acted on afterwards.
+    const badRemoved = [];
+    for (const { line, times } of removed) {
+      if (/^\[\d+\]/.test(line)) {
+        badRemoved.push({ line, times, reason: "an actionable line with its id was removed" });
+        continue;
+      }
+      const occurrences = [];
+      for (let i = 0; i < offLines.length; i += 1) {
+        if (offLines[i].trim() === line) occurrences.push(i);
+      }
+      const carriers = occurrences.filter((i) => carriedByAncestor(offLines, i)).length;
+      if (carriers < times) {
+        badRemoved.push({
+          line,
+          times,
+          carriers,
+          reason: "no ancestor printed this text in its own line",
+        });
+      }
+    }
 
     if (badRemoved.length > 0 || added.length > 0) {
       defects++;
@@ -153,6 +201,7 @@ async function main() {
         url,
         status: "DEFECT",
         lostStrings: badRemoved.map((r) => r.line),
+        lostReasons: badRemoved.map((r) => r.reason),
         addedStrings: added.map((r) => r.line),
       });
     } else {

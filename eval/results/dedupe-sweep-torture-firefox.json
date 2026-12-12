@@ -1,7 +1,7 @@
 {
   "engine": "firefox",
-  "binary": "./target/release/flashbrowse",
-  "urlList": "eval/urls/torture-sites.txt",
+  "binary": "/home/user/.capy/work/fbscratch/target/release/flashbrowse",
+  "urlList": "/home/user/.capy/work/fbscratch/eval/urls/torture-sites.txt",
   "totals": {
     "pages": 5,
     "ok": 3,

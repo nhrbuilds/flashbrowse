@@ -806,3 +806,85 @@ async fn an_emulate_call_whose_only_knob_is_null_changes_nothing_and_says_so() {
     let text = result.content[0]["text"].as_str().unwrap_or_default();
     assert!(text.contains("emulation unchanged"), "{text}");
 }
+
+/// A key no tool declares is refused, and the refusal names the key and the
+/// tool that does not take it.
+///
+/// The reviewer's finding: `browser_snapshot {"targt": 1}` answered with the
+/// whole page, because nothing in the tool saw the typo and the call ran with
+/// the default. Silently ignoring a key is worse than refusing it: the caller
+/// believes it sent something.
+#[tokio::test]
+async fn a_key_no_tool_declares_is_refused_before_the_browser_runs() {
+    assert_refused(
+        "browser_snapshot",
+        &json!({"targt": 1}),
+        &["unknown key 'targt'", "browser_snapshot takes", "target"],
+    )
+    .await;
+    assert_refused(
+        "browser_open",
+        &json!({"url": "http://127.0.0.1:1/", "urll": "x"}),
+        &["unknown key 'urll'", "browser_open takes", "url"],
+    )
+    .await;
+    assert_refused(
+        "browser_act",
+        &json!({"action": "click", "action_id": 1, "tree_fromat": "compact"}),
+        &["unknown key 'tree_fromat'", "browser_act takes"],
+    )
+    .await;
+    // The tool that takes no arguments is closed too: it used to accept any
+    // key and answer with the same payload whatever was sent.
+    assert_refused(
+        "browser_extract_markdown",
+        &json!({"format": "gfm"}),
+        &["unknown key 'format'", "browser_extract_markdown takes"],
+    )
+    .await;
+}
+
+/// Every listed tool declares that it is closed, so a client can check an
+/// argument object before sending it instead of learning about the typo from
+/// a refusal.
+#[test]
+fn every_tool_schema_is_closed_to_unknown_keys() {
+    for tool in tool_definitions() {
+        let name = tool["name"].as_str().unwrap_or_default();
+        assert_eq!(
+            tool["inputSchema"]["additionalProperties"],
+            json!(false),
+            "{name} must refuse a key it does not declare"
+        );
+    }
+}
+
+/// A tree option on a call that renders no tree is refused rather than
+/// ignored.
+///
+/// The reviewer's finding: `browser_tabs {"action":"list","target":1}`
+/// answered OK and ignored the target, so a caller had no way to tell that the
+/// scope never applied.
+#[tokio::test]
+async fn a_tree_option_on_a_call_that_renders_no_tree_is_refused() {
+    for arguments in [
+        json!({"action": "list", "target": 1}),
+        json!({"action": "list", "geometry": true}),
+        json!({"action": "list", "max_depth": 2, "target": 1}),
+    ] {
+        let message = assert_refused(
+            "browser_tabs",
+            &arguments,
+            &[
+                "browser_tabs action=list",
+                "cannot apply",
+                "Nothing was done",
+            ],
+        )
+        .await;
+        assert!(
+            message.contains("browser_snapshot"),
+            "the refusal must name the tool that can scope a tree: {message}"
+        );
+    }
+}

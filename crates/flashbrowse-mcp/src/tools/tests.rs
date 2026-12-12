@@ -257,6 +257,22 @@ fn an_unknown_tree_format_is_refused_not_defaulted() {
 }
 
 #[test]
+fn a_server_default_grammar_is_used_only_when_the_call_omits_one() {
+    // The server the CLI starts can carry a grammar of its own
+    // (`mcp --tree-format compact`). A call that names one still wins, because
+    // the default is what an omitted argument means, not an override.
+    assert_eq!(
+        resolve_format(None, TreeFormat::Compact),
+        TreeFormat::Compact
+    );
+    assert_eq!(
+        resolve_format(Some(TreeFormat::Text), TreeFormat::Compact),
+        TreeFormat::Text
+    );
+    assert_eq!(resolve_format(None, TreeFormat::Text), TreeFormat::Text);
+}
+
+#[test]
 fn an_out_of_range_target_is_refused_not_silently_ignored() {
     // An action id above u32::MAX cannot name a node. Rendering the whole page
     // in that case would answer a scoped request with an unscoped tree and no

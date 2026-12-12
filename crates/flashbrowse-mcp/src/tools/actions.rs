@@ -31,6 +31,11 @@ pub(super) async fn call_fill_form(
         ));
     };
     session.set_snapshot_options(options);
+    // The scope is refused before a single field is filled: a failed fill
+    // still types into the page, so the caller has to know nothing ran.
+    if let Some(refusal) = refuse_unknown_scope(session, options) {
+        return Ok(refusal);
+    }
     // A selector or a role and a name is resolved before anything is
     // filled: it needs a fresh tree, and the tree has to be the one the
     // other action ids belong to.
@@ -135,14 +140,8 @@ pub(super) async fn call_act(
     // the side effect would either lose the scope or report a failure for an
     // action that did happen: an agent reads that error as "the click did not
     // happen" and clicks again, and a form submit runs twice.
-    if let Some(scope) = options.target {
-        if !session.action_map().contains_key(&scope) {
-            return Ok(ToolResult::error(format!(
-                "target [{}] is not an action id in the current tree. Nothing was done. \
-                 Re-read the tree with browser_snapshot and use an id from it.",
-                scope
-            )));
-        }
+    if let Some(refusal) = refuse_unknown_scope(session, options) {
+        return Ok(refusal);
     }
     let resolved_action_id = resolved.as_ref().map(|resolved| resolved.action_id);
     let require_action_id = || {
@@ -306,6 +305,9 @@ pub(super) async fn call_snapshot(
         ));
     };
     session.set_snapshot_options(options);
+    if let Some(refusal) = refuse_unknown_scope(session, options) {
+        return Ok(refusal);
+    }
     match session.rebuild_tree().await {
         Ok(tree) => {
             let meta = session.snapshot_meta();
@@ -333,7 +335,7 @@ pub(super) async fn filename_result(
     match super::files::write_tree_file(&config.base, &filename, &tree).await {
         Ok(summary) => {
             let mut text = summary;
-            if !options.is_default() {
+            if options != default_snapshot_options() {
                 text.push('\n');
                 text.push_str(&snapshot_report(meta));
             }
@@ -501,6 +503,13 @@ pub(super) async fn call_mouse(
         ));
     };
     session.set_snapshot_options(options);
+    // A coordinate click has no action id of its own, so the scope is the
+    // only thing that can be stale here. It is refused before the pointer
+    // moves: a click that lands and then answers with an error reads as a
+    // click that did not happen.
+    if let Some(refusal) = refuse_unknown_scope(session, options) {
+        return Ok(refusal);
+    }
 
     // A coordinate click can open a popup or raise a dialog, exactly like a
     // click on an action id. The opener and the tabs that existed before the

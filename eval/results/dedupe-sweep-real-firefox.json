@@ -1,12 +1,12 @@
 {
   "engine": "firefox",
-  "binary": "./target/release/flashbrowse",
-  "urlList": "eval/urls/real-public.txt",
+  "binary": "/home/user/.capy/work/fbscratch/target/release/flashbrowse",
+  "urlList": "/home/user/.capy/work/fbscratch/eval/urls/real-public.txt",
   "totals": {
     "pages": 19,
-    "ok": 15,
+    "ok": 14,
     "defects": 0,
-    "skipped": 4
+    "skipped": 5
   },
   "results": [
     {
@@ -31,8 +31,8 @@
     },
     {
       "url": "https://news.ycombinator.com",
-      "status": "ok",
-      "removedDuplicates": 0
+      "status": "unstable",
+      "reason": "page content changed between two renders"
     },
     {
       "url": "https://www.rust-lang.org",
@@ -47,7 +47,7 @@
     {
       "url": "https://httpbin.org/forms/post",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 2
     },
     {
       "url": "https://the-internet.herokuapp.com/login",
@@ -97,12 +97,12 @@
     {
       "url": "https://httpstat.us/200",
       "status": "skipped",
-      "reason": "Command failed: ./target/release/flashbrowse dump https://httpstat.us/200 --format axtree"
+      "reason": "Command failed: /home/user/.capy/work/fbscratch/target/release/flashbrowse dump https://httpstat.us/200 --format axtree-nested"
     },
     {
       "url": "https://httpstat.us/500",
       "status": "skipped",
-      "reason": "Command failed: ./target/release/flashbrowse dump https://httpstat.us/500 --format axtree"
+      "reason": "Command failed: /home/user/.capy/work/fbscratch/target/release/flashbrowse dump https://httpstat.us/500 --format axtree-nested"
     }
   ]
 }

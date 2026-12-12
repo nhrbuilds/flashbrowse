@@ -174,29 +174,16 @@ fn role_code(role: &str, level: Option<u32>) -> String {
     code.to_string()
 }
 
-/// Base36 action identifier, so a session that has handed out a few thousand
-/// IDs spends three characters instead of five.
-fn base36(mut value: u32) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if value == 0 {
-        return "0".to_string();
-    }
-    let mut out: Vec<u8> = Vec::with_capacity(7);
-    while value > 0 {
-        let digit = usize::try_from(value % 36).unwrap_or(0);
-        out.push(DIGITS.get(digit).copied().unwrap_or(b'0'));
-        value /= 36;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_else(|_| "0".to_string())
-}
-
 /// One semantic node as a compact line: `<code> [#id] <name>[ (<extras>)]`.
+///
+/// The id is the decimal action id, the same number `target` and every action
+/// parameter take. It used to be written in base36, which made `#10` mean
+/// thirty-six to the renderer and ten to `act`.
 fn format_node_compact(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<String> {
     let name = n.name.trim();
     let code = role_code(&n.role, n.level);
     let id = match n.action_id {
-        Some(id) => format!("#{} ", base36(id)),
+        Some(id) => format!("#{id} "),
         None => String::new(),
     };
     let geometry_text = n
@@ -520,16 +507,19 @@ mod tests {
     }
 
     #[test]
-    fn compact_writes_a_header_codes_and_base36_ids() {
+    fn compact_writes_a_header_codes_and_decimal_ids() {
         let options = crate::tree::snapshot::SnapshotOptions {
             format: crate::tree::snapshot::TreeFormat::Compact,
             ..Default::default()
         };
         let mut heading = sn(None, "heading", "Install");
         heading.level = Some(2);
+        // 10 and 36 are the two ids the old base36 spelling collided with:
+        // `#a` was 10 and `#10` was 36, while `act` reads both as decimal.
         let nodes = vec![
             heading,
             sn(Some(1), "link", "Docs"),
+            sn(Some(10), "link", "Tenth"),
             sn(Some(36), "button", "Go"),
             sn(None, "text", "Body copy"),
         ];
@@ -542,8 +532,9 @@ mod tests {
         );
         assert!(text.contains("\nh2 Install\n"), "{text}");
         assert!(text.contains("\na #1 Docs\n"), "{text}");
-        // 36 is `10` in base36, so the id costs two characters.
-        assert!(text.contains("\nb #10 Go\n"), "{text}");
+        // The id is the decimal one `act` takes, never a re-encoding of it.
+        assert!(text.contains("\na #10 Tenth\n"), "{text}");
+        assert!(text.contains("\nb #36 Go\n"), "{text}");
         assert!(text.contains("\nt Body copy\n"), "{text}");
         assert!(
             !text.contains("Title:"),
