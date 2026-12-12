@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>flashbrowse fixture - buttons with nested labels</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 2rem; }
+      .bar { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+      button { padding: 0.4rem 0.9rem; }
+      .icon { font-size: 0.9rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Toolbar</h1>
+    <div class="bar" role="toolbar" aria-label="Search tools">
+      <button type="button" aria-label="Search or jump to, type / to search">
+        <span class="icon"><span>Search</span></span>
+      </button>
+      <button type="button" aria-label="Open the main menu">
+        <span class="icon"><span>Menu</span></span>
+      </button>
+      <button type="button" aria-label="Show notifications">
+        <span class="icon"><span>Bell</span></span>
+      </button>
+    </div>
+    <p>
+      <button type="button">Save draft</button>
+      <button type="button">Publish</button>
+    </p>
+    <p><a href="index.html">Back to the index</a></p>
+  </body>
+</html>

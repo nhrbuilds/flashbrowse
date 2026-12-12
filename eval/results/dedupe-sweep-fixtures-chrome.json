@@ -1,0 +1,83 @@
+{
+  "engine": "chrome",
+  "binary": "./target/release/flashbrowse",
+  "urlList": "eval/urls/fixtures-local.txt",
+  "totals": {
+    "pages": 14,
+    "ok": 14,
+    "defects": 0,
+    "skipped": 0
+  },
+  "results": [
+    {
+      "url": "http://127.0.0.1:8099/index.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/forms.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/table.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/a11y.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/unicode.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/shadow.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/frames.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/spatial.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/heavy-table.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/many-buttons.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/modal-dialog.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/nested-depth.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/contenteditable.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/lazy-tabs.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    }
+  ]
+}

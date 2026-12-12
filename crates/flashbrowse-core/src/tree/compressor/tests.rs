@@ -139,13 +139,25 @@ fn full_mode_still_bails_on_duplicate_inlinetextbox() {
     let noise_b = node("2", "inlinetextbox", "Press", None);
     let input = vec![button, noise_a, noise_b];
 
-    let (_, pruned_actions) = compress_with_options(&input, CompressOptions { prune: true });
+    let (_, pruned_actions) = compress_with_options(
+        &input,
+        CompressOptions {
+            prune: true,
+            dedupe: true,
+        },
+    );
     assert!(
         !pruned_actions.is_empty(),
         "pruned mode drops InlineTextBox, so the duplicate is harmless"
     );
 
-    let (_, full_actions) = compress_with_options(&input, CompressOptions { prune: false });
+    let (_, full_actions) = compress_with_options(
+        &input,
+        CompressOptions {
+            prune: false,
+            dedupe: true,
+        },
+    );
     assert!(
         full_actions.is_empty(),
         "full mode renders InlineTextBox, so the duplicate must still bail"
@@ -201,7 +213,7 @@ fn full_tree_is_a_superset_of_pruned_nodes() {
     let label = node("3", "statictext", "Search:", None);
     let link_text = node("4", "statictext", "Guidelines", None);
     let nodes = [cell, link, label, link_text];
-    let (pruned, _) = super::compress_pruned(&nodes);
+    let (pruned, _) = super::compress_pruned(&nodes, true);
     let (full, _) = super::compress_full(&nodes);
     assert!(
         full.len() >= pruned.len(),
@@ -689,4 +701,57 @@ fn a_name_that_repeats_nothing_is_left_alone() {
     let label = node("1", "button", "Save changes", Some(10));
     let (out, _map) = compress(&[label]);
     assert_eq!(out[0].name, "Save changes");
+}
+
+#[test]
+fn inline_code_inside_a_paragraph_is_not_rendered_twice() {
+    // paragraph "Install with --flag now" owns the text through a nested
+    // inline element, so the StaticText run inside that element used to be
+    // emitted a second time as its own line. The paragraph line carries the
+    // words in document order; the repeat is what must go.
+    let nodes = vec![
+        with_children(node("1", "rootwebarea", "page", None), &["2"]),
+        with_children(node("2", "paragraph", "", None), &["3", "4"]),
+        node("3", "statictext", "Install with", None),
+        with_children(node("4", "generic", "", None), &["5"]),
+        node("5", "statictext", "--flag", None),
+    ];
+    let (out, _) = compress(&nodes);
+    let joined: Vec<&str> = out.iter().map(|n| n.name.as_str()).collect();
+    assert!(
+        joined
+            .iter()
+            .any(|name| name.contains("Install with --flag")),
+        "the paragraph line must carry the whole run: {joined:?}"
+    );
+    let occurrences = out.iter().filter(|n| n.name.contains("--flag")).count();
+    assert_eq!(occurrences, 1, "inline code rendered twice: {joined:?}");
+}
+
+#[test]
+fn a_control_label_inside_a_nested_span_is_not_rendered_twice() {
+    // A button whose accessible name already says what it does, with its
+    // visible label one level deeper than a direct StaticText child.
+    let nodes = vec![
+        with_children(node("1", "rootwebarea", "page", None), &["2"]),
+        with_children(
+            node(
+                "2",
+                "button",
+                "Search or jump to, type / to search",
+                Some(7),
+            ),
+            &["3"],
+        ),
+        with_children(node("3", "generic", "", None), &["4"]),
+        node("4", "statictext", "Search", None),
+    ];
+    let (out, _) = compress(&nodes);
+    let names: Vec<&str> = out.iter().map(|n| n.name.as_str()).collect();
+    let occurrences = out.iter().filter(|n| n.name == "Search").count();
+    assert_eq!(occurrences, 0, "button label rendered twice: {names:?}");
+    assert!(
+        out.iter().any(|n| n.name.contains("Search or jump to")),
+        "the button keeps its own name: {names:?}"
+    );
 }

@@ -224,3 +224,98 @@ async fn a_depth_limit_reports_the_omissions() {
         "the omitted text cannot outnumber the omitted nodes:\n{text}"
     );
 }
+
+// ---------------------------------------------------- target on a live action
+
+/// A `target` that is not in the current tree must fail *before* the action
+/// runs, and the message must say that nothing was done.
+///
+/// Regression for the reviewer's B3: the scope was checked after the click, so
+/// the click happened and the tool reported an error anyway. An agent reads
+/// that as "the click did not happen" and clicks again, and a form submit or a
+/// purchase runs twice.
+#[tokio::test]
+async fn a_stale_target_refuses_the_action_before_it_runs() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let handle = handle();
+    let config = SessionConfig::default();
+    call_tool(
+        "browser_open",
+        &serde_json::json!({ "url": url }),
+        &handle,
+        &config,
+    )
+    .await
+    .expect("open");
+
+    // 99999 is not an id in any tree this page produces.
+    let result = call_tool(
+        "browser_act",
+        &serde_json::json!({ "action": "click", "action_id": 1, "target": 99999 }),
+        &handle,
+        &config,
+    )
+    .await
+    .expect("act");
+    let text = text_of(&result);
+    assert!(
+        result.is_error == Some(true),
+        "a target that is not in the tree must be an error:\n{text}"
+    );
+    assert!(
+        text.contains("Nothing was done"),
+        "the message must say the action did not run:\n{text}"
+    );
+    assert!(
+        !text.contains("is not in the current action map"),
+        "the old message was indistinguishable from a stale click:\n{text}"
+    );
+}
+
+/// Clicking a link that navigates, while scoping the result to that link's own
+/// id, must succeed and return the new page. The action ran; the scope cannot
+/// survive a navigation, and that is not a failure.
+#[tokio::test]
+async fn a_target_that_the_action_removed_is_not_a_failure() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let handle = handle();
+    let config = SessionConfig::default();
+    let opened = call_tool(
+        "browser_open",
+        &serde_json::json!({ "url": url }),
+        &handle,
+        &config,
+    )
+    .await
+    .expect("open");
+    let tree = text_of(&opened);
+    // The button is the only control the fixture serves.
+    let id = tree
+        .lines()
+        .find_map(|line| {
+            let rest = line.split("[1]").nth(1)?;
+            let _ = rest;
+            Some(1u32)
+        })
+        .unwrap_or(1);
+
+    let result = call_tool(
+        "browser_act",
+        &serde_json::json!({ "action": "click", "action_id": id, "target": id }),
+        &handle,
+        &config,
+    )
+    .await
+    .expect("act");
+    let text = text_of(&result);
+    assert!(
+        result.is_error != Some(true),
+        "an action that ran must not report an error because its scope went away:\n{text}"
+    );
+}

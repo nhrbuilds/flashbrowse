@@ -4,6 +4,112 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-10
+
+A smaller tree for the same page. The default `text` grammar is unchanged: the
+same `Title:`/`URL:` header and the same `Role: "name"` lines, so a consumer
+that parses `Text: ...` / `[3] Link: "..."` keeps working. What changes is
+that a line the compressor used to print twice now prints once. No visible
+string is lost: the token gate proves every visible string still appears
+exactly once, with no new duplicate. On the fixture corpus the tree costs 370
+fewer cl100k_base tokens than 1.8.2 for the same visible text, from duplicate
+removal alone; the opt-in `compact` grammar cuts a further 13 percent.
+
+### Added
+- **A compact tree grammar, opt-in.** `--tree-format compact` (or
+  `FLASHBROWSE_TREE_FORMAT=compact`, or `tree_format: "compact"` on an MCP
+  tree tool) writes the same nodes, in the same order, with the same action
+  ids and states, as role codes, base36 identifiers and a one-space indent
+  behind a single `# fb2 | url | title` header. On the eight published
+  comparison pages it spends about 13 percent fewer tokens for the same
+  content; on the test fixture corpus the saving is 9 percent. The default
+  stays `text`, so nothing a current consumer reads changes. The grammar is
+  specified in `docs/format-v2.md`.
+- **`browser_snapshot` (MCP).** A "read the page again, do not act on it"
+  tool, with the same `geometry`, `max_depth`, `tree_format` and `target`
+  arguments a snapshot takes. It is the tool to reach for after a page
+  changed on its own, and a default call returns exactly the tree
+  `browser_open` returns.
+- **Subtree targeting.** `--target <id>` on `open` and `dump`, and
+  `target` on the MCP tree tools, render one action id and its descendants
+  instead of the whole page, with one line per ancestor above it. The output
+  states how many lines fell outside the scope, and an id the current tree
+  does not have is an explicit failure, never an empty tree: the CLI exits
+  non-zero without writing the `--out` file, and an MCP call returns an
+  error. A page-wide tree of an article costs tens of thousands of tokens
+  when the caller needs one region.
+- **Snapshot to file.** `--out <path>` on `open` and `dump`, and
+  `filename` on MCP `browser_open` and `browser_snapshot`, write the tree
+  whole and unrelated to context, and answer with one summary line (where it
+  went, bytes, lines, action ids). A 50k-token tree then costs one line of
+  context. The MCP file lands in the `trees` directory under the file root,
+  and a name with a path separator is refused before the page is read.
+- **A token gate.** `eval/token-gate.mjs` renders every fixture through one
+  `dump --format fidelity` call, tokenizes the tree with two real tokenizers,
+  and fails the build on a missing visible string, on a duplicate string the
+  recorded baseline did not have, or on a token regression.
+
+### Changed
+- **An MCP argument a tool cannot use is refused, never defaulted or cut.**
+  This can break a caller that relied on the old leniency. A wrong type, an
+  out-of-range number and an unknown enum member are refused as invalid
+  params (`-32602`) before a browser is touched, and the message names the
+  key and what was sent (`'status' must be at least 100 and at most 599,
+  got 999`); a credential or a typed value (`password`, `username`,
+  `http_auth`, `value`, `headers`) is described by its JSON type only. The
+  values refused now that 1.8.2 accepted:
+  - `timeout_ms` above the ceiling the tool used to cut it to:
+    `browser_screenshot` and `browser_pdf` above 60000, `browser_downloads`
+    above 20000, `browser_wait_for` above 30000. A value below the floor
+    (500, 100) is still raised to it, as the descriptions say.
+  - `browser_emulate` `max_touch_points` above 10.
+  - `browser_open` `http_auth` that is not an object holding a non-empty
+    string `username` and `password`. An `http_auth` string or array was
+    ignored and the page opened without credentials; a number in either
+    field was read as an empty string and refused only after the browser
+    had started.
+  - `browser_verify` `regex` that is not a boolean on a `text_visible` check
+    or not a pattern string on a `value` check. A pattern string on a text
+    check was read as `false` and the text matched literally.
+  The viewport, device scale factor, latitude, longitude, accuracy, HTTP
+  status and permission name limits the handlers already enforced are now
+  declared in `tools/list` (`minimum`, `maximum`, `exclusiveMinimum`,
+  `enum`), so a caller can read them, and they are refused before the
+  session is locked. `browser_emulate` reads every argument before it
+  changes anything, so a refused `touch` no longer arrives after the
+  viewport was applied. A `null` for an optional key reads as absent, so
+  `browser_act` `fill` or `select` with `value: null` is refused as missing
+  instead of filling an empty string, and a `browser_emulate` call whose
+  only knob is `null` answers "emulation unchanged" instead of "emulation
+  updated". `browser_emulate` still refuses a `null` object knob or `touch`
+  by name.
+  The wording of the refusals changed: `'arguments.geometry' must be
+  boolean` is now `'geometry' must be a boolean, got a string "yes"`.
+- **`browser_open` declares `http_auth`.** The argument (new in 1.8.2) was
+  read by the handler but missing from `tools/list`, so no caller could
+  discover it and validation never saw it.
+- **A tool handler can only read an argument its schema declares.** Every
+  read goes through one accessor that refuses an undeclared key: a debug
+  build panics and a release build fails the call with an internal error
+  naming the tool and the key. A key a handler reads can no longer be
+  invisible to `tools/list` and to validation.
+
+### Fixed
+- **Text an ancestor's line already carries is written once.** The compressor
+  builds a parent's name from its descendants (a paragraph from its inline
+  code, a list item from its text, a button from its label), and those
+  descendants were then rendered again on their own lines, so the same
+  sentence appeared twice. A pre-pass now marks text an emitted ancestor's
+  line already contains, and a post-pass drops a plain text line whose words
+  an emitted ancestor already prints. Actionable lines are never touched, so
+  every action id keeps working; the rule removes a duplicate, never the only
+  copy. On github.com/nhrbuilds/flashbrowse 222 lines were repeats, on
+  theguardian.com 177, on react.dev 168.
+- **A `tree_format` the renderer does not know is refused.** An MCP caller
+  that sent a misspelled grammar was silently handed the default `text` tree;
+  it now gets an invalid-params error that names the value and the two
+  spellings it accepts.
+
 ## [1.8.2] - 2026-12-09
 
 ### Added
