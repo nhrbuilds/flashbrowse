@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>flashbrowse fixture - inline code in prose</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 2rem; line-height: 1.6; max-width: 46rem; }
+      code { background: #f2f2f2; padding: 0.1rem 0.25rem; border-radius: 3px; }
+      li { margin: 0.4rem 0; }
+    </style>
+  </head>
+  <body>
+    <h1>Environment variables</h1>
+    <p>
+      Every global flag accepts an environment variable. Set
+      <code>FLASHBROWSE_ENGINE</code> to <code>firefox</code> to drive Firefox,
+      and <code>FLASHBROWSE_NO_SANDBOX</code> to start Chrome inside a container.
+      The same switch is <code>--no-sandbox</code> on the command line.
+    </p>
+    <ul>
+      <li>Point at a binary with <code>--chrome-path</code> or <code>CHROME_PATH</code>.</li>
+      <li>Select a build with <code>--chrome-variant</code>, which takes <code>shell</code> or <code>full</code>.</li>
+      <li>Keep logs parseable with <code>--log-format json</code>.</li>
+    </ul>
+    <p>
+      The managed build lives under <code>~/.cache/flashbrowse/chrome</code> and
+      is installed once by <code>flashbrowse setup</code>.
+    </p>
+    <p><a href="index.html">Back to the index</a></p>
+  </body>
+</html>

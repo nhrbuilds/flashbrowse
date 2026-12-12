@@ -1086,6 +1086,22 @@ pub struct EngineSession {
     snapshot_options: SnapshotOptions,
     /// What the last tree-returning operation measured and left out.
     snapshot_meta: SnapshotMeta,
+    /// Set when a `target` scope survived an operation that changed the page.
+    ///
+    /// A `target` is resolved before a side-effecting call runs, and action
+    /// ids are positional: after the page changes, the same number can name a
+    /// different element. Comparing the identity captured before the call
+    /// against the tree the call returns turns a silent wrong-region render
+    /// into a stated fact.
+    target_identity: Option<TargetIdentity>,
+}
+
+/// What a `target` named in the tree it was resolved against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetIdentity {
+    pub action_id: u32,
+    pub role: String,
+    pub name: String,
 }
 
 enum SessionBackend {

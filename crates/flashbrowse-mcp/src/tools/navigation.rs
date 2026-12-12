@@ -5,15 +5,27 @@ use flashbrowse_core::observability_session::{
 use flashbrowse_core::url_norm::ALLOW_FILE_ENV;
 
 pub(super) async fn call_navigate(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
-    let ignore_cache = arg_bool(arguments, "ignore_cache");
-    let options = arg_snapshot_options(arguments);
+    let ignore_cache = arg_bool(arguments, "ignore_cache")?;
+    let options = arg_snapshot_options(arguments)?;
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
+    // Validate the scope before navigating. Ids do not survive a navigation, so
+    // a target checked only afterwards reports failure for a navigation that
+    // already happened, and an agent retries it.
+    if let Some(scope) = options.target {
+        if !session.action_map().contains_key(&scope) {
+            return Ok(ToolResult::error(format!(
+                "target [{}] is not an action id in the current tree. Nothing was done. \
+                 Re-read the tree with browser_snapshot and use an id from it.",
+                scope
+            )));
+        }
+    }
     let res = match action.as_str() {
         "back" => session.back().await,
         "forward" => session.forward().await,
@@ -34,17 +46,14 @@ pub(super) async fn call_navigate(
 }
 
 pub(super) async fn call_wait_for(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
-    let text = arg_opt_string(arguments, "text");
-    let selector = arg_opt_string(arguments, "selector");
-    let url = arg_opt_string(arguments, "url");
-    let network_idle_ms = arguments.get("network_idle_ms").and_then(|v| v.as_u64());
-    let timeout_ms = arguments
-        .get("timeout_ms")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(10_000);
+    let text = arg_opt_string(arguments, "text")?;
+    let selector = arg_opt_string(arguments, "selector")?;
+    let url = arg_opt_string(arguments, "url")?;
+    let network_idle_ms = arg_opt_u64(arguments, "network_idle_ms")?;
+    let timeout_ms = arg_opt_u64(arguments, "timeout_ms")?.unwrap_or(10_000);
 
     let provided = [
         text.is_some(),
@@ -73,7 +82,7 @@ pub(super) async fn call_wait_for(
         }
     };
 
-    let options = arg_snapshot_options(arguments);
+    let options = arg_snapshot_options(arguments)?;
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
@@ -86,11 +95,11 @@ pub(super) async fn call_wait_for(
 }
 
 pub(super) async fn call_console(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
-    let action = arg_opt_string(arguments, "action").unwrap_or_else(|| "list".to_string());
-    let level = arg_opt_string(arguments, "level");
+    let action = arg_opt_string(arguments, "action")?.unwrap_or_else(|| "list".to_string());
+    let level = arg_opt_string(arguments, "level")?;
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     match action.as_str() {
@@ -125,15 +134,15 @@ pub(super) async fn call_console(
 }
 
 pub(super) async fn call_network(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
-    let action = arg_opt_string(arguments, "action").unwrap_or_else(|| "list".to_string());
+    let action = arg_opt_string(arguments, "action")?.unwrap_or_else(|| "list".to_string());
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     match action.as_str() {
         "list" => {
-            let failed_only = arg_bool(arguments, "failed_only");
+            let failed_only = arg_bool(arguments, "failed_only")?;
             let entries = session.network_entries(failed_only);
             let json =
                 serde_json::to_string(&entries).map_err(|e| McpError::Internal(e.to_string()))?;
@@ -158,12 +167,9 @@ pub(super) async fn call_network(
             Ok(ToolResult::text("network log cleared".to_string()))
         }
         "set_headers" => {
-            let obj = arguments
-                .get("headers")
-                .and_then(Value::as_object)
-                .ok_or_else(|| {
-                    McpError::InvalidParams("set_headers requires 'headers' object".to_string())
-                })?;
+            let obj = arguments.map("headers")?.ok_or_else(|| {
+                McpError::InvalidParams("set_headers requires 'headers' object".to_string())
+            })?;
             let mut map = std::collections::HashMap::with_capacity(obj.len());
             for (k, v) in obj {
                 let s = v.as_str().ok_or_else(|| {
@@ -202,10 +208,10 @@ pub(super) async fn call_network(
 }
 
 pub(super) async fn call_route(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
-    let action = arg_opt_string(arguments, "action").unwrap_or_else(|| "list".to_string());
+    let action = arg_opt_string(arguments, "action")?.unwrap_or_else(|| "list".to_string());
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     match action.as_str() {
@@ -216,20 +222,18 @@ pub(super) async fn call_route(
                     "url_pattern must not be empty".to_string(),
                 ));
             }
-            let status = match arguments.get("status") {
+            let status = match arg_opt_u64(arguments, "status")? {
                 None => 200,
-                Some(v) => v
-                    .as_u64()
-                    .and_then(|n| u16::try_from(n).ok())
-                    .filter(|&code| (100..=599).contains(&code))
+                Some(n) => u16::try_from(n)
+                    .ok()
+                    .filter(|code| (100..=599).contains(code))
                     .ok_or_else(|| {
-                        McpError::InvalidParams(
-                            "route 'status' must be an HTTP status integer in 100..=599"
-                                .to_string(),
-                        )
+                        McpError::InvalidParams(format!(
+                            "route 'status' must be an HTTP status integer in 100..=599, got {n}"
+                        ))
                     })?,
             };
-            let content_type = arg_opt_string(arguments, "content_type")
+            let content_type = arg_opt_string(arguments, "content_type")?
                 .unwrap_or_else(|| "application/json".to_string());
             let content_type = content_type.trim().to_string();
             if content_type.is_empty()
@@ -241,8 +245,8 @@ pub(super) async fn call_route(
                         .to_string(),
                 ));
             }
-            let body = arg_opt_string(arguments, "body").unwrap_or_default();
-            let abort = arg_bool(arguments, "abort");
+            let body = arg_opt_string(arguments, "body")?.unwrap_or_default();
+            let abort = arg_bool(arguments, "abort")?;
             let rule = RouteRule {
                 url_pattern,
                 status,
@@ -272,11 +276,11 @@ pub(super) async fn call_route(
 }
 
 pub(super) async fn call_contexts(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
-    let action = arg_opt_string(arguments, "action").unwrap_or_else(|| "list".to_string());
+    let action = arg_opt_string(arguments, "action")?.unwrap_or_else(|| "list".to_string());
     match action.as_str() {
         "list" => {
             let guard = handle.lock().await;
@@ -401,11 +405,8 @@ const EMULATE_KEYS: &[&str] = &[
 ];
 
 /// Refuse a key `browser_emulate` does not know.
-fn refuse_unknown_emulate_keys(arguments: &Value) -> Result<(), McpError> {
-    let Some(map) = arguments.as_object() else {
-        return Ok(());
-    };
-    for key in map.keys() {
+fn refuse_unknown_emulate_keys(arguments: &Args) -> Result<(), McpError> {
+    for key in arguments.sent_keys() {
         if !EMULATE_KEYS.contains(&key.as_str()) {
             return Err(McpError::InvalidParams(format!(
                 "unknown key '{key}': browser_emulate takes {}",
@@ -414,27 +415,6 @@ fn refuse_unknown_emulate_keys(arguments: &Value) -> Result<(), McpError> {
         }
     }
     Ok(())
-}
-
-/// The object a key holds.
-///
-/// A key that is absent means "leave this alone". A key that is present and
-/// null is not the same thing: the caller named the knob, so a null is a
-/// mistake worth naming instead of a silent no-op.
-fn arg_object<'a>(
-    arguments: &'a Value,
-    key: &str,
-) -> Result<Option<&'a serde_json::Map<String, Value>>, McpError> {
-    match arguments.get(key) {
-        None => Ok(None),
-        Some(Value::Object(map)) => Ok(Some(map)),
-        Some(Value::Null) => Err(McpError::InvalidParams(format!(
-            "'{key}' must be an object; omit the key instead of passing null"
-        ))),
-        Some(_) => Err(McpError::InvalidParams(format!(
-            "'{key}' must be an object"
-        ))),
-    }
 }
 
 /// A readable message for a permission grant the browser refused.
@@ -452,8 +432,8 @@ fn permission_error_text(_raw: &str, origin: Option<&str>, grants: &[String]) ->
     format!("the browser refused the grant of {names} for {target}")
 }
 
-fn arg_color_scheme(arguments: &Value) -> Result<Option<ColorScheme>, McpError> {
-    let Some(raw) = arguments.get("color_scheme").and_then(Value::as_str) else {
+fn arg_color_scheme(arguments: &Args) -> Result<Option<ColorScheme>, McpError> {
+    let Some(raw) = arg_opt_string(arguments, "color_scheme")? else {
         return Ok(None);
     };
     match raw.to_ascii_lowercase().as_str() {
@@ -467,8 +447,8 @@ fn arg_color_scheme(arguments: &Value) -> Result<Option<ColorScheme>, McpError> 
 }
 
 /// The reduced motion values the tool accepts.
-fn arg_reduced_motion(arguments: &Value) -> Result<Option<ReducedMotion>, McpError> {
-    let Some(raw) = arguments.get("reduced_motion").and_then(Value::as_str) else {
+fn arg_reduced_motion(arguments: &Args) -> Result<Option<ReducedMotion>, McpError> {
+    let Some(raw) = arg_opt_string(arguments, "reduced_motion")? else {
         return Ok(None);
     };
     match raw.to_ascii_lowercase().as_str() {
@@ -481,8 +461,8 @@ fn arg_reduced_motion(arguments: &Value) -> Result<Option<ReducedMotion>, McpErr
 }
 
 /// The forced colors values the tool accepts.
-fn arg_forced_colors(arguments: &Value) -> Result<Option<ForcedColors>, McpError> {
-    let Some(raw) = arguments.get("forced_colors").and_then(Value::as_str) else {
+fn arg_forced_colors(arguments: &Args) -> Result<Option<ForcedColors>, McpError> {
+    let Some(raw) = arg_opt_string(arguments, "forced_colors")? else {
         return Ok(None);
     };
     match raw.to_ascii_lowercase().as_str() {
@@ -499,9 +479,9 @@ fn arg_forced_colors(arguments: &Value) -> Result<Option<ForcedColors>, McpError
 /// `max_touch_points` only means something when touch is named in the same
 /// call, and a number the browser cannot hold is refused instead of being
 /// quietly replaced by 1.
-fn arg_touch(arguments: &Value) -> Result<Option<TouchEmulation>, McpError> {
-    let touch = arguments.get("touch");
-    let max_touch_points = arguments.get("max_touch_points");
+fn arg_touch(arguments: &Args) -> Result<Option<TouchEmulation>, McpError> {
+    let touch = arguments.get("touch")?;
+    let max_touch_points = arguments.get("max_touch_points")?;
     if touch.is_none() && max_touch_points.is_none() {
         return Ok(None);
     }
@@ -511,10 +491,14 @@ fn arg_touch(arguments: &Value) -> Result<Option<TouchEmulation>, McpError> {
                 .to_string(),
         ));
     }
-    let Some(enabled) = touch.and_then(Value::as_bool) else {
-        return Err(McpError::InvalidParams(
-            "'touch' must be true or false".to_string(),
-        ));
+    let enabled = match touch {
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(other) => return Err(arguments.wrong_type("touch", "true or false", other)),
+        None => {
+            return Err(McpError::InvalidParams(
+                "'touch' must be true or false".to_string(),
+            ))
+        }
     };
     let points = match max_touch_points {
         None => 1,
@@ -546,42 +530,20 @@ fn arg_touch(arguments: &Value) -> Result<Option<TouchEmulation>, McpError> {
     }))
 }
 pub(super) async fn call_emulate(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     refuse_unknown_emulate_keys(arguments)?;
-    let mut guard = handle.lock().await;
-    let session = require_session(&mut guard)?;
-    let viewport = if let Some(vp) = arg_object(arguments, "viewport")? {
-        let width = vp
-            .get("width")
-            .and_then(Value::as_i64)
-            .and_then(|n| i32::try_from(n).ok())
-            .filter(|&w| (1..=16_384).contains(&w))
-            .ok_or_else(|| {
-                McpError::InvalidParams("viewport.width must be an integer in 1..=16384".into())
-            })?;
-        let height = vp
-            .get("height")
-            .and_then(Value::as_i64)
-            .and_then(|n| i32::try_from(n).ok())
-            .filter(|&h| (1..=16_384).contains(&h))
-            .ok_or_else(|| {
-                McpError::InvalidParams("viewport.height must be an integer in 1..=16384".into())
-            })?;
-        let device_scale_factor = vp
-            .get("device_scale_factor")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.0);
-        if !device_scale_factor.is_finite()
-            || device_scale_factor <= 0.0
-            || device_scale_factor > 10.0
-        {
-            return Err(McpError::InvalidParams(
-                "viewport.device_scale_factor must be in (0, 10]".into(),
-            ));
+    let viewport = if let Some(vp) = arguments.object("viewport")? {
+        let width = arg_viewport_side(&vp, "width")?;
+        let height = arg_viewport_side(&vp, "height")?;
+        let device_scale_factor = arg_opt_number(&vp, "device_scale_factor")?.unwrap_or(1.0);
+        if device_scale_factor <= 0.0 || device_scale_factor > 10.0 {
+            return Err(McpError::InvalidParams(format!(
+                "'viewport.device_scale_factor' must be greater than 0 and at most 10, got {device_scale_factor}"
+            )));
         }
-        let mobile = vp.get("mobile").and_then(Value::as_bool).unwrap_or(false);
+        let mobile = arg_bool(&vp, "mobile")?;
         Some(ViewportOptions {
             width,
             height,
@@ -591,26 +553,24 @@ pub(super) async fn call_emulate(
     } else {
         None
     };
-    let geolocation = if let Some(g) = arg_object(arguments, "geolocation")? {
-        let latitude = g
-            .get("latitude")
-            .and_then(Value::as_f64)
-            .filter(|&lat| lat.is_finite() && (-90.0..=90.0).contains(&lat))
-            .ok_or_else(|| {
-                McpError::InvalidParams("geolocation.latitude must be in -90..=90".into())
-            })?;
-        let longitude = g
-            .get("longitude")
-            .and_then(Value::as_f64)
-            .filter(|&lon| lon.is_finite() && (-180.0..=180.0).contains(&lon))
-            .ok_or_else(|| {
-                McpError::InvalidParams("geolocation.longitude must be in -180..=180".into())
-            })?;
-        let accuracy = g.get("accuracy").and_then(Value::as_f64).unwrap_or(10.0);
-        if !accuracy.is_finite() || accuracy < 0.0 {
-            return Err(McpError::InvalidParams(
-                "geolocation.accuracy must be a non-negative finite number".into(),
-            ));
+    let geolocation = if let Some(g) = arguments.object("geolocation")? {
+        let latitude = arg_number(&g, "latitude")?;
+        if !(-90.0..=90.0).contains(&latitude) {
+            return Err(McpError::InvalidParams(format!(
+                "'geolocation.latitude' must be at least -90 and at most 90, got {latitude}"
+            )));
+        }
+        let longitude = arg_number(&g, "longitude")?;
+        if !(-180.0..=180.0).contains(&longitude) {
+            return Err(McpError::InvalidParams(format!(
+                "'geolocation.longitude' must be at least -180 and at most 180, got {longitude}"
+            )));
+        }
+        let accuracy = arg_opt_number(&g, "accuracy")?.unwrap_or(10.0);
+        if accuracy < 0.0 {
+            return Err(McpError::InvalidParams(format!(
+                "'geolocation.accuracy' must be at least 0, got {accuracy}"
+            )));
         }
         Some(GeolocationOptions {
             latitude,
@@ -626,26 +586,19 @@ pub(super) async fn call_emulate(
         locale: arg_locale(arguments, "locale")?,
         geolocation,
     };
-    let permissions = if let Some(perms) = arg_object(arguments, "permissions")? {
-        let origin = perms
-            .get("origin")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+    let permissions = if let Some(perms) = arguments.object("permissions")? {
+        let origin = arg_opt_string(&perms, "origin")?;
         let raw_grants = perms
-            .get("grants")
-            .and_then(Value::as_array)
+            .strings("grants")?
             .ok_or_else(|| McpError::InvalidParams("permissions.grants must be an array".into()))?;
         let mut grants = Vec::with_capacity(raw_grants.len());
-        for entry in raw_grants {
-            let perm = entry.as_str().ok_or_else(|| {
-                McpError::InvalidParams("each permissions.grants entry must be a string".into())
-            })?;
-            if !is_known_permission(perm) {
+        for perm in raw_grants {
+            if !is_known_permission(&perm) {
                 return Err(McpError::InvalidParams(format!(
                     "'{perm}' is not a permission the browser knows"
                 )));
             }
-            grants.push(perm.to_string());
+            grants.push(perm);
         }
         Some((origin, grants))
     } else {
@@ -654,15 +607,23 @@ pub(super) async fn call_emulate(
     // A call that names nothing is not an update. Saying so is the point: an
     // agent that sent an empty call must not read "emulation updated" and
     // believe something changed.
-    let reset_requested = arg_bool(arguments, "reset");
-    let named_knob = EMULATE_KEYS
-        .iter()
-        .any(|key| *key != "reset" && arguments.get(*key).is_some());
+    let reset_requested = arg_bool(arguments, "reset")?;
+    let mut named_knob = false;
+    for key in EMULATE_KEYS.iter().filter(|key| **key != "reset") {
+        named_knob |= arguments.has(key)?;
+    }
     if !named_knob && !reset_requested {
         return Ok(ToolResult::text(
             "emulation unchanged: the call named no override".to_string(),
         ));
     }
+    let color_scheme = arg_color_scheme(arguments)?;
+    let reduced_motion = arg_reduced_motion(arguments)?;
+    let forced_colors = arg_forced_colors(arguments)?;
+    let offline = arg_opt_bool(arguments, "offline")?;
+    let touch = arg_touch(arguments)?;
+    let mut guard = handle.lock().await;
+    let session = require_session(&mut guard)?;
     if reset_requested {
         if let Err(e) = session.reset_emulation().await {
             return Ok(ToolResult::error(e.to_string()));
@@ -708,29 +669,29 @@ note: the effective viewport could not be read back ({error}), so the requested 
     // the value it had. `no-preference` and `none` clear that one override,
     // and `reset` clears all of them.
     let mut media = session.media_emulation().clone();
-    if let Some(scheme) = arg_color_scheme(arguments)? {
+    if let Some(scheme) = color_scheme {
         media.color_scheme = match scheme {
             ColorScheme::Light => Some(ColorScheme::Light),
             ColorScheme::Dark => Some(ColorScheme::Dark),
             ColorScheme::NoPreference => None,
         };
     }
-    if let Some(motion) = arg_reduced_motion(arguments)? {
+    if let Some(motion) = reduced_motion {
         media.reduced_motion = match motion {
             ReducedMotion::Reduce => Some(ReducedMotion::Reduce),
             ReducedMotion::NoPreference => None,
         };
     }
-    if let Some(colors) = arg_forced_colors(arguments)? {
+    if let Some(colors) = forced_colors {
         media.forced_colors = match colors {
             ForcedColors::Active => Some(ForcedColors::Active),
             ForcedColors::None => None,
         };
     }
-    if arguments.get("offline").is_some() {
-        media.offline = arg_bool(arguments, "offline");
+    if let Some(offline) = offline {
+        media.offline = offline;
     }
-    if let Some(touch) = arg_touch(arguments)? {
+    if let Some(touch) = touch {
         media.touch = Some(touch);
     }
     // The state is applied whenever it differs from what the session
@@ -841,14 +802,19 @@ pub(super) fn resolve_mcp_url(raw: &str, allow_file: bool) -> Result<String, Mcp
 }
 
 pub(super) async fn call_open(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let raw = arg_string(arguments, "url")?;
     let url = resolve_mcp_url(&raw, default_config.base.allow_file)?;
     let policy = arg_resource_policy(arguments, default_config)?;
-    let options = arg_snapshot_options(arguments);
+    let options = arg_snapshot_options(arguments)?;
+    let filename = arg_opt_string(arguments, "filename")?;
+    if let Some(name) = &filename {
+        super::files::check_tree_filename(name)?;
+    }
+    let http_auth = arg_http_auth(arguments)?;
     let mut guard = ensure_session(handle, default_config, policy).await?;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
@@ -863,34 +829,64 @@ pub(super) async fn call_open(
         existing_tabs.into_iter().map(|t| t.target_id).collect();
     // An HTTP auth challenge is answered with the credentials the caller
     // gave. They are read here and never written anywhere else.
-    let opened = match arguments.get("http_auth").and_then(Value::as_object) {
-        Some(auth) => {
-            let username = auth
-                .get("username")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let password = auth
-                .get("password")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if username.is_empty() || password.is_empty() {
-                return Ok(ToolResult::error(
-                    "'http_auth' needs a 'username' and a 'password'".to_string(),
-                ));
-            }
-            session.open_with_http_auth(&url, username, password).await
+    let opened = match http_auth {
+        Some((username, password)) => {
+            session
+                .open_with_http_auth(&url, &username, &password)
+                .await
         }
         None => session.open(&url).await,
     };
     let meta = session.snapshot_meta();
-    match opened {
+    let tree = match opened {
         Ok(tree) => match focus_new_popup(session, &opener, &existing, &cfg).await {
-            Ok(Some(popup_tree)) => Ok(tree_result(popup_tree, meta, options)),
-            Ok(None) => Ok(tree_result(tree, meta, options)),
-            Err(e) => Ok(ToolResult::error(e.to_string())),
+            Ok(Some(popup_tree)) => popup_tree,
+            Ok(None) => tree,
+            Err(e) => return Ok(ToolResult::error(e.to_string())),
         },
-        Err(e) => Ok(ToolResult::error(e.to_string())),
+        Err(e) => return Ok(ToolResult::error(e.to_string())),
+    };
+    match filename {
+        Some(name) => {
+            Ok(super::actions::filename_result(name, tree, meta, options, default_config).await)
+        }
+        None => Ok(tree_result(tree, meta, options)),
     }
+}
+
+/// The credentials of `http_auth`, both of them non-empty strings.
+///
+/// The object is checked before the browser is touched, so a call that sent
+/// a number for the password is refused instead of opening the page with an
+/// empty one. Neither value is ever echoed back.
+fn arg_http_auth(arguments: &Args) -> Result<Option<(String, String)>, McpError> {
+    let Some(auth) = arguments.object("http_auth")? else {
+        return Ok(None);
+    };
+    let username = arg_string(&auth, "username")?;
+    let password = arg_string(&auth, "password")?;
+    if username.is_empty() || password.is_empty() {
+        return Err(McpError::InvalidParams(
+            "'http_auth' needs a 'username' and a 'password' that are not empty".to_string(),
+        ));
+    }
+    Ok(Some((username, password)))
+}
+
+/// One side of an emulated viewport, in CSS pixels.
+fn arg_viewport_side(viewport: &Args, key: &str) -> Result<i32, McpError> {
+    let raw = arg_opt_u64(viewport, key)?.ok_or_else(|| {
+        McpError::InvalidParams(format!("missing required '{}'", viewport.name(key)))
+    })?;
+    i32::try_from(raw)
+        .ok()
+        .filter(|side| (1..=16_384).contains(side))
+        .ok_or_else(|| {
+            McpError::InvalidParams(format!(
+                "'{}' must be at least 1 and at most 16384, got {raw}",
+                viewport.name(key)
+            ))
+        })
 }
 
 pub(super) async fn focus_new_popup(
@@ -917,12 +913,12 @@ pub(super) async fn focus_new_popup(
 }
 
 pub(super) async fn call_tabs(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
-    let options = arg_snapshot_options(arguments);
+    let options = arg_snapshot_options(arguments)?;
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
@@ -985,9 +981,13 @@ pub(super) async fn call_tabs(
 
 #[cfg(test)]
 mod tests {
-    use super::{arg_object, arg_touch, permission_error_text, refuse_unknown_emulate_keys};
+    use super::{arg_touch, permission_error_text, refuse_unknown_emulate_keys, Args};
     use crate::protocol::McpError;
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    fn emulate(arguments: &Value) -> Args<'_> {
+        Args::of("browser_emulate", arguments)
+    }
 
     fn message(error: McpError) -> String {
         error.to_string()
@@ -995,15 +995,17 @@ mod tests {
 
     #[test]
     fn an_unknown_key_is_refused() {
-        let error = refuse_unknown_emulate_keys(&json!({"viewort": {"width": 800, "height": 600}}))
-            .expect_err("a key the tool does not know");
+        let error = refuse_unknown_emulate_keys(&emulate(
+            &json!({"viewort": {"width": 800, "height": 600}}),
+        ))
+        .expect_err("a key the tool does not know");
         let text = message(error);
         assert!(text.contains("unknown key 'viewort'"), "{text}");
     }
 
     #[test]
     fn every_known_key_is_accepted() {
-        refuse_unknown_emulate_keys(&json!({
+        refuse_unknown_emulate_keys(&emulate(&json!({
             "viewport": {"width": 800, "height": 600},
             "timezone": "UTC",
             "locale": "en-US",
@@ -1016,7 +1018,7 @@ mod tests {
             "touch": true,
             "max_touch_points": 2,
             "reset": false
-        }))
+        })))
         .expect("every known key");
     }
 
@@ -1024,46 +1026,53 @@ mod tests {
     fn a_null_object_is_a_type_error_and_not_a_silent_no_op() {
         for key in ["viewport", "geolocation", "permissions"] {
             let arguments = json!({ key: null });
-            let error = arg_object(&arguments, key).expect_err("a null is not an object");
+            let error = emulate(&arguments)
+                .object(key)
+                .expect_err("a null is not an object");
             let text = message(error);
             assert!(text.contains("omit the key"), "{text}");
         }
-        assert!(arg_object(&json!({}), "viewport")
+        assert!(emulate(&json!({}))
+            .object("viewport")
             .expect("an absent key")
             .is_none());
     }
 
     #[test]
     fn touch_points_need_touch() {
-        let error =
-            arg_touch(&json!({"max_touch_points": 3})).expect_err("touch points without touch");
+        let error = arg_touch(&emulate(&json!({"max_touch_points": 3})))
+            .expect_err("touch points without touch");
         let text = message(error);
         assert!(text.contains("needs 'touch'"), "{text}");
     }
 
     #[test]
     fn a_touch_point_count_the_browser_cannot_hold_is_refused() {
-        let error = arg_touch(&json!({"touch": true, "max_touch_points": 4294967296u64}))
-            .expect_err("a count that does not fit");
+        let error = arg_touch(&emulate(
+            &json!({"touch": true, "max_touch_points": 4294967296u64}),
+        ))
+        .expect_err("a count that does not fit");
         assert!(
             message(error).contains("4294967295"),
             "the limit must be named"
         );
-        let error = arg_touch(&json!({"touch": true, "max_touch_points": 0}))
+        let error = arg_touch(&emulate(&json!({"touch": true, "max_touch_points": 0})))
             .expect_err("no touch point at all");
         assert!(message(error).contains("at least 1"));
-        let error = arg_touch(&json!({"touch": null})).expect_err("a null touch");
+        let error = arg_touch(&emulate(&json!({"touch": null}))).expect_err("a null touch");
         assert!(message(error).contains("must be true or false"));
     }
 
     #[test]
     fn a_touch_request_is_read_as_asked() {
-        let touch = arg_touch(&json!({"touch": true, "max_touch_points": 5}))
+        let touch = arg_touch(&emulate(&json!({"touch": true, "max_touch_points": 5})))
             .expect("a touch request")
             .expect("touch is named");
         assert!(touch.enabled);
         assert_eq!(touch.max_touch_points, 5);
-        assert!(arg_touch(&json!({})).expect("no touch key").is_none());
+        assert!(arg_touch(&emulate(&json!({})))
+            .expect("no touch key")
+            .is_none());
     }
 
     #[test]

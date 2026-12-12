@@ -2,39 +2,27 @@ use super::*;
 
 /// Parse an optional strictly-positive float (inches). Missing uses `default`;
 /// a present-but-invalid value is an error rather than a silent fallback.
-fn arg_positive_f64(args: &Value, key: &str, default: f64) -> Result<f64, McpError> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(value) => {
-            let n = value
-                .as_f64()
-                .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be a number")))?;
-            if !n.is_finite() || n <= 0.0 {
-                return Err(McpError::InvalidParams(format!(
-                    "'{key}' must be a positive number"
-                )));
-            }
-            Ok(n)
-        }
+fn arg_positive_f64(args: &Args, key: &str, default: f64) -> Result<f64, McpError> {
+    let n = arg_opt_number(args, key)?.unwrap_or(default);
+    if n <= 0.0 {
+        return Err(McpError::InvalidParams(format!(
+            "'{}' must be a positive number, got {n}",
+            args.name(key)
+        )));
     }
+    Ok(n)
 }
 
 /// Parse an optional non-negative float (inches). Missing uses `default`.
-fn arg_non_negative_f64(args: &Value, key: &str, default: f64) -> Result<f64, McpError> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(value) => {
-            let n = value
-                .as_f64()
-                .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be a number")))?;
-            if !n.is_finite() || n < 0.0 {
-                return Err(McpError::InvalidParams(format!(
-                    "'{key}' must be a non-negative number"
-                )));
-            }
-            Ok(n)
-        }
+fn arg_non_negative_f64(args: &Args, key: &str, default: f64) -> Result<f64, McpError> {
+    let n = arg_opt_number(args, key)?.unwrap_or(default);
+    if n < 0.0 {
+        return Err(McpError::InvalidParams(format!(
+            "'{}' must be a non-negative number, got {n}",
+            args.name(key)
+        )));
     }
+    Ok(n)
 }
 
 /// The longest file name the tool accepts.
@@ -74,7 +62,7 @@ pub(super) fn is_windows_reserved_stem(name: &str) -> bool {
 }
 
 pub(super) async fn call_pdf(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
@@ -119,11 +107,8 @@ pub(super) async fn call_pdf(
     }
     let path = pdf_dir.join(format!("{name}.pdf"));
 
-    let scale = arguments
-        .get("scale")
-        .and_then(Value::as_f64)
-        .unwrap_or(1.0);
-    if !scale.is_finite() || !(0.1..=2.0).contains(&scale) {
+    let scale = arg_opt_number(arguments, "scale")?.unwrap_or(1.0);
+    if !(0.1..=2.0).contains(&scale) {
         return Err(McpError::InvalidParams(
             "pdf 'scale' must be a number in 0.1..=2.0".to_string(),
         ));
@@ -146,11 +131,8 @@ pub(super) async fn call_pdf(
         )));
     }
     let opts = PdfExportOptions {
-        landscape: arg_bool(arguments, "landscape"),
-        print_background: arguments
-            .get("print_background")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
+        landscape: arg_bool(arguments, "landscape")?,
+        print_background: arg_bool_or(arguments, "print_background", true)?,
         scale,
         paper_width,
         paper_height,
@@ -158,14 +140,9 @@ pub(super) async fn call_pdf(
         margin_right,
         margin_bottom,
         margin_left,
-        prefer_css_page_size: arg_bool(arguments, "prefer_css_page_size"),
-        prepare_lazy_content: arguments
-            .get("prepare_lazy_content")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        timeout_ms: arguments
-            .get("timeout_ms")
-            .and_then(Value::as_u64)
+        prefer_css_page_size: arg_bool(arguments, "prefer_css_page_size")?,
+        prepare_lazy_content: arg_bool_or(arguments, "prepare_lazy_content", true)?,
+        timeout_ms: arg_opt_u64(arguments, "timeout_ms")?
             .unwrap_or(SCREENSHOT_PREPARE_MS_DEFAULT)
             .clamp(500, SCREENSHOT_PREPARE_MS_MAX),
     };
@@ -245,6 +222,75 @@ pub(super) fn storage_state_path(
         }
     }
     Ok(path)
+}
+
+/// Write a rendered tree to a file named by the caller.
+///
+/// The name is a single component checked like a PDF name: letters, digits,
+/// `-` and `_`, with an optional `.txt`/`.md` extension. The file lands in
+/// `<file root>/trees/`, which is canonicalized and must stay inside the
+/// root, so no `..` or absolute path can escape it. The summary names the
+/// path, the size and the action count, which is all an agent needs in
+/// context while the tree itself sits in the file.
+/// Refuse a tree file name the tool would not write.
+///
+/// The check needs no browser, so a handler runs it before it opens or reads
+/// a page: a bad name then costs nothing.
+pub(super) fn check_tree_filename(filename: &str) -> Result<(), McpError> {
+    let stem = filename
+        .strip_suffix(".txt")
+        .or_else(|| filename.strip_suffix(".md"))
+        .unwrap_or(filename);
+    if stem.is_empty()
+        || !stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || is_windows_reserved_stem(stem)
+    {
+        return Err(McpError::InvalidParams(
+            "'filename' must use only letters, digits, '-' or '_' and not be a reserved device name"
+                .to_string(),
+        ));
+    }
+    if stem.len() > MAX_FILE_NAME_LEN {
+        return Err(McpError::InvalidParams(format!(
+            "'filename' must be at most {MAX_FILE_NAME_LEN} characters, got {}",
+            stem.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Write a tree under the file root's `trees` directory and answer with one
+/// summary line.
+pub(super) async fn write_tree_file(
+    config: &flashbrowse_core::SessionConfig,
+    filename: &str,
+    tree: &str,
+) -> Result<String, McpError> {
+    check_tree_filename(filename)?;
+    let root = mcp_file_root(config)?;
+    let directory = root.join("trees");
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|e| McpError::Internal(format!("cannot create trees directory: {e}")))?;
+    let directory = tokio::fs::canonicalize(&directory)
+        .await
+        .map_err(|e| McpError::Internal(format!("cannot resolve trees directory: {e}")))?;
+    if !directory.starts_with(&root) {
+        return Err(McpError::InvalidParams(
+            "trees directory resolves outside the configured root".to_string(),
+        ));
+    }
+    let path = directory.join(filename);
+    write_private_file(&path, tree.as_bytes()).await?;
+    Ok(format!(
+        "tree written to {} ({} bytes, {} lines, {} action ids)",
+        path.display(),
+        tree.len(),
+        tree.lines().count(),
+        flashbrowse_core::observability::count_actions(tree)
+    ))
 }
 
 pub(super) fn mcp_file_root(
@@ -340,7 +386,7 @@ async fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), 
     Ok(())
 }
 pub(super) async fn call_storage_state(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
     config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
@@ -391,17 +437,24 @@ pub(super) async fn call_storage_state(
 }
 
 pub(super) async fn call_upload(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
     config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action_id = arg_u32(arguments, "action_id")?;
-    let values = arguments
-        .get("files")
-        .and_then(Value::as_array)
-        .ok_or_else(|| McpError::InvalidParams("files must be an array of paths".into()))?;
+    let values = match arguments.get("files")? {
+        Some(Value::Array(values)) => values,
+        Some(other) if !other.is_null() => {
+            return Err(arguments.wrong_type("files", "an array of paths", other))
+        }
+        _ => {
+            return Err(McpError::InvalidParams(
+                "files must be an array of paths".into(),
+            ))
+        }
+    };
     let files = resolve_upload_files(config, values)?;
-    let options = arg_snapshot_options(arguments);
+    let options = arg_snapshot_options(arguments)?;
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
@@ -416,17 +469,15 @@ pub(super) async fn call_upload(
 }
 
 pub(super) async fn call_downloads(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
-    let action = arg_opt_string(arguments, "action").unwrap_or_else(|| "list".into());
+    let action = arg_opt_string(arguments, "action")?.unwrap_or_else(|| "list".into());
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     if action == "wait" {
         let guid = arg_string(arguments, "guid")?;
-        let timeout_ms = arguments
-            .get("timeout_ms")
-            .and_then(Value::as_u64)
+        let timeout_ms = arg_opt_u64(arguments, "timeout_ms")?
             .unwrap_or(10_000)
             .clamp(100, 20_000);
         let now = tokio::time::Instant::now();

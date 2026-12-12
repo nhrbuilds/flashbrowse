@@ -12,5 +12,8 @@
   },
   "dependencies": {
     "playwright": "^1.51.0"
+  },
+  "devDependencies": {
+    "gpt-tokenizer": "^4.1.2"
   }
 }

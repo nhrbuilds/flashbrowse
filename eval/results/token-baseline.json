@@ -1,0 +1,357 @@
+{
+  "binary": "/tmp/fb182",
+  "fixtures": {
+    "a11y.html": {
+      "lines": 17,
+      "chars": 485,
+      "cl100k": 168,
+      "o200k": 168,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "combobox-iframe.html": {
+      "lines": 8,
+      "chars": 225,
+      "cl100k": 75,
+      "o200k": 75,
+      "missing": [],
+      "duplicateStrings": 1,
+      "duplicateSamples": [
+        "2x Choose a country"
+      ]
+    },
+    "combobox-portal.html": {
+      "lines": 5,
+      "chars": 160,
+      "cl100k": 53,
+      "o200k": 53,
+      "missing": [],
+      "duplicateStrings": 1,
+      "duplicateSamples": [
+        "2x Choose a country"
+      ]
+    },
+    "combobox-scoped.html": {
+      "lines": 6,
+      "chars": 185,
+      "cl100k": 63,
+      "o200k": 63,
+      "missing": [],
+      "duplicateStrings": 1,
+      "duplicateSamples": [
+        "2x Choose a country"
+      ]
+    },
+    "combobox-shadow.html": {
+      "lines": 5,
+      "chars": 152,
+      "cl100k": 52,
+      "o200k": 52,
+      "missing": [],
+      "duplicateStrings": 1,
+      "duplicateSamples": [
+        "2x Pick a fruit"
+      ]
+    },
+    "combobox-typeahead.html": {
+      "lines": 5,
+      "chars": 138,
+      "cl100k": 47,
+      "o200k": 47,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "console-network.html": {
+      "lines": 15,
+      "chars": 566,
+      "cl100k": 148,
+      "o200k": 148,
+      "missing": [],
+      "duplicateStrings": 2,
+      "duplicateSamples": [
+        "2x Console token",
+        "2x Failed endpoint"
+      ]
+    },
+    "contenteditable.html": {
+      "lines": 7,
+      "chars": 154,
+      "cl100k": 51,
+      "o200k": 52,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "delayed.html": {
+      "lines": 9,
+      "chars": 307,
+      "cl100k": 82,
+      "o200k": 82,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "dialog.html": {
+      "lines": 6,
+      "chars": 183,
+      "cl100k": 53,
+      "o200k": 53,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "forms.html": {
+      "lines": 24,
+      "chars": 695,
+      "cl100k": 219,
+      "o200k": 219,
+      "missing": [],
+      "duplicateStrings": 4,
+      "duplicateSamples": [
+        "2x Name",
+        "2x Country",
+        "2x Notes",
+        "2x Plan"
+      ]
+    },
+    "frames.html": {
+      "lines": 10,
+      "chars": 301,
+      "cl100k": 85,
+      "o200k": 85,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "heavy-table.html": {
+      "lines": 207,
+      "chars": 5334,
+      "cl100k": 2857,
+      "o200k": 2857,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "icon-button.html": {
+      "lines": 12,
+      "chars": 416,
+      "cl100k": 124,
+      "o200k": 124,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "index.html": {
+      "lines": 71,
+      "chars": 4867,
+      "cl100k": 1096,
+      "o200k": 1098,
+      "missing": [],
+      "duplicateStrings": 4,
+      "duplicateSamples": [
+        "2x Query",
+        "2x Kind",
+        "2x Notes",
+        "28x Scroll region filler paragraph. This text exists so the page"
+      ]
+    },
+    "inline-code.html": {
+      "lines": 23,
+      "chars": 1056,
+      "cl100k": 280,
+      "o200k": 280,
+      "missing": [],
+      "duplicateStrings": 12,
+      "duplicateSamples": [
+        "2x FLASHBROWSE_ENGINE",
+        "2x firefox",
+        "2x FLASHBROWSE_NO_SANDBOX",
+        "2x --no-sandbox",
+        "2x ~/.cache/flashbrowse/chrome"
+      ]
+    },
+    "lazy-tabs.html": {
+      "lines": 7,
+      "chars": 151,
+      "cl100k": 58,
+      "o200k": 58,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "many-buttons.html": {
+      "lines": 66,
+      "chars": 1570,
+      "cl100k": 588,
+      "o200k": 587,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "markdown-div-layout.html": {
+      "lines": 10,
+      "chars": 269,
+      "cl100k": 80,
+      "o200k": 80,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "markdown-hidden.html": {
+      "lines": 6,
+      "chars": 211,
+      "cl100k": 54,
+      "o200k": 54,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "markdown-long-block.html": {
+      "lines": 5,
+      "chars": 7369,
+      "cl100k": 3048,
+      "o200k": 3049,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "markdown-shadow-slots.html": {
+      "lines": 7,
+      "chars": 241,
+      "cl100k": 70,
+      "o200k": 70,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "markdown-table-layout.html": {
+      "lines": 17,
+      "chars": 431,
+      "cl100k": 150,
+      "o200k": 150,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "marks.html": {
+      "lines": 8,
+      "chars": 163,
+      "cl100k": 59,
+      "o200k": 59,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "modal-dialog.html": {
+      "lines": 5,
+      "chars": 103,
+      "cl100k": 37,
+      "o200k": 37,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "multi-form.html": {
+      "lines": 16,
+      "chars": 386,
+      "cl100k": 135,
+      "o200k": 135,
+      "missing": [],
+      "duplicateStrings": 5,
+      "duplicateSamples": [
+        "2x First Name",
+        "2x Last Name",
+        "2x Email",
+        "2x City",
+        "2x Role"
+      ]
+    },
+    "nested-depth.html": {
+      "lines": 5,
+      "chars": 101,
+      "cl100k": 36,
+      "o200k": 36,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "popup-child.html": {
+      "lines": 7,
+      "chars": 225,
+      "cl100k": 67,
+      "o200k": 67,
+      "missing": [],
+      "duplicateStrings": 1,
+      "duplicateSamples": [
+        "2x TAB-TOKEN-91"
+      ]
+    },
+    "popup.html": {
+      "lines": 10,
+      "chars": 367,
+      "cl100k": 106,
+      "o200k": 106,
+      "missing": [],
+      "duplicateStrings": 1,
+      "duplicateSamples": [
+        "2x Popup code"
+      ]
+    },
+    "shadow.html": {
+      "lines": 9,
+      "chars": 303,
+      "cl100k": 82,
+      "o200k": 82,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "spatial.html": {
+      "lines": 12,
+      "chars": 348,
+      "cl100k": 110,
+      "o200k": 110,
+      "missing": [],
+      "duplicateStrings": 1,
+      "duplicateSamples": [
+        "2x Zoom"
+      ]
+    },
+    "table-rows.html": {
+      "lines": 11,
+      "chars": 514,
+      "cl100k": 156,
+      "o200k": 157,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "table.html": {
+      "lines": 62,
+      "chars": 1693,
+      "cl100k": 698,
+      "o200k": 698,
+      "missing": [],
+      "duplicateStrings": 1,
+      "duplicateSamples": [
+        "2x Filter"
+      ]
+    },
+    "unicode.html": {
+      "lines": 10,
+      "chars": 664,
+      "cl100k": 176,
+      "o200k": 166,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    }
+  },
+  "totals": {
+    "cl100k": 11163,
+    "o200k": 11157,
+    "lines": 703
+  }
+}

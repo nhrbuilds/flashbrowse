@@ -278,15 +278,100 @@ fn ax_extras(node: &AXNode, role: &str) -> Vec<String> {
     out
 }
 
-/// Compress `nodes` into semantic output lines + action map.
+/// Substring match at word boundaries.
 ///
-/// Chromium emits the AX tree depth-first, so declaration order already
-/// preserves document order.
-/// Whether an ancestor (within `depth` levels) has a name containing `text`.
+/// `"cat"` inside `"concatenate"` is not the word looking for a home, so a
+/// text run only counts as carried when both ends of the match fall on a
+/// boundary: the start or end of the name, or a character that is not
+/// alphanumeric.
+fn word_contains(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    let mut from = 0usize;
+    while let Some(offset) = haystack.get(from..).and_then(|rest| rest.find(needle)) {
+        let start = from.saturating_add(offset);
+        let end = start.saturating_add(needle.len());
+        let before_ok = haystack
+            .get(..start)
+            .and_then(|s| s.chars().next_back())
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack
+            .get(end..)
+            .and_then(|s| s.chars().next())
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start.saturating_add(1);
+        if from >= haystack.len() {
+            return false;
+        }
+        while !haystack.is_char_boundary(from) {
+            from = from.saturating_add(1);
+        }
+    }
+    false
+}
+
+/// True when any ancestor's rendered name contains `text`.
+///
+/// `ancestor_contains` stops after three levels because that is where a
+/// control's own label lives. A browser also inserts ignored `none` wrappers
+/// between a control and its label (a button with four presentational spans
+/// around its text is five levels deep in the AX tree), and those wrappers
+/// have no name, so a depth limit either misses the label or has to be large
+/// enough to reach the page root. This walk goes to the root instead: the
+/// name-bearing ancestor is the one that prints the words, whatever sits
+/// between them.
+fn ancestor_renders_text(
+    parent_of: &HashMap<&str, &str>,
+    index: &HashMap<&str, &AXNode>,
+    role_of: &HashMap<&str, String>,
+    covering_row_text: &HashMap<&str, String>,
+    start: &str,
+    text: &str,
+) -> bool {
+    if text.len() < 3 {
+        return false;
+    }
+    let mut cur = start;
+    while let Some(parent) = parent_of.get(cur) {
+        let Some(node) = index.get(parent) else {
+            return false;
+        };
+        let prole = role_of.get(parent).map(String::as_str).unwrap_or("");
+        // A row-covered cell prints nothing of its own; the row line stands in
+        // for it. Ask what that line prints, not what the cell's derived name
+        // would have been, or deep text the row line never reached is marked
+        // carried and disappears.
+        let pname = match covering_row_text.get(parent) {
+            Some(row_line) => row_line.clone(),
+            None => ax_name(node),
+        };
+        // A word, never a substring: `Info` inside `Information` and `120`
+        // inside `1200` are different strings to a reader, so removing the
+        // shorter one loses text that nothing else prints. And the carrier's
+        // name has to be assembled from its children, not merely non-empty:
+        // sharing a word with a `figure`'s `aria-label` is a coincidence.
+        if !pname.is_empty()
+            && word_contains(&pname, text)
+            && ancestor_name_is_rendered(prole)
+            && name_is_concatenated_from_children(prole)
+        {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
+/// Whether an ancestor within `depth` levels has a name containing `text`.
 fn ancestor_contains(
     parent_of: &HashMap<&str, &str>,
     index: &HashMap<&str, &AXNode>,
     role_of: &HashMap<&str, String>,
+    covering_row_text: &HashMap<&str, String>,
     start: &str,
     text: &str,
     depth: usize,
@@ -303,8 +388,18 @@ fn ancestor_contains(
             return false;
         };
         let prole = role_of.get(parent).map(String::as_str).unwrap_or("");
-        let pname = ax_name(node);
-        if !pname.is_empty() && pname.contains(text) && ancestor_name_is_rendered(prole) {
+        // A row-covered cell prints nothing of its own; see
+        // `ancestor_renders_text`.
+        let pname = match covering_row_text.get(parent) {
+            Some(row_line) => row_line.clone(),
+            None => ax_name(node),
+        };
+        // Word match and a concatenating carrier: see `ancestor_renders_text`.
+        if !pname.is_empty()
+            && word_contains(&pname, text)
+            && ancestor_name_is_rendered(prole)
+            && name_is_concatenated_from_children(prole)
+        {
             return true;
         }
         cur = parent;
@@ -325,6 +420,20 @@ fn ancestor_name_is_rendered(role: &str) -> bool {
         && !LANDMARK_ROLES.contains(&role)
         && !STRUCTURE_ONLY_ROLES.contains(&role)
         && !matches!(role, "rowgroup" | "none" | "presentation" | "rootwebarea")
+}
+
+/// True when this role's accessible name is a *concatenation of its subtree*,
+/// so a descendant's text appearing in it is a genuine duplicate.
+///
+/// This is stricter than [`ancestor_name_is_rendered`], and the difference is
+/// the point: a `figure`, `group` or `dialog` carries a name it was *given*
+/// (an `aria-label`, a `figcaption`), not one assembled from its children. A
+/// word shared with that label is a coincidence, not a second copy, so a text
+/// line under it must never be suppressed on that basis. A `paragraph` or
+/// `heading` is the opposite case: its name is exactly its children's text
+/// joined, which is why the shallower rule exists at all.
+fn name_is_concatenated_from_children(role: &str) -> bool {
+    NAME_FROM_CHILDREN_ROLES.contains(&role) || derives_name_from_children(role)
 }
 
 /// Roles whose `AXNode.value` is rendered by [`ax_extras`] as `value="..."`.
@@ -739,11 +848,19 @@ fn document_order<'a>(
 pub struct CompressOptions {
     /// When `false`, emit every non-ignored node with no dedupe or layout folding.
     pub prune: bool,
+    /// When `false`, prune as usual but keep duplicate text an ancestor also
+    /// prints. This is the A/B switch for the 1.9.0 duplicate-removal passes:
+    /// it isolates them so a sweep can diff dedupe-on against dedupe-off and
+    /// prove that only real duplicates disappear.
+    pub dedupe: bool,
 }
 
 impl Default for CompressOptions {
     fn default() -> Self {
-        Self { prune: true }
+        Self {
+            prune: true,
+            dedupe: true,
+        }
     }
 }
 
@@ -862,6 +979,10 @@ fn render_unlinked_nodes(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) {
     (semantic, HashMap::new())
 }
 
+/// Compress `nodes` into semantic output lines + action map.
+///
+/// Chromium emits the AX tree depth-first, so declaration order already
+/// preserves document order.
 pub fn compress(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) {
     compress_with_options(nodes, CompressOptions::default())
 }
@@ -873,5 +994,5 @@ pub fn compress_with_options(
     if !opts.prune {
         return compress_full(nodes);
     }
-    compress_pruned(nodes)
+    compress_pruned(nodes, opts.dedupe)
 }

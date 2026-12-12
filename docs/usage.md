@@ -282,6 +282,72 @@ The MCP result carries the same numbers as a JSON object on its last line:
 and exits non-zero, so an unattended run cannot mistake a truncated tree for
 a complete one.
 
+## A smaller tree: the compact grammar, targeting and file output
+
+Three opt-in levers shrink what a tree costs in context. None of them changes
+the default grammar: a call that names none of them gets the same `Title:`/
+`URL:` header and the same `Role: "name"` lines 1.8.2 wrote. The one default
+behavior change in 1.9.0 is duplicate removal: a line the compressor used to
+print twice now prints once (see the changelog).
+
+### The compact grammar
+
+`--tree-format compact` on `open` or `dump`, `FLASHBROWSE_TREE_FORMAT=compact`
+in the environment, or `tree_format: "compact"` on any tree-returning MCP tool.
+The renderer writes the same nodes, in the same order, with the same action
+ids and states, but as role codes, base36 identifiers and a one-space indent
+behind one header line, instead of a `Title:`/`URL:` header and one
+`Role: "name"` line per node:
+
+```text
+# fb2 | https://example.com | Example
+m
+ mn "Example Domain"
+ h1 "Example Domain"
+ p "This domain is for use in illustrative examples..."
+ l #f "More information..."
+```
+
+The default grammar stays `text`. The two grammars carry the same content;
+the compact one measures about 13 percent fewer tokens. `docs/format-v2.md` is
+the full specification, including the role-code table. A `tree_format` the
+renderer does not know is an error, never a silent fall back to `text`.
+
+### Targeting one subtree
+
+`--target <id>` on `open` or `dump`, and `target` on the MCP tree tools,
+renders one action id and its descendants, with one line per ancestor above
+it. The output states exactly how many lines fell outside the scope:
+
+```text
+... 412 line(s) outside action id 7 omitted (scope: one subtree)
+```
+
+The id is read from the tree being acted on, so targeting is a second step
+after the page has been seen once. An id the current tree does not have is an
+explicit failure (`ActionNotFound`), never an empty tree: the CLI exits
+non-zero and writes no payload file, and an MCP call returns an error. A
+stale id from an earlier page is the common case, and it must cost a
+re-read, not a silently empty region.
+
+### Writing the tree to a file
+
+`--out <path>` on `open` or `dump` writes the tree whole and unrelated to
+context, and prints one summary line instead:
+
+```text
+tree written to page.txt (48213 bytes, 1893 lines, 465 action ids)
+```
+
+A 50k-token tree then costs one line of context, and the caller reads the
+region it needs. The file is written unwrapped and unmodified.
+
+Over MCP the same choice is `filename` on `browser_open` and
+`browser_snapshot`. The name is a plain file name (letters, digits, `-` and
+`_`, with an optional `.txt` or `.md`), the tree lands in the `trees`
+directory under the configured file root, and a name with a path separator
+is refused before the page is opened or read.
+
 ## Action ids belong to a document
 
 The numbers in the tree are the action ids. They belong to the document
@@ -313,6 +379,18 @@ act on.
   the limit, and the session stays alive.
 - **A depth limit states what it left out.** The tree says how many nodes
   it did not carry, so a limited tree is never read as a complete one.
+- **An argument a tool cannot use is refused, never defaulted.** Every MCP
+  argument is declared in `tools/list` with its type, and with its range or
+  its closed set of values where it has one. A value of the wrong type, a
+  value outside the range, a member the set does not hold and a `null` for a
+  required key are refused with invalid params (`-32602`) before a browser
+  is touched, and the message names the key and what was sent:
+  `'status' must be at least 100 and at most 599, got 999`. A credential or
+  a typed value (`password`, `username`, `http_auth`, `value`, `headers`) is
+  described by its JSON type only, never echoed. A `null` for an optional
+  key reads as absent, except that `browser_emulate` refuses a `null`
+  `viewport`, `geolocation`, `permissions` or `touch` by name. A handler can
+  only read a key its schema declares.
 ## Stable targeting
 
 An element can be addressed in three ways: by the numbered action id of the
@@ -447,7 +525,7 @@ arguments it already took.
 | `forced_colors` | `active`, `none` | `(forced-colors: active)`. |
 | `offline` | boolean | `navigator.onLine` is `false` and every request fails. |
 | `touch` | boolean | The page runs on a touch device: `(pointer: coarse)` matches and touch events are delivered. |
-| `max_touch_points` | integer, minimum 1 | The number of touch points the page reports. |
+| `max_touch_points` | integer, 1 to 10 | The number of touch points the page reports. |
 
 **Each call changes the knobs it mentions.** A knob the call does not mention
 keeps the value it had, so setting the color scheme and then the touch
@@ -800,7 +878,7 @@ are in inches and default to US Letter (8.5 x 11) with 1 cm margins:
   "margin_top": 0.1, "margin_right": 0.1, "margin_bottom": 0.1, "margin_left": 0.1,
   "prefer_css_page_size": false,
   "prepare_lazy_content": true,
-  "timeout_ms": 8000        // readiness poll budget, clamped to 500-60000 ms
+  "timeout_ms": 8000        // readiness poll budget, at most 60000 ms; below 500 is raised to 500
 }
 ```
 

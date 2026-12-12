@@ -1,6 +1,7 @@
 //! MCP tool definitions and execution.
 
 mod actions;
+mod args;
 mod cookies;
 mod files;
 mod navigation;
@@ -24,13 +25,14 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crate::protocol::{McpError, ToolResult};
+use args::Args;
 use flashbrowse_core::actions::{MouseAction, MouseButton, MouseCommand, ScrollDirection};
 use flashbrowse_core::{
     is_locale_tag, is_timezone_id, normalize_url, ColorScheme, CookieInfo, CookieSpec,
     EmulationOptions, EngineSession, EngineSessionConfig, ForcedColors, GeolocationOptions,
     PdfExportOptions, ReducedMotion, ResourcePolicy, RouteRule, ScreenshotOptions, SearchOptions,
-    SessionConfig, SnapshotMeta, SnapshotOptions, StorageArea, Target, TouchEmulation, ValueExpect,
-    VerifyCheck, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
+    SessionConfig, SnapshotMeta, SnapshotOptions, StorageArea, Target, TouchEmulation, TreeFormat,
+    ValueExpect, VerifyCheck, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
     SCREENSHOT_PREPARE_MS_MAX,
 };
 use serde_json::Value;
@@ -64,7 +66,19 @@ pub fn tool_definitions() -> Vec<Value> {
                     "text_only": {"type": "boolean", "description": "Legacy: selects text-only resource policy", "default": false},
                     "resource_policy": {"type": "string", "enum": ["agent-default", "text-only", "full-render"], "description": "Network load policy (tree size unchanged); full-render loads images/fonts for faithful screenshots"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
-                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids), the same as --out on the CLI. A name with a path separator is refused."},
+                    "http_auth": {
+                        "type": "object",
+                        "description": "Credentials for an HTTP basic auth challenge on this navigation. Chrome only; never logged or written to the metrics trail.",
+                        "properties": {
+                            "username": {"type": "string"},
+                            "password": {"type": "string"}
+                        },
+                        "required": ["username", "password"]
+                    }
                 },
                 "required": ["url"]
             }
@@ -87,7 +101,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "name": {"type": "string", "description": "Accessible name of the element, together with role."},
                     "exact": {"type": "boolean", "default": true, "description": "Match the name exactly. When false the name is a case-insensitive substring."},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
-                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action"]
             }
@@ -109,9 +125,25 @@ pub fn tool_definitions() -> Vec<Value> {
                     "dialog_action": {"type": "string", "enum": ["accept", "dismiss"], "description": "How to handle the next JavaScript dialog the click raises. Defaults to the session policy."},
                     "prompt_text": {"type": "string", "description": "Text to type into a prompt. Only valid with dialog_action=accept."},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
-                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action", "x", "y"]
+            }
+        }),
+        serde_json::json!({
+            "name": "browser_snapshot",
+            "description": "Reads the current page again and returns its tree, without acting on it. This is the tool to reach for after a page changed on its own, and the place to pass tree_format, target (one subtree, addressed by an action id from the current tree), max_depth or geometry. A default call returns exactly the tree browser_open returns.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids). A name with a path separator is refused."}
+                }
             }
         }),
         serde_json::json!({
@@ -139,7 +171,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "full_page": {"type": "boolean", "default": false},
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional action_id to clip the PNG to that element's bounding box"},
                     "prepare_lazy_content": {"type": "boolean", "description": "Scroll the page to surface lazy-loaded images", "default": true},
-                    "timeout_ms": {"type": "integer", "minimum": 0, "description": "Readiness polling budget after resource and lazy-content preparation; clamped to 500-60000 ms. Preparation time is additional.", "default": 8000},
+                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Readiness polling budget after resource and lazy-content preparation, at most 60000 ms; a value below 500 is raised to 500. Preparation time is additional.", "default": 8000},
                     "marks": {"type": "boolean", "default": false, "description": "Draw a numbered tag on every action ID visible in the capture, and return a text list of the marks. The numbers are the same action IDs browser_act accepts, so a vision model can act by number. Labels are composited after capture and never touch the page."}
                 }
             }
@@ -153,7 +185,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "action": {"type": "string", "enum": ["list", "select", "close"]},
                     "target_id": {"type": "string", "description": "Page target ID returned by list"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
-                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action"]
             }
@@ -179,7 +213,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Action ID of an input[type=file]"},
                     "files": {"type": "array", "items": {"type": "string"}, "description": "File names or relative paths under the configured MCP file root"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
-                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action_id", "files"]
             }
@@ -192,7 +228,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "wait"], "default": "list"},
                     "guid": {"type": "string", "description": "Download identifier returned by the list action"},
-                    "timeout_ms": {"type": "integer", "minimum": 0, "default": 10000, "description": "Maximum wait, capped at 20000 ms"}
+                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 20000, "default": 10000, "description": "Maximum wait in ms, at most 20000; a value below 100 is raised to 100"}
                 }
             }
         }),
@@ -219,7 +255,9 @@ pub fn tool_definitions() -> Vec<Value> {
                         }
                     },
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
-                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["fields"]
             }
@@ -233,7 +271,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "action": {"type": "string", "enum": ["back", "forward", "reload"]},
                     "ignore_cache": {"type": "boolean", "default": false, "description": "Hard reload bypassing cache (only for action=reload)"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
-                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action"]
             }
@@ -247,10 +287,12 @@ pub fn tool_definitions() -> Vec<Value> {
                     "text": {"type": "string", "description": "Wait until this visible text appears"},
                     "selector": {"type": "string", "description": "Wait until this CSS selector matches"},
                     "url": {"type": "string", "description": "Wait until location.href contains this substring"},
-                    "network_idle_ms": {"type": "integer", "minimum": 0, "description": "Wait until network has been idle for this many ms"},
-                    "timeout_ms": {"type": "integer", "minimum": 0, "default": 10000, "description": "Max wait duration in ms (100-30000)"},
+                    "network_idle_ms": {"type": "integer", "minimum": 0, "maximum": 600000, "description": "Wait until network has been idle for this many ms"},
+                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "default": 10000, "description": "Max wait duration in ms, at most 30000; a value below 100 is raised to 100"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
-                    "max_depth": {"type": "integer", "minimum": 0, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."}
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 }
             }
         }),
@@ -302,7 +344,7 @@ pub fn tool_definitions() -> Vec<Value> {
                                 "equals": {"type": "string", "description": "The value the element must hold exactly, for a value check."},
                                 "contains": {"type": "string", "description": "Text the value of the element must contain, for a value check."},
                                 "non_empty": {"type": "boolean", "default": false, "description": "The value of the element must not be empty, for a value check."},
-                                "regex": {"description": "For a text_visible check: true when 'text' is a regular expression, matched against the whole visible text, so ^ and $ anchor the text and not one line of it. For a value check: the regular expression the value must match."}
+                                "regex": {"type": ["boolean", "string"], "description": "For a text_visible check: true when 'text' is a regular expression, matched against the whole visible text, so ^ and $ anchor the text and not one line of it. For a value check: the regular expression the value must match."}
                             },
                             "required": ["kind"]
                         }
@@ -377,7 +419,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {"type": "string", "enum": ["add", "list", "clear"], "default": "list"},
                     "url_pattern": {"type": "string", "description": "Substring or wildcard (*) URL pattern (required for action=add)"},
-                    "status": {"type": "integer", "default": 200, "description": "HTTP status code for mocked response"},
+                    "status": {"type": "integer", "minimum": 100, "maximum": 599, "default": 200, "description": "HTTP status code for mocked response"},
                     "content_type": {"type": "string", "default": "application/json", "description": "Content-Type header for mocked response"},
                     "body": {"type": "string", "default": "", "description": "Response body text"},
                     "abort": {"type": "boolean", "default": false, "description": "If true, abort matching requests instead of fulfilling"}
@@ -404,9 +446,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "viewport": {
                         "type": "object",
                         "properties": {
-                            "width": {"type": "integer"},
-                            "height": {"type": "integer"},
-                            "device_scale_factor": {"type": "number", "default": 1.0},
+                            "width": {"type": "integer", "minimum": 1, "maximum": 16384},
+                            "height": {"type": "integer", "minimum": 1, "maximum": 16384},
+                            "device_scale_factor": {"type": "number", "exclusiveMinimum": 0, "maximum": 10, "default": 1.0},
                             "mobile": {"type": "boolean", "default": false}
                         },
                         "required": ["width", "height"]
@@ -416,9 +458,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "geolocation": {
                         "type": "object",
                         "properties": {
-                            "latitude": {"type": "number"},
-                            "longitude": {"type": "number"},
-                            "accuracy": {"type": "number", "default": 10.0}
+                            "latitude": {"type": "number", "minimum": -90, "maximum": 90},
+                            "longitude": {"type": "number", "minimum": -180, "maximum": 180},
+                            "accuracy": {"type": "number", "minimum": 0, "default": 10.0}
                         },
                         "required": ["latitude", "longitude"]
                     },
@@ -426,7 +468,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "properties": {
                             "origin": {"type": "string"},
-                            "grants": {"type": "array", "items": {"type": "string"}}
+                            "grants": {"type": "array", "items": {"type": "string", "enum": KNOWN_PERMISSIONS}}
                         },
                         "required": ["grants"]
                     },
@@ -435,7 +477,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "forced_colors": {"type": "string", "enum": ["active", "none"], "description": "The forced colors preference the page sees."},
                     "offline": {"type": "boolean", "default": false, "description": "Make the session fail every network request."},
                     "touch": {"type": "boolean", "default": false, "description": "Tell the page it runs on a touch device."},
-                    "max_touch_points": {"type": "integer", "minimum": 1, "default": 1, "description": "The number of touch points the page reports. Needs 'touch' in the same call."},
+                    "max_touch_points": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1, "description": "The number of touch points the page reports. Needs 'touch' in the same call."},
                     "reset": {"type": "boolean", "default": false, "description": "Clear device metrics, geolocation, permission, media, offline and touch overrides"}
                 }
             }
@@ -458,7 +500,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "margin_left": {"type": "number", "minimum": 0, "description": "Left margin in inches (default ~0.39)"},
                     "prefer_css_page_size": {"type": "boolean", "default": false, "description": "Prefer a size declared by the page's CSS @page rule; paper_width/paper_height are used when no CSS page size is declared"},
                     "prepare_lazy_content": {"type": "boolean", "default": true, "description": "Scroll the page to surface lazy-loaded images before export"},
-                    "timeout_ms": {"type": "integer", "minimum": 0, "description": "Readiness polling budget after resource and lazy-content preparation; clamped to 500-60000 ms. Preparation time is additional.", "default": 8000}
+                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Readiness polling budget after resource and lazy-content preparation, at most 60000 ms; a value below 500 is raised to 500. Preparation time is additional.", "default": 8000}
                 },
                 "required": ["name"]
             }
@@ -466,21 +508,34 @@ pub fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), McpError> {
+/// The `inputSchema` of a tool, or an empty object schema for a name no tool
+/// carries.
+fn tool_schema(name: &str) -> &'static Value {
     static DEFINITIONS: OnceLock<Vec<Value>> = OnceLock::new();
-    let definition = DEFINITIONS
+    static EMPTY: OnceLock<Value> = OnceLock::new();
+    DEFINITIONS
         .get_or_init(tool_definitions)
         .iter()
-        .find(|definition| definition.get("name").and_then(Value::as_str) == Some(name));
-    if let Some(schema) = definition.and_then(|definition| definition.get("inputSchema")) {
-        validate_value(schema, arguments, "arguments")?;
-    }
-    Ok(())
+        .find(|definition| definition.get("name").and_then(Value::as_str) == Some(name))
+        .and_then(|definition| definition.get("inputSchema"))
+        .unwrap_or_else(|| EMPTY.get_or_init(empty_schema))
 }
 
-fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), McpError> {
-    let kind = schema.get("type").and_then(Value::as_str).unwrap_or("");
-    let valid = match kind {
+fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), McpError> {
+    validate_value(tool_schema(name), arguments, "")
+}
+
+/// The JSON Schema type names a schema allows; empty when it names none.
+fn schema_types(schema: &Value) -> Vec<&str> {
+    match schema.get("type") {
+        Some(Value::String(kind)) => vec![kind.as_str()],
+        Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn matches_type(kind: &str, value: &Value) -> bool {
+    match kind {
         "object" => value.is_object(),
         "array" => value.is_array(),
         "string" => value.is_string(),
@@ -488,92 +543,215 @@ fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), McpEr
         "number" => value.is_number(),
         "boolean" => value.is_boolean(),
         _ => true,
-    };
-    if !valid {
-        return Err(McpError::InvalidParams(format!("'{path}' must be {kind}")));
+    }
+}
+
+/// "a boolean", "an integer", "a boolean or a string".
+fn type_phrase(kinds: &[&str]) -> String {
+    kinds
+        .iter()
+        .map(|kind| match *kind {
+            "object" | "array" | "integer" => format!("an {kind}"),
+            other => format!("a {other}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// A number as a caller would write it: `599`, not `599.0`.
+fn number_text(number: f64) -> String {
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        format!("{}", number as i64)
+    } else {
+        format!("{number}")
+    }
+}
+
+/// The range a schema allows, in words, for an out-of-range message.
+fn range_phrase(schema: &Value) -> String {
+    let bound = |key: &str| schema.get(key).and_then(Value::as_f64).map(number_text);
+    let low = bound("minimum")
+        .map(|n| format!("at least {n}"))
+        .or_else(|| bound("exclusiveMinimum").map(|n| format!("greater than {n}")));
+    let high = bound("maximum")
+        .map(|n| format!("at most {n}"))
+        .or_else(|| bound("exclusiveMaximum").map(|n| format!("less than {n}")));
+    match (low, high) {
+        (Some(low), Some(high)) => format!("{low} and {high}"),
+        (Some(bound), None) | (None, Some(bound)) => bound,
+        (None, None) => "in range".to_string(),
+    }
+}
+
+/// Check a value against the subset of JSON Schema the tool definitions use:
+/// `type` (one name or a list), `minimum`, `maximum`, `exclusiveMinimum`,
+/// `exclusiveMaximum`, `enum`, `required`, `properties`,
+/// `additionalProperties` and `items`. Every refusal names the key and what
+/// the caller sent.
+fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), McpError> {
+    let shown = if path.is_empty() { "arguments" } else { path };
+    let kinds = schema_types(schema);
+    if !kinds.is_empty() && !kinds.iter().any(|kind| matches_type(kind, value)) {
+        return Err(McpError::InvalidParams(format!(
+            "'{shown}' must be {}, got {}",
+            type_phrase(&kinds),
+            args::describe_value(path, value)
+        )));
     }
     if let Some(number) = value.as_f64() {
-        if schema
-            .get("minimum")
-            .and_then(Value::as_f64)
-            .is_some_and(|min| number < min)
-            || schema
-                .get("maximum")
-                .and_then(Value::as_f64)
-                .is_some_and(|max| number > max)
-        {
-            return Err(McpError::InvalidParams(format!("'{path}' is out of range")));
+        let limit = |key: &str| schema.get(key).and_then(Value::as_f64);
+        let outside = limit("minimum").is_some_and(|min| number < min)
+            || limit("maximum").is_some_and(|max| number > max)
+            || limit("exclusiveMinimum").is_some_and(|min| number <= min)
+            || limit("exclusiveMaximum").is_some_and(|max| number >= max);
+        if outside {
+            return Err(McpError::InvalidParams(format!(
+                "'{shown}' must be {}, got {value}",
+                range_phrase(schema)
+            )));
         }
     }
     if let Some(choices) = schema.get("enum").and_then(Value::as_array) {
-        let policy_alias = path == "arguments.resource_policy"
+        let policy_alias = path == "resource_policy"
             && value
                 .as_str()
                 .is_some_and(|policy| policy.parse::<ResourcePolicy>().is_ok());
         if !choices.contains(value) && !policy_alias {
+            let names = choices
+                .iter()
+                .map(|choice| {
+                    choice
+                        .as_str()
+                        .map_or_else(|| choice.to_string(), str::to_string)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(McpError::InvalidParams(format!(
-                "'{path}' has an unsupported value"
+                "'{shown}' must be one of {names}, got {}",
+                args::describe_value(path, value)
             )));
         }
     }
+    let child = |key: &str| {
+        if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
     if let Some(object) = value.as_object() {
         if let Some(required) = schema.get("required").and_then(Value::as_array) {
             for key in required.iter().filter_map(Value::as_str) {
                 if !object.contains_key(key) {
                     return Err(McpError::InvalidParams(format!(
-                        "missing required '{path}.{key}'"
+                        "missing required '{}'",
+                        child(key)
                     )));
                 }
             }
         }
-        if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
-            for (key, value) in object {
-                if let Some(property) = properties.get(key) {
-                    let required = schema
-                        .get("required")
-                        .and_then(Value::as_array)
-                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(key)));
-                    if value.is_null() && !required {
-                        continue;
-                    }
-                    validate_value(property, value, &format!("{path}.{key}"))?;
-                } else if let Some(property) =
-                    schema.get("additionalProperties").filter(|v| v.is_object())
-                {
-                    validate_value(property, value, &format!("{path}.{key}"))?;
+        let properties = schema.get("properties").and_then(Value::as_object);
+        let additional = schema.get("additionalProperties").filter(|v| v.is_object());
+        for (key, value) in object {
+            if let Some(property) = properties.and_then(|properties| properties.get(key)) {
+                let required = schema
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(key)));
+                if value.is_null() && !required {
+                    continue;
                 }
-            }
-        } else if let Some(property) = schema.get("additionalProperties").filter(|v| v.is_object())
-        {
-            for (key, value) in object {
-                validate_value(property, value, &format!("{path}.{key}"))?;
+                validate_value(property, value, &child(key))?;
+            } else if let Some(property) = additional {
+                validate_value(property, value, &child(key))?;
             }
         }
     }
     if let (Some(items), Some(values)) = (schema.get("items"), value.as_array()) {
         for (index, value) in values.iter().enumerate() {
-            validate_value(items, value, &format!("{path}[{index}]"))?;
+            validate_value(items, value, &format!("{shown}[{index}]"))?;
         }
     }
     Ok(())
 }
 
-/// Parse `text_only` from args (default `false`).
-fn arg_bool(args: &Value, key: &str) -> bool {
-    args.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+/// An optional boolean, refused when the value is any other JSON type.
+///
+/// Absent and `null` both mean "the caller did not ask". A wrong type is an
+/// error that names the key and the value, so a caller that wrote
+/// `"geometry": "true"` is told rather than silently given the default.
+fn arg_opt_bool(args: &Args, key: &str) -> Result<Option<bool>, McpError> {
+    match args.get(key)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(other) => Err(args.wrong_type(key, "a boolean", other)),
+    }
 }
 
-/// Parse required string arg, or `InvalidParams`.
-fn arg_string(args: &Value, key: &str) -> Result<String, McpError> {
-    args.get(key)
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| McpError::InvalidParams(format!("missing required '{key}'")))
+/// A boolean that defaults to `false` when the caller omits it.
+///
+/// Only "absent" gets the default. A value of the wrong type is refused.
+fn arg_bool(args: &Args, key: &str) -> Result<bool, McpError> {
+    arg_bool_or(args, key, false)
 }
 
-/// Parse optional string arg.
-fn arg_opt_string(args: &Value, key: &str) -> Option<String> {
-    args.get(key).and_then(|v| v.as_str()).map(str::to_string)
+/// A boolean with a default other than `false`, refused when it has the
+/// wrong type.
+fn arg_bool_or(args: &Args, key: &str, default: bool) -> Result<bool, McpError> {
+    Ok(arg_opt_bool(args, key)?.unwrap_or(default))
+}
+
+/// A required string, refused when the value is any other JSON type.
+fn arg_string(args: &Args, key: &str) -> Result<String, McpError> {
+    match args.get(key)? {
+        None | Some(Value::Null) => Err(McpError::InvalidParams(format!(
+            "missing required '{}'",
+            args.name(key)
+        ))),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(other) => Err(args.wrong_type(key, "a string", other)),
+    }
+}
+
+/// An optional string, refused when the value is any other JSON type.
+///
+/// Absent and `null` both mean "not given". A number, array or object is an
+/// error rather than a silent `None`: a caller that sent `{"name": 5}` asked
+/// for something, and dropping it silently is how a wrong value goes unseen.
+fn arg_opt_string(args: &Args, key: &str) -> Result<Option<String>, McpError> {
+    match args.get(key)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(other) => Err(args.wrong_type(key, "a string", other)),
+    }
+}
+
+/// An optional non-negative integer, refused when it has the wrong type.
+fn arg_opt_u64(args: &Args, key: &str) -> Result<Option<u64>, McpError> {
+    match args.get(key)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(raw) => raw
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| args.wrong_type(key, "a non-negative integer", raw)),
+    }
+}
+
+/// An optional finite number, refused when it has the wrong type.
+fn arg_opt_number(args: &Args, key: &str) -> Result<Option<f64>, McpError> {
+    match args.get(key)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(raw) => match raw.as_f64() {
+            Some(number) if number.is_finite() => Ok(Some(number)),
+            _ => Err(args.wrong_type(key, "a finite number", raw)),
+        },
+    }
+}
+
+/// A required finite number.
+fn arg_number(args: &Args, key: &str) -> Result<f64, McpError> {
+    arg_opt_number(args, key)?
+        .ok_or_else(|| McpError::InvalidParams(format!("missing required '{}'", args.name(key))))
 }
 
 /// Parse an optional string arg and check that it is a usable timezone.
@@ -581,8 +759,8 @@ fn arg_opt_string(args: &Value, key: &str) -> Option<String> {
 /// An invalid timezone is refused here, with a message that names the
 /// value. Chrome answers an unknown timezone with an error of its own, and
 /// that error does not say what the caller got wrong.
-fn arg_timezone(args: &Value, key: &str) -> Result<Option<String>, McpError> {
-    let Some(value) = arg_opt_string(args, key) else {
+fn arg_timezone(args: &Args, key: &str) -> Result<Option<String>, McpError> {
+    let Some(value) = arg_opt_string(args, key)? else {
         return Ok(None);
     };
     if !is_timezone_id(&value) {
@@ -597,8 +775,8 @@ fn arg_timezone(args: &Value, key: &str) -> Result<Option<String>, McpError> {
 ///
 /// A locale is a language tag such as en, en-US or de-CH. Chrome accepts a
 /// malformed one silently, so the check belongs here.
-fn arg_locale(args: &Value, key: &str) -> Result<Option<String>, McpError> {
-    let Some(value) = arg_opt_string(args, key) else {
+fn arg_locale(args: &Args, key: &str) -> Result<Option<String>, McpError> {
+    let Some(value) = arg_opt_string(args, key)? else {
         return Ok(None);
     };
     if !is_locale_tag(&value) {
@@ -647,29 +825,54 @@ fn is_known_permission(name: &str) -> bool {
 }
 
 /// Parse required integer arg (`action_id`), rejecting overflow.
-fn arg_u32(args: &Value, key: &str) -> Result<u32, McpError> {
-    let raw = args
-        .get(key)
-        .ok_or_else(|| McpError::InvalidParams(format!("missing required '{key}'")))?;
-    let n = raw
-        .as_u64()
-        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be an integer")))?;
-    u32::try_from(n).map_err(|_| McpError::InvalidParams(format!("'{key}' out of range (u32 max)")))
+fn arg_u32(args: &Args, key: &str) -> Result<u32, McpError> {
+    arg_opt_u32(args, key)?
+        .ok_or_else(|| McpError::InvalidParams(format!("missing required '{}'", args.name(key))))
 }
 
 /// Parse the snapshot options from the call arguments.
 ///
 /// Both are off by default, so a call that asks for neither gets the tree
-/// exactly as it was, byte for byte.
-pub(super) fn arg_snapshot_options(arguments: &Value) -> SnapshotOptions {
-    let max_depth = arguments
-        .get("max_depth")
-        .and_then(Value::as_u64)
-        .and_then(|depth| u32::try_from(depth).ok());
-    SnapshotOptions {
-        geometry: arg_bool(arguments, "geometry"),
-        max_depth,
-    }
+/// exactly as it was, byte for byte. A `tree_format` the renderer does not
+/// know is refused here, never silently replaced by the default grammar.
+fn arg_snapshot_options(arguments: &Args) -> Result<SnapshotOptions, McpError> {
+    Ok(SnapshotOptions {
+        geometry: arg_bool(arguments, "geometry")?,
+        max_depth: arg_opt_u32(arguments, "max_depth")?,
+        format: arg_tree_format(arguments)?.unwrap_or_default(),
+        target: arg_opt_u32(arguments, "target")?,
+    })
+}
+
+/// Parse an optional non-negative integer that fits in a `u32`.
+///
+/// A value the renderer cannot represent is an error, never a silent drop: an
+/// out-of-range `target` that quietly became "no target" would answer a scoped
+/// request with the whole page, and an out-of-range `max_depth` would remove a
+/// limit the caller asked for.
+fn arg_opt_u32(args: &Args, key: &str) -> Result<Option<u32>, McpError> {
+    let Some(n) = arg_opt_u64(args, key)? else {
+        return Ok(None);
+    };
+    u32::try_from(n).map(Some).map_err(|_| {
+        McpError::InvalidParams(format!(
+            "'{}' is out of range (u32 max), got {n}",
+            args.name(key)
+        ))
+    })
+}
+
+/// Parse `tree_format`, failing loudly on a spelling the renderer does not
+/// know. A typo would otherwise silently return the default grammar.
+fn arg_tree_format(arguments: &Args) -> Result<Option<TreeFormat>, McpError> {
+    let Some(text) = arg_opt_string(arguments, "tree_format")? else {
+        return Ok(None);
+    };
+    TreeFormat::parse(&text).map(Some).ok_or_else(|| {
+        McpError::InvalidParams(format!(
+            "unknown tree_format '{text}' (expected text|compact)"
+        ))
+    })
 }
 
 /// The structured snapshot report, one JSON object.
@@ -710,13 +913,10 @@ pub(super) fn tree_result(
 ///
 /// The three are mutually exclusive. A call that names none of them has no
 /// target, which only the actions that do not need an element allow.
-pub(super) fn arg_target(
-    arguments: &Value,
-    action_id: Option<u32>,
-) -> Result<Option<Target>, McpError> {
-    let selector = arg_opt_string(arguments, "selector");
-    let role = arg_opt_string(arguments, "role");
-    let name = arg_opt_string(arguments, "name");
+fn arg_target(arguments: &Args, action_id: Option<u32>) -> Result<Option<Target>, McpError> {
+    let selector = arg_opt_string(arguments, "selector")?;
+    let role = arg_opt_string(arguments, "role")?;
+    let name = arg_opt_string(arguments, "name")?;
     let has_role_target = role.is_some() || name.is_some();
     let given = [action_id.is_some(), selector.is_some(), has_role_target]
         .into_iter()
@@ -742,10 +942,7 @@ pub(super) fn arg_target(
         let Some(name) = name else {
             return Err(McpError::InvalidParams("name requires role".to_string()));
         };
-        let exact = arguments
-            .get("exact")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let exact = arg_bool_or(arguments, "exact", true)?;
         return Ok(Some(Target::RoleName { role, name, exact }));
     }
     Ok(action_id.map(Target::ActionId))
@@ -757,17 +954,13 @@ pub(super) fn arg_target(
 /// agent asked for a specific network policy and would otherwise get a
 /// different one with no indication.
 fn arg_resource_policy(
-    arguments: &Value,
+    arguments: &Args,
     default_config: &EngineSessionConfig,
 ) -> Result<ResourcePolicy, McpError> {
-    if let Some(s) = arguments.get("resource_policy").and_then(|v| v.as_str()) {
+    if let Some(s) = arg_opt_string(arguments, "resource_policy")? {
         return s.parse::<ResourcePolicy>().map_err(McpError::InvalidParams);
     }
-    if arguments
-        .get("text_only")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
+    if arg_bool(arguments, "text_only")? {
         return Ok(ResourcePolicy::TextOnly);
     }
     Ok(default_config.resource_policy)
@@ -843,11 +1036,11 @@ pub async fn call_tool_engine(
 
 async fn call_tool_inner(
     name: &str,
-    arguments: &Value,
+    raw_arguments: &Value,
     handle: &SessionHandle,
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
-    validate_tool_arguments(name, arguments)?;
+    validate_tool_arguments(name, raw_arguments)?;
     {
         let mut sessions = handle.lock().await;
         sessions
@@ -856,10 +1049,13 @@ async fn call_tool_inner(
             .map_err(McpError::Internal)?;
     }
     let started = std::time::Instant::now();
+    let args = Args::of(name, raw_arguments);
+    let arguments = &args;
     let result = match name {
         "browser_open" => navigation::call_open(arguments, handle, default_config).await,
         "browser_act" => actions::call_act(arguments, handle, default_config).await,
         "browser_mouse" => actions::call_mouse(arguments, handle, default_config).await,
+        "browser_snapshot" => actions::call_snapshot(arguments, handle, default_config).await,
         "browser_extract_markdown" => actions::call_markdown(handle).await,
         "browser_evaluate" => actions::call_evaluate(arguments, handle).await,
         "browser_screenshot" => actions::call_screenshot(arguments, handle).await,
@@ -900,7 +1096,7 @@ async fn call_tool_inner(
     } else {
         None
     };
-    record_tool_metric(name, arguments, &result, started, settle);
+    record_tool_metric(name, raw_arguments, &result, started, settle);
     result
 }
 
@@ -975,3 +1171,7 @@ fn record_tool_metric(
 #[cfg(test)]
 #[path = "tools/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tools/argument_tests.rs"]
+mod argument_tests;

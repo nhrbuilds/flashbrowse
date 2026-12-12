@@ -1,4 +1,5 @@
 use super::*;
+use crate::tools::files::write_tree_file;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -217,4 +218,104 @@ fn a_marks_listing_is_not_counted_as_an_action_tree() {
         tree_actions > 0,
         "a real action tree must still be counted: {tree_actions}"
     );
+}
+
+fn snapshot_args(arguments: &Value) -> Args<'_> {
+    Args::of("browser_snapshot", arguments)
+}
+
+#[test]
+fn an_unknown_tree_format_is_refused_not_defaulted() {
+    // The renderer only knows two grammars. A spelling it does not know has to
+    // be an error: quietly returning the default grammar would answer a caller
+    // that asked for the compact tree with the text tree and no way to tell.
+    let err = arg_snapshot_options(&snapshot_args(
+        &serde_json::json!({"tree_format": "compactt"}),
+    ))
+    .expect_err("a typo must not be accepted");
+    assert!(matches!(err, McpError::InvalidParams(_)), "{err:?}");
+    assert!(err.to_string().contains("tree_format"), "{err}");
+
+    // A value of the wrong type is refused the same way.
+    assert!(arg_snapshot_options(&snapshot_args(&serde_json::json!({"tree_format": 3}))).is_err());
+
+    // The two known spellings resolve, and an absent one keeps the default.
+    assert_eq!(
+        arg_snapshot_options(&snapshot_args(
+            &serde_json::json!({"tree_format": "compact"})
+        ))
+        .unwrap()
+        .format,
+        TreeFormat::Compact
+    );
+    assert_eq!(
+        arg_snapshot_options(&snapshot_args(&serde_json::json!({})))
+            .unwrap()
+            .format,
+        TreeFormat::Text
+    );
+}
+
+#[test]
+fn an_out_of_range_target_is_refused_not_silently_ignored() {
+    // An action id above u32::MAX cannot name a node. Rendering the whole page
+    // in that case would answer a scoped request with an unscoped tree and no
+    // way for the caller to tell. It must be an invalid-params error.
+    let huge = (u32::MAX as u64) + 1;
+    for tool in ["browser_open", "browser_snapshot", "browser_act"] {
+        let args = serde_json::json!({"url":"https://example.com","action":"click","target": huge});
+        assert!(
+            matches!(
+                validate_tool_arguments(tool, &args),
+                Err(McpError::InvalidParams(_))
+            ),
+            "{tool}: an out-of-range target must be refused, got {:?}",
+            validate_tool_arguments(tool, &args)
+        );
+    }
+    // A sane target still passes validation.
+    assert!(validate_tool_arguments("browser_snapshot", &serde_json::json!({"target": 5})).is_ok());
+}
+
+#[tokio::test]
+async fn tree_filename_cannot_escape_the_root() {
+    let root = std::env::temp_dir().join(format!("fb-tree-root-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let config = SessionConfig {
+        mcp_file_root: Some(root.clone()),
+        ..Default::default()
+    };
+    // Traversal, separators, absolute paths and injection-looking names are
+    // refused before anything is written.
+    for bad in [
+        "../outside",
+        "../../etc/passwd",
+        "/etc/passwd",
+        "a/b",
+        "a\\b",
+        "..",
+        ".",
+        "na me",
+        "",
+        ".txt",
+        "CON",
+        "nul.txt",
+        "$(rm -rf /)",
+        "x;rm",
+    ] {
+        assert!(
+            write_tree_file(&config, bad, "tree").await.is_err(),
+            "filename {bad:?} must be refused"
+        );
+    }
+    // A plain name is accepted and lands under the root.
+    let ok = write_tree_file(&config, "page.txt", "line one\nline two\n")
+        .await
+        .expect("a plain filename is accepted");
+    assert!(ok.contains("action ids"), "the summary is returned: {ok}");
+    assert!(
+        root.join("trees").join("page.txt").exists(),
+        "the tree is written under the root's trees directory"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

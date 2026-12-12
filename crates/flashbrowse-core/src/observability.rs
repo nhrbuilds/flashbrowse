@@ -194,15 +194,33 @@ pub fn metrics_path() -> PathBuf {
 
 /// Count the numbered actionable entries in a rendered action tree.
 ///
-/// Rendered trees use one line per element, actionable ones prefixed with
-/// `[<id>]`. Non-actionable lines (headings, plain text) are ignored.
+/// Rendered trees use one line per element. The text grammar marks an
+/// actionable line with `[<id>]`, and the compact grammar marks it with
+/// `#<base36 id>` after the role code, so both are counted here; a
+/// non-actionable line (a heading, plain text) has neither.
 pub fn count_actions(tree: &str) -> usize {
     tree.lines()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.strip_prefix('[')
+        .filter(|line| {
+            let text = line.trim_start();
+            if text
+                .strip_prefix('[')
                 .and_then(|tail| tail.chars().next())
                 .is_some_and(|c| c.is_ascii_digit())
+            {
+                return true;
+            }
+            // Compact: `<code> #<id> <name>`, so the id follows the first
+            // space and is not the first character of the line.
+            text.split_once(' ').is_some_and(|(_, rest)| {
+                rest.strip_prefix('#')
+                    .and_then(|tail| tail.split(' ').next())
+                    .is_some_and(|id| {
+                        !id.is_empty()
+                            && id
+                                .chars()
+                                .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+                    })
+            })
         })
         .count()
 }

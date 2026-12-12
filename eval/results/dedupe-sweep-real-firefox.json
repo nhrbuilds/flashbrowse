@@ -1,0 +1,108 @@
+{
+  "engine": "firefox",
+  "binary": "./target/release/flashbrowse",
+  "urlList": "eval/urls/real-public.txt",
+  "totals": {
+    "pages": 19,
+    "ok": 15,
+    "defects": 0,
+    "skipped": 4
+  },
+  "results": [
+    {
+      "url": "https://example.com",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://www.iana.org/domains/example",
+      "status": "ok",
+      "removedDuplicates": 2
+    },
+    {
+      "url": "https://www.wikipedia.org",
+      "status": "ok",
+      "removedDuplicates": 6
+    },
+    {
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTML",
+      "status": "unstable",
+      "reason": "page content changed between two renders"
+    },
+    {
+      "url": "https://news.ycombinator.com",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://www.rust-lang.org",
+      "status": "ok",
+      "removedDuplicates": 1
+    },
+    {
+      "url": "https://doc.rust-lang.org/std/",
+      "status": "ok",
+      "removedDuplicates": 22
+    },
+    {
+      "url": "https://httpbin.org/forms/post",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/login",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/tables",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/dropdown",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/checkboxes",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/dynamic_loading/1",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/infinite_scroll",
+      "status": "unstable",
+      "reason": "page content changed between two renders"
+    },
+    {
+      "url": "https://www.w3.org/WAI/demos/bad/",
+      "status": "ok",
+      "removedDuplicates": 13
+    },
+    {
+      "url": "https://github.com/torvalds/linux",
+      "status": "ok",
+      "removedDuplicates": 6
+    },
+    {
+      "url": "https://jsonplaceholder.typicode.com/",
+      "status": "ok",
+      "removedDuplicates": 1
+    },
+    {
+      "url": "https://httpstat.us/200",
+      "status": "skipped",
+      "reason": "Command failed: ./target/release/flashbrowse dump https://httpstat.us/200 --format axtree"
+    },
+    {
+      "url": "https://httpstat.us/500",
+      "status": "skipped",
+      "reason": "Command failed: ./target/release/flashbrowse dump https://httpstat.us/500 --format axtree"
+    }
+  ]
+}

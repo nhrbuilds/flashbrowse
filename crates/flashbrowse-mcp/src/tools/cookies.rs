@@ -21,8 +21,8 @@ fn storage_error_text(operation: &str, error: &flashbrowse_core::CoreError) -> S
 }
 
 /// The same-site policy, as the browser spells it.
-fn same_site_of(arguments: &Value) -> Result<Option<String>, McpError> {
-    let Some(raw) = arguments.get("same_site").and_then(Value::as_str) else {
+fn same_site_of(arguments: &Args) -> Result<Option<String>, McpError> {
+    let Some(raw) = arg_opt_string(arguments, "same_site")? else {
         return Ok(None);
     };
     match raw.to_ascii_lowercase().as_str() {
@@ -59,7 +59,7 @@ fn cookies_json(cookies: &[CookieInfo]) -> Value {
 }
 /// Read the cookie operations of a call.
 pub(super) async fn call_cookies(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
@@ -68,15 +68,15 @@ pub(super) async fn call_cookies(
             "unknown cookie action {action:?}: use list, get, set, delete or clear"
         )));
     }
-    let name = arg_opt_string(arguments, "name");
-    let value = arg_opt_string(arguments, "value");
-    let domain = arg_opt_string(arguments, "domain");
-    let path = arg_opt_string(arguments, "path");
-    let secure = arguments.get("secure").and_then(Value::as_bool);
-    let http_only = arguments.get("http_only").and_then(Value::as_bool);
+    let name = arg_opt_string(arguments, "name")?;
+    let value = arg_opt_string(arguments, "value")?;
+    let domain = arg_opt_string(arguments, "domain")?;
+    let path = arg_opt_string(arguments, "path")?;
+    let secure = arg_opt_bool(arguments, "secure")?;
+    let http_only = arg_opt_bool(arguments, "http_only")?;
     let same_site = same_site_of(arguments)?;
-    let expires = arguments.get("expires").and_then(Value::as_f64);
-    let url = arg_opt_string(arguments, "url");
+    let expires = arg_opt_number(arguments, "expires")?;
+    let url = arg_opt_string(arguments, "url")?;
     if matches!(action.as_str(), "get" | "delete") && name.is_none() {
         return Err(McpError::InvalidParams(format!(
             "a cookie {action} needs a 'name'"
@@ -144,7 +144,7 @@ pub(super) async fn call_cookies(
 }
 
 /// The web storage area of a call.
-fn storage_area(arguments: &Value) -> Result<StorageArea, McpError> {
+fn storage_area(arguments: &Args) -> Result<StorageArea, McpError> {
     let area = arg_string(arguments, "area")?;
     match area.as_str() {
         "local" => Ok(StorageArea::Local),
@@ -157,7 +157,7 @@ fn storage_area(arguments: &Value) -> Result<StorageArea, McpError> {
 
 /// Read the web storage operations of a call.
 pub(super) async fn call_web_storage(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     let area = storage_area(arguments)?;
@@ -167,8 +167,8 @@ pub(super) async fn call_web_storage(
             "unknown web storage action {action:?}: use list, get, set, delete or clear"
         )));
     }
-    let key = arg_opt_string(arguments, "key");
-    let value = arg_opt_string(arguments, "value");
+    let key = arg_opt_string(arguments, "key")?;
+    let value = arg_opt_string(arguments, "value")?;
     if matches!(action.as_str(), "get" | "set" | "delete") && key.is_none() {
         return Err(McpError::InvalidParams(format!(
             "a web storage {action} needs a 'key'"

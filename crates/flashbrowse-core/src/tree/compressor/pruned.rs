@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) {
+pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNode>, ActionMap) {
     let mut out: Vec<SemanticNode> = Vec::with_capacity(nodes.len() / 2);
     let mut map: ActionMap = HashMap::new();
     let mut next_id = Some(1u32);
@@ -152,6 +152,11 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
     // themselves must not be emitted again.
     let mut row_texts: HashMap<&str, String> = HashMap::new();
     let mut covered_by_row: HashSet<&str> = HashSet::new();
+    // A covered cell never emits its own line: the row line is the only thing
+    // that prints it, and that line is built with a bounded walk. Pass 1.5
+    // therefore has to ask what the row actually prints, not what the cell's
+    // derived name would have been.
+    let mut covering_row_text: HashMap<&str, String> = HashMap::new();
     for node in &ordered {
         if node.ignored {
             continue;
@@ -169,11 +174,72 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
         if text.trim().is_empty() {
             continue;
         }
-        row_texts.insert(node.node_id.as_str(), text);
         for cid in &node.child_ids {
             let crole = role_of.get(cid.as_str()).map(String::as_str).unwrap_or("");
             if ROW_CELL_ROLES.contains(&crole) {
                 covered_by_row.insert(cid.as_str());
+                covering_row_text.insert(cid.as_str(), text.clone());
+            }
+        }
+        row_texts.insert(node.node_id.as_str(), text);
+    }
+
+    // ---- Pass 1.5: text an ancestor's line already carries ---------------
+    //
+    // `derive_name` reaches past a node's direct children (inline code inside
+    // a paragraph, a label inside a button), and the shallower rule below
+    // only catches a StaticText whose *parent* is name-bearing. The deeper
+    // runs were therefore rendered twice: once inside the ancestor's line and
+    // again on their own line. The ancestor is emitted first and in document
+    // order, so the words survive once; only the repeat goes.
+    //
+    // Actionable descendants are never marked here: `derive_name_with_sources`
+    // stops at them, and their identifier has to keep working.
+    let mut carried_by_ancestor: HashSet<&str> = HashSet::new();
+    for node in ordered.iter().filter(|_| dedupe) {
+        if node.ignored {
+            continue;
+        }
+        let id = node.node_id.as_str();
+        let role = role_of.get(id).map(String::as_str).unwrap_or("");
+        if !NAME_FROM_CHILDREN_ROLES.contains(&role) && !derives_name_from_children(role) {
+            continue;
+        }
+        // Landmarks, layout containers and structure-only roles never print
+        // their name, so suppressing a child on their behalf would lose the
+        // only copy of the text.
+        if !ancestor_name_is_rendered(role) {
+            continue;
+        }
+        let mut name = ax_name(node);
+        if name.is_empty() && derives_name_from_children(role) {
+            name = derive_name(id, &children_of, &index);
+        }
+        // What this carrier actually prints. A row-covered cell prints nothing
+        // of its own: the row line stands in for it, and that line is built by
+        // `cell_text_with_refs`, which stops walking at nine levels. Using the
+        // unbounded derived name here marked text as carried that the row line
+        // never printed, so a deep cell lost its text entirely.
+        let printed: &str = match covering_row_text.get(id) {
+            Some(row_line) => row_line.as_str(),
+            None => name.as_str(),
+        };
+        if printed.len() < 3 {
+            continue;
+        }
+        let (_, sources) = derive_name_with_sources(id, &children_of, &index);
+        for src in sources {
+            if src == id {
+                continue;
+            }
+            let Some(src_node) = index.get(src) else {
+                continue;
+            };
+            let text = ax_name(src_node);
+            // Three characters is the same floor `ancestor_contains` uses: a
+            // shorter match says nothing about ownership.
+            if text.len() >= 3 && word_contains(printed, &text) {
+                carried_by_ancestor.insert(src);
             }
         }
     }
@@ -210,6 +276,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
                 &parent_of,
                 &index,
                 &role_of,
+                &covering_row_text,
                 node.node_id.as_str(),
                 &name,
                 3,
@@ -223,6 +290,10 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
             continue;
         }
         if suppressed_by_clickable.contains(node.node_id.as_str()) {
+            continue;
+        }
+        // Text already printed inside an ancestor's line is a duplicate.
+        if carried_by_ancestor.contains(node.node_id.as_str()) {
             continue;
         }
         if let Some(clickable_name) = clickable_non_aria.get(node.node_id.as_str()) {
@@ -266,14 +337,38 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
                     let pname = ax_name(parent);
                     if !name.is_empty()
                         && !pname.is_empty()
-                        && pname.contains(name.as_str())
+                        && word_contains(&pname, name.as_str())
                         && ancestor_name_is_rendered(prole)
                     {
                         continue;
                     }
                 }
                 // Text already present in an ancestor's name -> redundant.
-                if ancestor_contains(&parent_of, &index, &role_of, pid, &name, 3) {
+                if ancestor_contains(
+                    &parent_of,
+                    &index,
+                    &role_of,
+                    &covering_row_text,
+                    pid,
+                    &name,
+                    3,
+                ) {
+                    continue;
+                }
+                // The same, when the name-bearing ancestor sits deeper behind
+                // ignored presentational wrappers (a button label five levels
+                // up, not three). Part of the 1.9.0 duplicate-removal work, so
+                // the A/B switch turns it off with the rest.
+                if dedupe
+                    && ancestor_renders_text(
+                        &parent_of,
+                        &index,
+                        &role_of,
+                        &covering_row_text,
+                        node.node_id.as_str(),
+                        &name,
+                    )
+                {
                     continue;
                 }
                 // A control's value is already rendered as `value="..."`.
@@ -458,6 +553,78 @@ pub(super) fn compress_pruned(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap
                 .copied()
                 .unwrap_or_default(),
         });
+    }
+
+    // Drop text a rendered ancestor already carries.
+    //
+    // Chromium computes the accessible name of a list item or a link from a
+    // whole subtree, and that subtree is often reached through ignored
+    // presentational wrappers (`none` spans, layout `generic` divs). The
+    // shallower rules walk three parent links and miss those, so the same
+    // sentence printed inside the ancestor's line and again on its own line.
+    //
+    // This pass looks at the lines that were actually emitted and drops a
+    // plain text line whose words already appear in a real ancestor's line.
+    // Nothing can be lost: the text is by definition present in the ancestor's
+    // line, and actionable lines are never touched.
+    //
+    // Ancestry is taken from the raw parent links, NOT from the depth of the
+    // emitted lines. A depth-based stack assumes every intermediate node was
+    // emitted, so when a container between two subtrees is dropped (a `generic`
+    // div that folds away), the stack treats the first subtree's line as an
+    // ancestor of the second subtree's text and deletes a string the page
+    // really shows. Walking `parent_of` spends the same work and cannot make
+    // that mistake: a line is only a duplicate when an actual ancestor prints
+    // it.
+    if dedupe {
+        let emitted: HashMap<&str, &SemanticNode> =
+            out.iter().map(|n| (n.node_id.as_str(), n)).collect();
+        let mut drop: Vec<bool> = vec![false; out.len()];
+        for (i, n) in out.iter().enumerate() {
+            if n.action_id.is_some() || n.role != "text" || n.name.is_empty() {
+                continue;
+            }
+            let text = n.name.as_str();
+            let mut cursor = n.node_id.as_str();
+            let mut carried = false;
+            while let Some(parent) = parent_of.get(cursor) {
+                if let Some(anc) = emitted.get(parent) {
+                    // Only count a carrier whose own role actually prints its
+                    // name. The RootWebArea is emitted as a `text` line that
+                    // duplicates the page title (the renderer drops it later),
+                    // so counting it here deletes the descendant text while the
+                    // carrier line itself never survives: a real string loss.
+                    let anc_role = role_of.get(parent).map(String::as_str).unwrap_or("");
+                    // The carrier's name must be assembled from its children,
+                    // not merely non-empty. A `figure` whose `aria-label` says
+                    // "Markup for a table with a caption" shares the word
+                    // "table" with a code token four levels down, and that is a
+                    // coincidence, not a second copy.
+                    if ancestor_name_is_rendered(anc_role)
+                        && name_is_concatenated_from_children(anc_role)
+                        && !anc.name.is_empty()
+                        && word_contains(&anc.name, text)
+                    {
+                        carried = true;
+                        break;
+                    }
+                }
+                cursor = parent;
+            }
+            if carried {
+                if let Some(slot) = drop.get_mut(i) {
+                    *slot = true;
+                }
+            }
+        }
+        if drop.iter().any(|&d| d) {
+            let mut index = 0usize;
+            out.retain(|_| {
+                let keep = !drop.get(index).copied().unwrap_or(false);
+                index = index.saturating_add(1);
+                keep
+            });
+        }
     }
 
     // Indentation counts the ancestors that produced a line, not every

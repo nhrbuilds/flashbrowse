@@ -35,11 +35,13 @@ impl EngineSession {
                 backend: SessionBackend::Cdp(Box::new(CdpSession::launch(config.base).await?)),
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
+                target_identity: None,
             }),
             BrowserEngine::Firefox => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(BidiSession::launch(config).await?)),
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
+                target_identity: None,
             }),
         }
     }
@@ -68,6 +70,7 @@ impl EngineSession {
                 )),
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
+                target_identity: None,
             }),
             BrowserEngine::Firefox => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(
@@ -76,6 +79,7 @@ impl EngineSession {
                 )),
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
+                target_identity: None,
             }),
         }
     }
@@ -93,6 +97,7 @@ impl EngineSession {
             )),
             snapshot_options: SnapshotOptions::default(),
             snapshot_meta: SnapshotMeta::default(),
+            target_identity: None,
         })
     }
 
@@ -107,11 +112,13 @@ impl EngineSession {
                 )),
                 snapshot_options: self.snapshot_options,
                 snapshot_meta: SnapshotMeta::default(),
+                target_identity: None,
             }),
             SessionBackend::Bidi(s) => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(s.create_isolated_context(config).await?)),
                 snapshot_options: self.snapshot_options,
                 snapshot_meta: SnapshotMeta::default(),
+                target_identity: None,
             }),
         }
     }
@@ -399,6 +406,121 @@ impl EngineSession {
     /// With the default options the tree is returned unchanged, byte for
     /// byte, so a caller that asks for nothing extra pays nothing and sees
     /// nothing different.
+    /// Record what the `target` scope names right now, before the page moves.
+    ///
+    /// Call this immediately before an operation that changes the page. The
+    /// ids in a tree are positional, so the same number can name a different
+    /// element afterwards; capturing the identity first is what lets
+    /// [`Self::finish_tree_after_action`] tell a real target from a recycled
+    /// one instead of quietly rendering the wrong region.
+    pub fn capture_target_identity(&mut self) {
+        self.target_identity = match self.snapshot_options.target {
+            Some(action_id) => {
+                node_for_action(self.last_nodes(), action_id).map(|node| TargetIdentity {
+                    action_id,
+                    role: node.role.clone(),
+                    name: node.name.clone(),
+                })
+            }
+            None => None,
+        };
+    }
+
+    /// Apply the snapshot options to a tree that came back from an operation
+    /// which changed the page.
+    ///
+    /// A `target` that is gone after the action is not a caller error: the
+    /// action removed it, which is exactly what the caller asked for. It is
+    /// reported as a note, because failing here would tell an agent its click
+    /// did not happen when it did, and the agent would retry a completed
+    /// purchase. A target that still resolves but now names a *different*
+    /// element is reported too: that is the recycled-id case.
+    async fn finish_tree_after_action(&mut self, tree: String) -> Result<String, CoreError> {
+        let identity = self.target_identity.take();
+        let options = self.snapshot_options;
+        if options.is_default() {
+            self.snapshot_meta = SnapshotMeta::default();
+            return Ok(tree);
+        }
+        let (text, meta) = match &self.backend {
+            SessionBackend::Cdp(s) => {
+                s.render_snapshot(&s.last_nodes, &s.action_map, &options, true)
+                    .await
+            }
+            SessionBackend::Bidi(s) => {
+                s.render_snapshot(&s.last_nodes, &s.action_map, &options, true)
+                    .await
+            }
+        };
+        self.snapshot_meta = meta;
+        let Some(target) = options.target else {
+            match &mut self.backend {
+                SessionBackend::Cdp(s) => s.last_tree = text.clone(),
+                SessionBackend::Bidi(s) => s.last_tree = text.clone(),
+            }
+            return Ok(text);
+        };
+        if meta.target_missing {
+            // Render the whole page instead of the "nothing rendered" line: the
+            // caller asked to see a region after an action, and the honest
+            // answer is the page the action produced, said plainly.
+            let unscoped = SnapshotOptions {
+                target: None,
+                ..options
+            };
+            let (full, full_meta) = match &self.backend {
+                SessionBackend::Cdp(s) => {
+                    s.render_snapshot(&s.last_nodes, &s.action_map, &unscoped, true)
+                        .await
+                }
+                SessionBackend::Bidi(s) => {
+                    s.render_snapshot(&s.last_nodes, &s.action_map, &unscoped, true)
+                        .await
+                }
+            };
+            self.snapshot_meta = full_meta;
+            let note = format!(
+                "\n\n[flashbrowse: the action changed the page and action id {target} is no longer \
+                 in the tree, so nothing is scoped. The action itself ran to completion. The tree \
+                 above is the whole page.]"
+            );
+            let text = format!("{full}{note}");
+            match &mut self.backend {
+                SessionBackend::Cdp(s) => s.last_tree = text.clone(),
+                SessionBackend::Bidi(s) => s.last_tree = text.clone(),
+            }
+            return Ok(text);
+        }
+        // The id resolved. Did it resolve to the element the caller asked for?
+        if let Some(identity) = identity {
+            let now = node_for_action(self.last_nodes(), target);
+            let reassigned =
+                now.is_some_and(|node| node.role != identity.role || node.name != identity.name);
+            if reassigned {
+                let now_role = now.map(|node| node.role.clone()).unwrap_or_default();
+                let now_name = now.map(|node| node.name.clone()).unwrap_or_default();
+                let note = format!(
+                    "\n\n[flashbrowse: action id {target} named {} \"{}\" before this action and \
+                     names {now_role} \"{now_name}\" after it. Ids are positional, so this is the \
+                     element that took that position, not necessarily the one you meant. Re-read \
+                     the tree before acting on it again.]",
+                    identity.role, identity.name
+                );
+                let text = format!("{text}{note}");
+                match &mut self.backend {
+                    SessionBackend::Cdp(s) => s.last_tree = text.clone(),
+                    SessionBackend::Bidi(s) => s.last_tree = text.clone(),
+                }
+                return Ok(text);
+            }
+        }
+        match &mut self.backend {
+            SessionBackend::Cdp(s) => s.last_tree = text.clone(),
+            SessionBackend::Bidi(s) => s.last_tree = text.clone(),
+        }
+        Ok(text)
+    }
+
     async fn finish_tree(&mut self, tree: String) -> Result<String, CoreError> {
         let options = self.snapshot_options;
         if options.is_default() {
@@ -416,6 +538,14 @@ impl EngineSession {
             }
         };
         self.snapshot_meta = meta;
+        // A `target` the tree does not have is an explicit failure, never a
+        // tree that says it rendered nothing: a caller that asked for one
+        // region must not be handed a plausible-looking payload and exit 0.
+        if meta.target_missing {
+            if let Some(target) = options.target {
+                return Err(CoreError::ActionNotFound(target));
+            }
+        }
         match &mut self.backend {
             SessionBackend::Cdp(s) => s.last_tree = text.clone(),
             SessionBackend::Bidi(s) => s.last_tree = text.clone(),
@@ -559,27 +689,30 @@ impl EngineSession {
     }
 
     pub async fn back(&mut self) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.back().await,
             SessionBackend::Bidi(s) => s.back().await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn forward(&mut self) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.forward().await,
             SessionBackend::Bidi(s) => s.forward().await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn reload(&mut self, ignore_cache: bool) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.reload(ignore_cache).await,
             SessionBackend::Bidi(s) => s.reload(ignore_cache).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn wait_for(
@@ -676,37 +809,41 @@ impl EngineSession {
     }
 
     pub async fn click(&mut self, action_id: u32) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.click(action_id).await,
             SessionBackend::Bidi(s) => s.click(action_id).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     /// Tap an element by action id.
     pub async fn tap(&mut self, action_id: u32) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.tap(action_id).await,
             SessionBackend::Bidi(s) => s.tap(action_id).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn hover(&mut self, action_id: u32) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.hover(action_id).await,
             SessionBackend::Bidi(s) => s.hover(action_id).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn fill(&mut self, action_id: u32, text: &str) -> Result<String, CoreError> {
         limits::check_request_size("fill text", text.len())?;
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.fill(action_id, text).await,
             SessionBackend::Bidi(s) => s.fill(action_id, text).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn fill_form(
@@ -725,11 +862,12 @@ impl EngineSession {
     }
 
     pub async fn double_click(&mut self, action_id: u32) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.double_click(action_id).await,
             SessionBackend::Bidi(s) => s.double_click(action_id).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn right_click(&mut self, action_id: u32) -> Result<String, CoreError> {
@@ -745,11 +883,12 @@ impl EngineSession {
         source_id: u32,
         target_id: u32,
     ) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.drag_and_drop(source_id, target_id).await,
             SessionBackend::Bidi(s) => s.drag_and_drop(source_id, target_id).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     /// Run one coordinate mouse command and return the refreshed tree.
@@ -787,11 +926,12 @@ impl EngineSession {
     }
 
     pub async fn select(&mut self, action_id: u32, text: &str) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.select(action_id, text).await,
             SessionBackend::Bidi(s) => s.select(action_id, text).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn press_key(&mut self, key: &str) -> Result<String, CoreError> {

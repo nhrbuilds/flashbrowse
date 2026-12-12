@@ -60,8 +60,8 @@ fn depth_limit_reports_exact_omissions() {
         node(None, "text", "", 3),
     ];
     let options = SnapshotOptions {
-        geometry: false,
         max_depth: Some(1),
+        ..SnapshotOptions::default()
     };
     let rendered = render_with_options("T", "u", &nodes, &options, None);
     assert!(rendered.meta.truncated);
@@ -86,8 +86,8 @@ fn a_generous_depth_limit_omits_nothing() {
         node(None, "text", "Deep", 9),
     ];
     let options = SnapshotOptions {
-        geometry: false,
         max_depth: Some(64),
+        ..SnapshotOptions::default()
     };
     let rendered = render_with_options("T", "u", &nodes, &options, None);
     assert!(!rendered.meta.truncated);
@@ -114,7 +114,7 @@ fn geometry_is_appended_to_actionable_lines() {
     ];
     let options = SnapshotOptions {
         geometry: true,
-        max_depth: None,
+        ..SnapshotOptions::default()
     };
     let rendered = render_with_options("T", "u", &nodes, &options, Some(&map));
     assert!(
@@ -234,7 +234,7 @@ async fn geometry_matches_the_page_rect(engine: BrowserEngine) {
     let plain = session.rebuild_tree().await.expect("plain tree");
     session.set_snapshot_options(SnapshotOptions {
         geometry: true,
-        max_depth: None,
+        ..SnapshotOptions::default()
     });
     let measured = session.rebuild_tree().await.expect("measured tree");
     let line = measured
@@ -309,8 +309,8 @@ async fn depth_limit_reports_omissions_on_a_page(engine: BrowserEngine) {
     let full = session.rebuild_tree().await.expect("full tree");
 
     session.set_snapshot_options(SnapshotOptions {
-        geometry: false,
         max_depth: Some(0),
+        ..SnapshotOptions::default()
     });
     let limited = session.rebuild_tree().await.expect("limited tree");
     let meta = session.snapshot_meta();

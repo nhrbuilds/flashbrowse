@@ -10,18 +10,8 @@ use super::*;
 ///
 /// The three ways of naming an element are mutually exclusive, exactly as
 /// they are for an action.
-fn check_target(check: &Value) -> Result<Target, McpError> {
-    let action_id = match check.get("action_id") {
-        Some(raw) => {
-            let number = raw.as_u64().ok_or_else(|| {
-                McpError::InvalidParams("'action_id' must be an integer".to_string())
-            })?;
-            Some(u32::try_from(number).map_err(|_| {
-                McpError::InvalidParams("'action_id' out of range (u32 max)".to_string())
-            })?)
-        }
-        None => None,
-    };
+fn check_target(check: &Args) -> Result<Target, McpError> {
+    let action_id = arg_opt_u32(check, "action_id")?;
     arg_target(check, action_id)?.ok_or_else(|| {
         McpError::InvalidParams(
             "a check needs an action_id, a selector, or a role with a name".to_string(),
@@ -30,21 +20,21 @@ fn check_target(check: &Value) -> Result<Target, McpError> {
 }
 
 /// Read the expectation of a value check.
-fn check_expectation(check: &Value) -> Result<ValueExpect, McpError> {
-    if let Some(wanted) = check.get("equals").and_then(Value::as_str) {
-        return Ok(ValueExpect::Equals(wanted.to_string()));
+fn check_expectation(check: &Args) -> Result<ValueExpect, McpError> {
+    if let Some(wanted) = arg_opt_string(check, "equals")? {
+        return Ok(ValueExpect::Equals(wanted));
     }
-    if let Some(wanted) = check.get("contains").and_then(Value::as_str) {
-        return Ok(ValueExpect::Contains(wanted.to_string()));
+    if let Some(wanted) = arg_opt_string(check, "contains")? {
+        return Ok(ValueExpect::Contains(wanted));
     }
-    if let Some(pattern) = check.get("regex").and_then(Value::as_str) {
-        return Ok(ValueExpect::Regex(pattern.to_string()));
+    match check.get("regex")? {
+        None | Some(Value::Null) => {}
+        Some(Value::String(pattern)) => return Ok(ValueExpect::Regex(pattern.clone())),
+        Some(other) => {
+            return Err(check.wrong_type("regex", "the pattern string for a value check", other))
+        }
     }
-    if check
-        .get("non_empty")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if arg_bool(check, "non_empty")? {
         return Ok(ValueExpect::NonEmpty);
     }
     Err(McpError::InvalidParams(
@@ -53,20 +43,13 @@ fn check_expectation(check: &Value) -> Result<ValueExpect, McpError> {
 }
 
 /// Read one check out of the request.
-fn parse_check(check: &Value) -> Result<VerifyCheck, McpError> {
-    if !check.is_object() {
-        return Err(McpError::InvalidParams(
-            "every check must be an object".to_string(),
-        ));
-    }
-    let kind = check
-        .get("kind")
-        .and_then(Value::as_str)
+fn parse_check(check: &Args) -> Result<VerifyCheck, McpError> {
+    let kind = arg_opt_string(check, "kind")?
         .ok_or_else(|| McpError::InvalidParams("every check needs a 'kind'".to_string()))?;
-    match kind {
+    match kind.as_str() {
         "visible" => Ok(VerifyCheck::visible(check_target(check)?)),
         "text_visible" => {
-            let text = check.get("text").and_then(Value::as_str).ok_or_else(|| {
+            let text = arg_opt_string(check, "text")?.ok_or_else(|| {
                 McpError::InvalidParams("a text_visible check needs 'text'".to_string())
             })?;
             if text.is_empty() {
@@ -74,10 +57,18 @@ fn parse_check(check: &Value) -> Result<VerifyCheck, McpError> {
                     "a text_visible check needs 'text' that is not empty".to_string(),
                 ));
             }
-            Ok(VerifyCheck::text_visible(
-                text,
-                check.get("regex").and_then(Value::as_bool).unwrap_or(false),
-            ))
+            let regex = match check.get("regex")? {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(other) => {
+                    return Err(check.wrong_type(
+                        "regex",
+                        "a boolean for a text_visible check",
+                        other,
+                    ))
+                }
+            };
+            Ok(VerifyCheck::text_visible(&text, regex))
         }
         "value" => Ok(VerifyCheck::value(
             check_target(check)?,
@@ -91,12 +82,11 @@ fn parse_check(check: &Value) -> Result<VerifyCheck, McpError> {
 
 /// Run the checks of one call.
 pub(super) async fn call_verify(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     let raw = arguments
-        .get("checks")
-        .and_then(Value::as_array)
+        .items("checks")?
         .ok_or_else(|| McpError::InvalidParams("missing required 'checks'".to_string()))?;
     if raw.is_empty() {
         return Err(McpError::InvalidParams(
@@ -104,7 +94,7 @@ pub(super) async fn call_verify(
         ));
     }
     let mut checks = Vec::with_capacity(raw.len());
-    for check in raw {
+    for check in &raw {
         checks.push(parse_check(check)?);
     }
     let mut guard = handle.lock().await;

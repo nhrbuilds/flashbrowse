@@ -2,27 +2,23 @@ use super::navigation::focus_new_popup;
 use super::*;
 
 pub(super) async fn call_fill_form(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     let raw_fields = arguments
-        .get("fields")
-        .and_then(|v| v.as_array())
+        .items("fields")?
         .ok_or_else(|| McpError::InvalidParams("missing required 'fields' array".into()))?;
     if raw_fields.is_empty() {
         return Err(McpError::InvalidParams("'fields' must not be empty".into()));
     }
     let mut fields = Vec::with_capacity(raw_fields.len());
-    for item in raw_fields {
-        let action_id = item
-            .get("action_id")
-            .map(|_| arg_u32(item, "action_id"))
-            .transpose()?;
+    for item in &raw_fields {
+        let action_id = arg_opt_u32(item, "action_id")?;
         let value = arg_string(item, "value")?;
         let target = arg_target(item, action_id)?;
         fields.push((target, value));
     }
-    let options = arg_snapshot_options(arguments);
+    let options = arg_snapshot_options(arguments)?;
     let mut guard = handle.lock().await;
     if guard.is_none() {
         return Ok(ToolResult::error(
@@ -77,17 +73,13 @@ pub(super) async fn call_fill_form(
 }
 
 pub(super) async fn call_act(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
-    let options = arg_snapshot_options(arguments);
-    let action_id_opt = if arguments.get("action_id").is_some() {
-        Some(arg_u32(arguments, "action_id")?)
-    } else {
-        None
-    };
+    let options = arg_snapshot_options(arguments)?;
+    let action_id_opt = arg_opt_u32(arguments, "action_id")?;
     let target = arg_target(arguments, action_id_opt)?;
     let needs_target = matches!(
         action.as_str(),
@@ -108,7 +100,9 @@ pub(super) async fn call_act(
     if action == "drag_and_drop" {
         arg_u32(arguments, "target_action_id")?;
     }
-    let value = arg_opt_string(arguments, "value").unwrap_or_default();
+    let value_given = arguments.has("value")?;
+    let value = arg_opt_string(arguments, "value")?.unwrap_or_default();
+    let amount = arg_opt_number(arguments, "amount")?.unwrap_or(300.0);
 
     let mut guard = handle.lock().await;
     // Reuse existing session; if none, this is an error (must open first).
@@ -136,6 +130,20 @@ pub(super) async fn call_act(
         },
         None => None,
     };
+    // A `target` scope is validated here, before anything runs. Action ids are
+    // positional and a click can change the page, so checking the scope after
+    // the side effect would either lose the scope or report a failure for an
+    // action that did happen: an agent reads that error as "the click did not
+    // happen" and clicks again, and a form submit runs twice.
+    if let Some(scope) = options.target {
+        if !session.action_map().contains_key(&scope) {
+            return Ok(ToolResult::error(format!(
+                "target [{}] is not an action id in the current tree. Nothing was done. \
+                 Re-read the tree with browser_snapshot and use an id from it.",
+                scope
+            )));
+        }
+    }
     let resolved_action_id = resolved.as_ref().map(|resolved| resolved.action_id);
     let require_action_id = || {
         resolved_action_id
@@ -150,7 +158,7 @@ pub(super) async fn call_act(
         .map(|t| t.target_id)
         .collect();
 
-    if action == "fill" && arguments.get("value").is_none() {
+    if action == "fill" && !value_given {
         return Ok(ToolResult::error(
             "fill requires 'value' (text payload, may be empty to clear)".to_string(),
         ));
@@ -160,7 +168,7 @@ pub(super) async fn call_act(
             "press_key requires 'value' (key name, e.g. Enter, ArrowDown, a)".to_string(),
         ));
     }
-    if action == "select" && arguments.get("value").is_none() {
+    if action == "select" && !value_given {
         return Ok(ToolResult::error(
             "select requires 'value' (option text or value)".to_string(),
         ));
@@ -171,18 +179,14 @@ pub(super) async fn call_act(
                 "invalid scroll direction '{value}' (expected up|down|left|right)"
             )));
         }
-        let amount = arguments
-            .get("amount")
-            .and_then(Value::as_f64)
-            .unwrap_or(300.0);
-        if !amount.is_finite() || amount < 0.0 {
+        if amount < 0.0 {
             return Ok(ToolResult::error(
                 "scroll 'amount' must be a non-negative finite number".to_string(),
             ));
         }
     }
-    let prompt_text = arg_opt_string(arguments, "prompt_text");
-    if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action") {
+    let prompt_text = arg_opt_string(arguments, "prompt_text")?;
+    if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action")? {
         match dialog_action.as_str() {
             "accept" => session.set_dialog_override(true, prompt_text),
             "dismiss" if prompt_text.is_none() => session.set_dialog_override(false, None),
@@ -219,10 +223,6 @@ pub(super) async fn call_act(
         "select" => session.select(require_action_id()?, &value).await,
         "scroll" => {
             let direction = ScrollDirection::parse(&value).unwrap_or(ScrollDirection::Down);
-            let amount = arguments
-                .get("amount")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(300.0);
             session.scroll_at(resolved_action_id, direction, amount).await
         }
         other => {
@@ -263,7 +263,7 @@ pub(super) async fn call_act(
 }
 
 pub(super) async fn call_evaluate(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     let expression = arg_string(arguments, "expression")?;
@@ -280,6 +280,66 @@ pub(super) async fn call_evaluate(
         // that happens to look like one.
         Ok(value) => Ok(ToolResult::text(value.to_string())),
         Err(e) => Ok(ToolResult::error(e.to_string())),
+    }
+}
+
+/// Re-read the current page and return its tree.
+///
+/// Nothing acts here: this is the explicit "show me the page again" verb, and
+/// the one place a caller can ask for one subtree (`target`), a shallower
+/// tree (`max_depth`) or the compact grammar without changing the session's
+/// own defaults.
+pub(super) async fn call_snapshot(
+    arguments: &Args<'_>,
+    handle: &SessionHandle,
+    default_config: &EngineSessionConfig,
+) -> Result<ToolResult, McpError> {
+    let options = arg_snapshot_options(arguments)?;
+    let filename = arg_opt_string(arguments, "filename")?;
+    if let Some(name) = &filename {
+        super::files::check_tree_filename(name)?;
+    }
+    let mut guard = handle.lock().await;
+    let Some(session) = guard.as_mut() else {
+        return Ok(ToolResult::error(
+            "no browser session: call browser_open first".to_string(),
+        ));
+    };
+    session.set_snapshot_options(options);
+    match session.rebuild_tree().await {
+        Ok(tree) => {
+            let meta = session.snapshot_meta();
+            match filename {
+                Some(name) => Ok(filename_result(name, tree, meta, options, default_config).await),
+                None => Ok(tree_result(tree, meta, options)),
+            }
+        }
+        Err(error) => Ok(ToolResult::error(format!("{error}"))),
+    }
+}
+
+/// Return a tree to disk instead of to the context window.
+///
+/// A page whose tree is 50k tokens costs one line of context this way, and
+/// the caller reads the region it needs with `target`. The file is confined
+/// to the MCP file root; a name that would leave it is refused.
+pub(super) async fn filename_result(
+    filename: String,
+    tree: String,
+    meta: SnapshotMeta,
+    options: SnapshotOptions,
+    config: &EngineSessionConfig,
+) -> ToolResult {
+    match super::files::write_tree_file(&config.base, &filename, &tree).await {
+        Ok(summary) => {
+            let mut text = summary;
+            if !options.is_default() {
+                text.push('\n');
+                text.push_str(&snapshot_report(meta));
+            }
+            ToolResult::text(text)
+        }
+        Err(error) => ToolResult::error(error.to_string()),
     }
 }
 
@@ -317,30 +377,18 @@ pub(super) async fn call_markdown(handle: &SessionHandle) -> Result<ToolResult, 
     }
 }
 
-fn arg_u64(args: &Value, key: &str, default: u64) -> u64 {
-    args.get(key)
-        .and_then(|v| v.as_u64())
-        .unwrap_or(default)
-        .clamp(500, SCREENSHOT_PREPARE_MS_MAX)
-}
-
 pub(super) async fn call_screenshot(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
-    let action_id = if arguments.get("action_id").is_some() {
-        Some(arg_u32(arguments, "action_id")?)
-    } else {
-        None
-    };
-    let marks = arg_bool(arguments, "marks");
+    let action_id = arg_opt_u32(arguments, "action_id")?;
+    let marks = arg_bool(arguments, "marks")?;
     let opts = ScreenshotOptions {
-        full_page: arg_bool(arguments, "full_page"),
-        prepare_lazy_content: arguments
-            .get("prepare_lazy_content")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true),
-        timeout_ms: arg_u64(arguments, "timeout_ms", SCREENSHOT_PREPARE_MS_DEFAULT),
+        full_page: arg_bool(arguments, "full_page")?,
+        prepare_lazy_content: arg_bool_or(arguments, "prepare_lazy_content", true)?,
+        timeout_ms: arg_opt_u64(arguments, "timeout_ms")?
+            .unwrap_or(SCREENSHOT_PREPARE_MS_DEFAULT)
+            .clamp(500, SCREENSHOT_PREPARE_MS_MAX),
         action_id,
         marks,
     };
@@ -377,45 +425,13 @@ pub(super) async fn call_screenshot(
     }
 }
 
-/// Parse a required finite number arg, or `InvalidParams`.
-fn arg_number(args: &Value, key: &str) -> Result<f64, McpError> {
-    let raw = args
-        .get(key)
-        .ok_or_else(|| McpError::InvalidParams(format!("missing required '{key}'")))?;
-    parse_number(raw, key)
-}
-
-/// Parse an optional finite number arg.
-///
-/// A missing key is `None`. A key that is present but not a usable number is
-/// an error, so a typo is never quietly read as zero.
-fn arg_opt_number(args: &Value, key: &str) -> Result<Option<f64>, McpError> {
-    match args.get(key) {
-        None => Ok(None),
-        Some(raw) => parse_number(raw, key).map(Some),
-    }
-}
-
-/// A JSON value that must be a finite number.
-fn parse_number(raw: &Value, key: &str) -> Result<f64, McpError> {
-    let value = raw
-        .as_f64()
-        .ok_or_else(|| McpError::InvalidParams(format!("'{key}' must be a number")))?;
-    if !value.is_finite() {
-        return Err(McpError::InvalidParams(format!(
-            "'{key}' must be a finite number"
-        )));
-    }
-    Ok(value)
-}
-
 pub(super) async fn call_mouse(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let action_name = arg_string(arguments, "action")?;
-    let options = arg_snapshot_options(arguments);
+    let options = arg_snapshot_options(arguments)?;
     let Some(action) = MouseAction::parse(&action_name) else {
         return Ok(ToolResult::error(format!(
             "unknown mouse action '{action_name}' (expected click|double_click|right_click|move|down|up|drag|wheel|tap)"
@@ -423,7 +439,7 @@ pub(super) async fn call_mouse(
     };
     let x = arg_number(arguments, "x")?;
     let y = arg_number(arguments, "y")?;
-    let button = match arg_opt_string(arguments, "button") {
+    let button = match arg_opt_string(arguments, "button")? {
         Some(name) => match MouseButton::parse(&name) {
             Some(button) => button,
             None => {
@@ -498,8 +514,8 @@ pub(super) async fn call_mouse(
         .map(|t| t.target_id)
         .collect();
 
-    let prompt_text = arg_opt_string(arguments, "prompt_text");
-    if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action") {
+    let prompt_text = arg_opt_string(arguments, "prompt_text")?;
+    if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action")? {
         match dialog_action.as_str() {
             "accept" => session.set_dialog_override(true, prompt_text),
             "dismiss" if prompt_text.is_none() => session.set_dialog_override(false, None),
