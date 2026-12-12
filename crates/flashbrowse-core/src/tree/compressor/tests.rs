@@ -823,3 +823,38 @@ fn a_labelled_landmark_keeps_its_label_and_its_children() {
         .unwrap_or_else(|| panic!("the labelled list must keep a line: {out:?}"));
     assert_eq!(list.name, "Fruit list", "{out:?}");
 }
+
+/// A name the page gave a node is not a substitute for the text inside it.
+#[test]
+fn a_named_paragraph_keeps_the_text_inside_it() {
+    let nodes = vec![
+        with_children(node("1", "rootwebarea", "page", None), &["2", "5"]),
+        with_children(node("2", "paragraph", "Sum label", None), &["3"]),
+        with_children(node("3", "statictext", "child text", None), &["4"]),
+        node("4", "inlinetextbox", "child text", None),
+        with_children(node("5", "paragraph", "plain paragraph text", None), &["6"]),
+        with_children(
+            node("6", "statictext", "plain paragraph text", None),
+            &["7"],
+        ),
+        node("7", "inlinetextbox", "plain paragraph text", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    let lines: Vec<&str> = out.iter().map(|n| n.name.as_str()).collect();
+    assert!(
+        lines.contains(&"Sum label"),
+        "the name the page gave the node is printed: {lines:?}"
+    );
+    assert!(
+        lines.contains(&"child text"),
+        "the text inside the named paragraph must survive: {lines:?}"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|n| **n == "plain paragraph text")
+            .count(),
+        1,
+        "a paragraph whose name is its own text is still printed once: {lines:?}"
+    );
+}

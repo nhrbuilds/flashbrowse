@@ -169,6 +169,33 @@ fn expected(name: &str) -> String {
     name.to_string()
 }
 
+/// Same rule as the compressor's `word_contains`: `haystack` carries `needle`
+/// as whole words, so a name assembled from its children counts and a name
+/// that merely shares a fragment does not.
+fn name_carries(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    let mut from = 0usize;
+    while let Some(offset) = haystack.get(from..).and_then(|rest| rest.find(needle)) {
+        let start = from.saturating_add(offset);
+        let end = start.saturating_add(needle.len());
+        let before_ok = haystack
+            .get(..start)
+            .and_then(|s| s.chars().next_back())
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack
+            .get(end..)
+            .and_then(|s| s.chars().next())
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start.saturating_add(needle.len());
+    }
+    false
+}
+
 /// Same rule as the compressor: punctuation-only text is decoration.
 fn is_punctuation_only(s: &str) -> bool {
     s.chars()
@@ -231,9 +258,11 @@ impl Snapshot {
         })
     }
 
-    /// True when an ancestor within `depth` renders its own non-empty name,
-    /// which makes this `StaticText` a decorative duplicate.
-    fn has_named_ancestor(&self, id: &str, depth: usize) -> bool {
+    /// True when an ancestor within `depth` renders a non-empty name that
+    /// itself carries `text`, which makes this `StaticText` a duplicate. A
+    /// name the page gave the ancestor (`aria-label`) does not carry the
+    /// text inside it, so that text is still the only copy.
+    fn has_named_ancestor(&self, id: &str, depth: usize, text: &str) -> bool {
         let mut cur = id;
         for _ in 0..depth {
             let Some(parent) = self.parent_of.get(cur) else {
@@ -241,7 +270,7 @@ impl Snapshot {
             };
             if NAME_BEARING.contains(&self.role(parent)) {
                 if let Some(node) = self.node(parent) {
-                    if !name_of(node).is_empty() {
+                    if name_carries(&name_of(node), text) {
                         return true;
                     }
                 }
@@ -267,7 +296,7 @@ impl Snapshot {
                 continue;
             }
             // Decorative text inside a named control or cell.
-            if self.has_named_ancestor(&n.node_id, 3) {
+            if self.has_named_ancestor(&n.node_id, 3, &name) {
                 continue;
             }
             out.push((n.node_id.clone(), expected(&name)));

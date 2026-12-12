@@ -17,7 +17,7 @@ pub use compressor::{
 };
 pub use formatter::{
     parse_compact_header, render, render_nested, render_nested_with_options, render_with_options,
-    RenderedTree,
+    unescape_name, RenderedTree,
 };
 pub use node::{ActionMap, SemanticNode};
 pub use search::{search_tree, InvalidPattern, SearchHit, SearchOptions, SearchResults};

@@ -1126,6 +1126,16 @@ async fn firefox_screenshot_pdf_observability_routing_and_dialogs() {
     let warnings = session.console_entries(Some("warning"));
     assert!(!warnings.is_empty());
     assert!(warnings.iter().all(|entry| entry.level == "warning"));
+    // Firefox puts `info` in `level` for every console call and the call's
+    // name in `method`. A caller filtering `log` must find `console.log`.
+    let logged = session.console_entries(Some("log"));
+    assert!(
+        logged
+            .iter()
+            .any(|entry| entry.text.contains("bidi-console-token")),
+        "console.log must be recorded at level `log`, got: {:?}",
+        session.console_entries(None)
+    );
     let net = session.network_entries(false);
     assert!(net.iter().any(|n| n.url.contains("/headers-echo")));
     if let Some(hdr_req) = net.iter().find(|n| n.url.contains("/headers-echo")) {

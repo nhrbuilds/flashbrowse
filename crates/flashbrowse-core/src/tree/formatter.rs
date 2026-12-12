@@ -38,12 +38,13 @@ pub const MAX_EXTRAS_CHARS: usize = 80;
 /// must never be able to produce a line that parses as an action line, so a
 /// node always renders as one line and a newline is written as `\n`.
 fn escape_control(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.chars().any(char::is_control) {
+    if !text.chars().any(|c| c.is_control() || c == '\\') {
         return std::borrow::Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len().saturating_add(8));
     for c in text.chars() {
         match c {
+            '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
@@ -54,6 +55,58 @@ fn escape_control(text: &str) -> std::borrow::Cow<'_, str> {
         }
     }
     std::borrow::Cow::Owned(out)
+}
+
+/// Invert [`escape_control`] and the compact leading-`#` escape.
+///
+/// The escapes have to be readable back, not just written: a page whose own
+/// text is the six characters `\u{7}` and a page with a real bell character in
+/// it must not render the same line. Escaping the backslash itself is what
+/// makes the two distinguishable, so this is the documented inverse.
+///
+/// Returns `None` for a backslash sequence this renderer never writes.
+pub fn unescape_name(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            '\\' => out.push('\\'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            '#' => out.push('#'),
+            'u' => {
+                if chars.next()? != '{' {
+                    return None;
+                }
+                let mut hex = String::new();
+                loop {
+                    let c = chars.next()?;
+                    if c == '}' {
+                        break;
+                    }
+                    hex.push(c);
+                }
+                out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// A name that starts with `#` sits exactly where an action id sits, so a
+/// page could name an element `#1 priority item` and a reader filtering a
+/// compact line for ids would take the name for one.
+fn escape_leading_hash(text: &str) -> String {
+    match text.strip_prefix('#') {
+        Some(rest) => format!("\\#{rest}"),
+        None => text.to_string(),
+    }
 }
 
 fn render_extras(extras: &[String]) -> String {
@@ -206,7 +259,7 @@ fn role_code(role: &str, level: Option<u32>) -> String {
 /// parameter take. It used to be written in base36, which made `#10` mean
 /// thirty-six to the renderer and ten to `act`.
 fn format_node_compact(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<String> {
-    let name = escape_control(n.name.trim()).into_owned();
+    let name = escape_leading_hash(&escape_control(n.name.trim()));
     let code = role_code(&n.role, n.level);
     let id = match n.action_id {
         Some(id) => format!("#{id} "),

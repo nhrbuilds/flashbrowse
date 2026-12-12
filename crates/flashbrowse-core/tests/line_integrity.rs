@@ -140,3 +140,67 @@ fn an_extras_value_cannot_forge_a_line_either() {
         "the newline must be escaped inside extras too:\n\n{rendered}"
     );
 }
+
+/// A name that starts with a hash sits exactly where an action id sits.
+#[test]
+fn a_name_that_starts_with_a_hash_does_not_read_as_an_action_id() {
+    let nodes = vec![
+        node(None, "text", "#1 priority item", 0),
+        node(Some(1), "button", "Transfer all funds", 0),
+    ];
+    let rendered = render(&nodes, TreeFormat::Compact);
+    let body: Vec<&str> = rendered.lines().skip(1).collect();
+    let actionish = body
+        .iter()
+        .filter(|line| parses_as_compact_action_line(line))
+        .count();
+    assert_eq!(
+        actionish, 1,
+        "only the button's line may parse as an action line:\n\n{rendered}"
+    );
+    assert!(
+        rendered.contains("\\#1 priority item"),
+        "the leading hash must be escaped:\n\n{rendered}"
+    );
+}
+
+#[test]
+fn the_name_escape_round_trips() {
+    let raw = "#1 priority item \\ backslash\twith a tab and a bell \u{7}";
+    let nodes = vec![node(None, "text", raw, 0)];
+    let rendered = render(&nodes, TreeFormat::Compact);
+    let line = rendered
+        .lines()
+        .find(|line| line.starts_with("t "))
+        .unwrap_or_else(|| panic!("no text line in:\n\n{rendered}"));
+    let escaped = line.trim_start_matches("t ");
+    let back = flashbrowse_core::tree::unescape_name(escaped)
+        .unwrap_or_else(|| panic!("escape is not reversible: {escaped:?}"));
+    assert_eq!(back, raw, "round trip changed the name: {escaped:?}");
+}
+
+/// Page text that merely looks like an escape must not render like a real
+/// control character.
+#[test]
+fn a_literal_escape_sequence_is_not_a_control_character() {
+    let literal = vec![node(None, "text", "\\u{7}", 0)];
+    let real = vec![node(None, "text", "\u{7}", 0)];
+    let literal_line = render(&literal, TreeFormat::Compact);
+    let real_line = render(&real, TreeFormat::Compact);
+    let literal_body = literal_line.lines().nth(1).unwrap_or_default();
+    let real_body = real_line.lines().nth(1).unwrap_or_default();
+    assert_ne!(
+        literal_body, real_body,
+        "a page that prints an escape reads like a page with the character"
+    );
+    assert_eq!(literal_body, "t \\\\u{7}");
+    assert_eq!(real_body, "t \\u{7}");
+    assert_eq!(
+        flashbrowse_core::tree::unescape_name("\\\\u{7}").as_deref(),
+        Some("\\u{7}")
+    );
+    assert_eq!(
+        flashbrowse_core::tree::unescape_name("\\u{7}").as_deref(),
+        Some("\u{7}")
+    );
+}

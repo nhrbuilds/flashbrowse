@@ -479,3 +479,74 @@ async fn a_target_that_is_in_the_tree_still_scopes_the_tree() {
         "the scoped subtree must not carry the rest of the page:\n{text}"
     );
 }
+
+/// Closing a background tab renders nothing, so a `target` scope on it would
+/// be inert, and "Tab closed" would read as a scoped call that scoped
+/// something. The active tab is unchanged: closing it does return a tree.
+#[tokio::test]
+async fn browser_tabs_close_on_a_background_tab_refuses_a_target() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let handle = handle();
+    let config = SessionConfig::default();
+    let (first_tab, second_tree) = two_tabs(&handle, &config, &url).await;
+    let scope = action_id(&second_tree, "Button");
+    let before = tabs(&handle, &config).await;
+
+    let result = call_tool(
+        "browser_tabs",
+        &json!({ "action": "close", "target_id": first_tab, "target": scope }),
+        &handle,
+        &config,
+    )
+    .await
+    .expect("browser_tabs must answer, not fail the RPC");
+    let text = text_of(&result);
+    assert_eq!(result.is_error, Some(true), "the call must refuse:\n{text}");
+    for fragment in ["background tab", "cannot apply", "Nothing was done"] {
+        assert!(
+            text.contains(fragment),
+            "refusal must say {fragment:?}:\n{text}"
+        );
+    }
+    assert_eq!(
+        tabs(&handle, &config).await,
+        before,
+        "the background tab was closed before the scope was refused"
+    );
+}
+
+/// The same call on the active tab still closes it and reports a tree.
+#[tokio::test]
+async fn browser_tabs_close_on_the_active_tab_still_works_with_a_target() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let (url, _stop) = start_server();
+    let handle = handle();
+    let config = SessionConfig::default();
+    let (_first_tab, second_tree) = two_tabs(&handle, &config, &url).await;
+    let scope = action_id(second_tree.as_str(), "Button");
+    let active = tabs(&handle, &config)
+        .await
+        .into_iter()
+        .find(|(_, active)| *active)
+        .map(|(id, _)| id)
+        .expect("an active tab");
+
+    let result = call_tool(
+        "browser_tabs",
+        &json!({ "action": "close", "target_id": active, "target": scope }),
+        &handle,
+        &config,
+    )
+    .await
+    .expect("closing the active tab");
+    let text = text_of(&result);
+    assert!(
+        text.contains("Count") || text.contains("Button"),
+        "closing the active tab returns the tree of the tab it falls back to:\n{text}"
+    );
+}

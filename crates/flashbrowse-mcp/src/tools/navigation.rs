@@ -1004,6 +1004,19 @@ pub(super) async fn call_tabs(
         }
         "close" => {
             let id = arg_string(arguments, "target_id")?;
+            // Closing a background tab renders no tree, so a scope on the tab
+            // being closed has nothing to apply to. Refused before the tab
+            // closes, and the active tab keeps working: closing it returns the
+            // tree of the tab the browser falls back to.
+            if let Some(scope) = options.target {
+                if id != session.target_id() {
+                    return Ok(ToolResult::error(format!(
+                        "browser_tabs action=close on a background tab returns no action tree, so \
+                         target [{scope}] cannot apply. Nothing was done. Close the active tab to \
+                         get its tree back, or call browser_snapshot for a scoped tree."
+                    )));
+                }
+            }
             // Same as `select`: refuse an unknown scope before the tab closes,
             // never after.
             if let Some(refusal) = refuse_unknown_scope(session, options) {

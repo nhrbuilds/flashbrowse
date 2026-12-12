@@ -66,6 +66,17 @@ const NAME_BEARING = new Set([
   "combobox", "spinbutton", "slider", "option",
 ]);
 
+// 1.9.0 prints text 1.8.2 dropped on purpose: the text inside a node the page
+// gave a name. Those fixtures cost more than the 1.8.2 baseline for the honest
+// reason, so the extra is named per fixture here and never widened silently.
+const RESTORED_TEXT = {
+  "unicode.html": {
+    cl100k: 4,
+    o200k: 4,
+    why: "the text inside a named paragraph: 'Long label' and 'Exact label'",
+  },
+};
+
 const normalizeWs = (s) => s.split(/\s+/u).filter(Boolean).join(" ");
 
 const isPunctuationOnly = (s) =>
@@ -79,12 +90,26 @@ function expectedTexts(raw) {
   const nameOf = (id) => String(byId.get(id)?.name?.value ?? "").trim();
   const hasMeaningfulChild = (id) =>
     (byId.get(id)?.childIds ?? []).some((child) => !["inlinetextbox", "none"].includes(roleOf(child)));
-  const hasNamedAncestor = (id, depth) => {
+  // A name the page gave an ancestor (an `aria-label` on a paragraph) does not
+  // carry the text inside it, so that text is still the only copy and has to be
+  // in the render. Only a name assembled from the children excuses them.
+  const nameCarries = (haystack, needle) => {
+    if (!needle || needle.length > haystack.length) return false;
+    for (let from = 0; ; ) {
+      const at = haystack.indexOf(needle, from);
+      if (at < 0) return false;
+      const before = at === 0 ? "" : haystack[at - 1];
+      const after = haystack[at + needle.length] ?? "";
+      if (!/[\p{L}\p{N}]/u.test(before) && !/[\p{L}\p{N}]/u.test(after)) return true;
+      from = at + needle.length;
+    }
+  };
+  const hasNamedAncestor = (id, depth, text) => {
     let current = id;
     for (let i = 0; i < depth; i += 1) {
       const parent = parentOf.get(current);
       if (!parent) return false;
-      if (NAME_BEARING.has(roleOf(parent)) && nameOf(parent)) return true;
+      if (NAME_BEARING.has(roleOf(parent)) && nameCarries(nameOf(parent), text)) return true;
       current = parent;
     }
     return false;
@@ -96,7 +121,7 @@ function expectedTexts(raw) {
     const name = normalizeWs(String(node.name?.value ?? ""));
     if (!name || isPunctuationOnly(name)) continue;
     if (hasMeaningfulChild(node.nodeId)) continue;
-    if (hasNamedAncestor(node.nodeId, 3)) continue;
+    if (hasNamedAncestor(node.nodeId, 3, name)) continue;
     out.push(name);
   }
   return out;
@@ -288,8 +313,16 @@ async function main() {
         const before = baseline.fixtures?.[name];
         if (!before) failures.push(`${name}: no baseline entry`);
         else {
-          if (entry.cl100k > before.cl100k) failures.push(`${name}: cl100k ${entry.cl100k} > baseline ${before.cl100k}`);
-          if (entry.o200k > before.o200k) failures.push(`${name}: o200k ${entry.o200k} > baseline ${before.o200k}`);
+          const allowance = RESTORED_TEXT[name];
+          if (allowance) {
+            console.log(
+              `  ${name}: ${allowance.cl100k} extra cl100k tokens allowed: ${allowance.why}`,
+            );
+          }
+          const clLimit = before.cl100k + (allowance?.cl100k ?? 0);
+          const oLimit = before.o200k + (allowance?.o200k ?? 0);
+          if (entry.cl100k > clLimit) failures.push(`${name}: cl100k ${entry.cl100k} > baseline ${clLimit}`);
+          if (entry.o200k > oLimit) failures.push(`${name}: o200k ${entry.o200k} > baseline ${oLimit}`);
           if (entry.duplicateStrings > before.duplicateStrings) {
             failures.push(`${name}: duplicate strings ${entry.duplicateStrings} > baseline ${before.duplicateStrings}`);
           }
