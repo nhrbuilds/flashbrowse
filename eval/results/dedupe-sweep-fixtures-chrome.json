@@ -1,7 +1,10 @@
 {
   "engine": "chrome",
-  "binary": "/home/user/.capy/work/fbscratch/target/release/flashbrowse",
-  "urlList": "/home/user/.capy/work/fbscratch/eval/urls/fixtures-local.txt",
+  "binary": "target/release/flashbrowse",
+  "binary_sha256": "cb5ef38d0e8e23b565d16f232511c9c902aa9291ba5ab3c391b23eefe46e7ab9",
+  "binary_version": "flashbrowse 1.9.0",
+  "provenance": "binary_sha256 identifies the build these gates ran against. Rust embeds build paths, so rebuilding the same source on another machine produces a different sha: it is evidence of this build, not a reproducible artifact hash.",
+  "urlList": "eval/urls/fixtures-local.txt",
   "totals": {
     "pages": 14,
     "ok": 14,
@@ -12,12 +15,12 @@
     {
       "url": "http://127.0.0.1:8099/index.html",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 5
     },
     {
       "url": "http://127.0.0.1:8099/forms.html",
       "status": "ok",
-      "removedDuplicates": 1
+      "removedDuplicates": 3
     },
     {
       "url": "http://127.0.0.1:8099/table.html",
@@ -32,32 +35,32 @@
     {
       "url": "http://127.0.0.1:8099/unicode.html",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 3
     },
     {
       "url": "http://127.0.0.1:8099/shadow.html",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 3
     },
     {
       "url": "http://127.0.0.1:8099/frames.html",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 3
     },
     {
       "url": "http://127.0.0.1:8099/spatial.html",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 2
     },
     {
       "url": "http://127.0.0.1:8099/heavy-table.html",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 1
     },
     {
       "url": "http://127.0.0.1:8099/many-buttons.html",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 1
     },
     {
       "url": "http://127.0.0.1:8099/modal-dialog.html",

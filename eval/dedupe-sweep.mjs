@@ -23,7 +23,10 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import path, { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function parseArgs(argv) {
   const opts = {
@@ -225,12 +228,23 @@ async function main() {
   } catch {
     binary_version = "unknown";
   }
+  // Paths in a shipped artifact are relative to the repository root, so a
+  // reader never inherits a directory that only existed on the machine that
+  // ran the sweep.
+  const relativeToRepo = (target) => {
+    const rel = path.relative(repoRoot, path.resolve(target));
+    return rel.startsWith("..") ? null : rel;
+  };
   const report = {
     engine: opts.engine || "chrome",
-    binary: opts.bin,
+    binary: relativeToRepo(opts.bin),
     binary_sha256,
     binary_version,
-    urlList: opts.urls,
+    provenance:
+      "binary_sha256 identifies the build these gates ran against. Rust embeds " +
+      "build paths, so rebuilding the same source on another machine produces a " +
+      "different sha: it is evidence of this build, not a reproducible artifact hash.",
+    urlList: relativeToRepo(opts.urls),
     totals: { pages: urls.length, ok, defects, skipped: skips },
     results,
   };
