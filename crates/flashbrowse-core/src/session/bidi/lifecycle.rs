@@ -714,7 +714,10 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                     "exception".to_string()
                 } else {
                     match ev.get("method").and_then(Value::as_str) {
-                        Some("warn") => "warn".to_string(),
+                        // The filter names this level `warning`, which is
+                        // what Chromium reports, so the two engines answer
+                        // the same call the same way.
+                        Some("warn") => "warning".to_string(),
                         Some("error") => "error".to_string(),
                         Some("info") => "info".to_string(),
                         Some("debug") => "debug".to_string(),

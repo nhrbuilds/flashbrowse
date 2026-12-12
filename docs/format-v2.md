@@ -2,7 +2,11 @@
 
 flashbrowse writes a tree in one of two grammars. They carry exactly the same
 nodes, in the same document order, with the same action IDs and the same
-states; they differ in how many characters that costs.
+states; they differ in how many characters that costs. That is not a claim
+about good faith: `crates/flashbrowse-core/tests/compact_decode.rs` decodes
+both renderings back to nodes and fails when they disagree, and it covers the
+shape that used to disagree, a named container and a labelled list, which the
+compact grammar dropped while its children stayed indented.
 
 - `text` (the default since 1.8, and still the default in 1.9) is the grammar
   every earlier release wrote: a `Title:`/`URL:` header and one
@@ -10,7 +14,7 @@ states; they differ in how many characters that costs.
 - `compact` is the 1.9 grammar: role codes, the same decimal action IDs as
   the text grammar, and a one-space indent. On the 34 pages of the test fixture
   corpus it costs 13.7 percent fewer cl100k_base tokens than the text grammar
-  for the same content (9,312 against 10,793).
+  for the same content (9,314 against 10,793).
 
 Pick it per call, never by surprise:
 
@@ -33,16 +37,29 @@ and the other tree-returning tools. A server started with
 
 - **Header.** One line, `# fb2 | url | title`. The `fb2` marker is there so a
   parser can tell the grammars apart without guessing, and so a future grammar
-  can announce itself the same way.
+  can announce itself the same way. A `|` or a `\` inside the URL or the title
+  is escaped as `\|` and `\\`, so a reader that splits on unescaped separators
+  gets exactly two fields back: the title `Docs | Acme | Home` renders as
+  `# fb2 | https://acme.test/ | Docs \| Acme \| Home`. Newlines are written as
+  `\n` in both fields.
 - **Indent.** One space per level of rendered depth. The text grammar uses two.
-- **Role code.** One or two letters. See the table below. A role the table does
-  not know keeps its own name behind a `?` (`?sectionheader`), so an unfamiliar
-  role is readable rather than invented.
+- **Role code.** One to three characters, two for most roles and three for
+  `tab` only. See the table below. A role the table does not know keeps its own
+  name behind a `?` (`?sectionheader`), so an unfamiliar role is readable
+  rather than invented. Paragraph text is reported as `t`, so there is no `p`
+  code; a paragraph container that carries a name of its own keeps `p`.
 - **Action ID.** `#` followed by the decimal action ID, only on an actionable
-  line: `#1` is the first element, `#10` is the tenth, `#36` is the
-  thirty-sixth. The same number is what `--target`, `action_id` and every MCP
-  action parameter take, so a caller never converts it.
-- **Name.** The accessible name, unquoted and never truncated.
+  line. The ids are unique for the whole session and are never reused: a
+  document keeps the ids it was given when it is left and returned to, and a
+  new document gets the next block. The first element of a render is therefore
+  not necessarily `#1` (three pages opened in one session print `#1`/`#2`,
+  `#3`/`#4`, `#5`/`#6`). The same number is what `--target`, `action_id` and
+  every MCP action parameter take, so a caller never converts it.
+- **Name.** The accessible name, unquoted and never truncated. A name that
+  contains a newline is written on one line with the newline as `\n` (and
+  `\r`, `\t`, `\u{...}` for the other control characters), so a node never
+  occupies more than one line and page text can never start a line that reads
+  like an action line.
 - **Extras.** A parenthesised, comma-separated list of state and value, exactly
   as the text grammar writes it: `(disabled)`, `(checked)`, `(value="Ada")`.
 
@@ -80,7 +97,7 @@ so it can be reproduced offline with the fixture server on port 8098.
 | `ck` | checkbox | `rd` | radio | `sw` | switch |
 | `nv` | navigation | `bn` | banner | `mn` | main |
 | `ci` | contentinfo | `cp` | complementary | `fm` | form |
-| `rg` | region | `dg` | dialog | `p` | paragraph |
+| `rg` | region | `dg` | dialog | `p` | paragraph (named container only) |
 | `tl` | toolbar | `tab` | tab | `mi` | menuitem |
 | `mc` | menuitemcheckbox | `mr` | menuitemradio | `op` | option |
 | `sl` | slider | `sp` | spinbutton | `pb` | progressbar |

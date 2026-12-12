@@ -31,11 +31,13 @@ pub enum TreeFormat {
 }
 
 impl TreeFormat {
-    /// Parse a caller's spelling; `v1`/`v2` are accepted aliases.
+    /// Parse a caller's spelling. The only two names are `text` and
+    /// `compact`, on every surface: the CLI and the MCP server accept the
+    /// same set, so a value that works on one works on the other.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "text" | "v1" => Some(Self::Text),
-            "compact" | "v2" => Some(Self::Compact),
+            "text" => Some(Self::Text),
+            "compact" => Some(Self::Compact),
             _ => None,
         }
     }
@@ -114,4 +116,26 @@ pub struct SnapshotMeta {
     pub omitted_outside_scope: usize,
     /// True when `target` did not name a node in the current tree.
     pub target_missing: bool,
+}
+#[cfg(test)]
+mod tests {
+    use super::TreeFormat;
+
+    /// The CLI and the MCP server accept exactly the same two names.
+    ///
+    /// `v1` and `v2` were accepted by the CLI parser and refused by the MCP
+    /// enum, so the same value worked on one surface and failed on the other.
+    #[test]
+    fn only_text_and_compact_are_accepted() {
+        assert_eq!(TreeFormat::parse("text"), Some(TreeFormat::Text));
+        assert_eq!(TreeFormat::parse("compact"), Some(TreeFormat::Compact));
+        assert_eq!(TreeFormat::parse(" TEXT "), Some(TreeFormat::Text));
+        for rejected in ["v1", "v2", "ax", "", "compact2"] {
+            assert_eq!(
+                TreeFormat::parse(rejected),
+                None,
+                "{rejected:?} must not be accepted on any surface"
+            );
+        }
+    }
 }

@@ -755,3 +755,71 @@ fn a_control_label_inside_a_nested_span_is_not_rendered_twice() {
         "the button keeps its own name: {names:?}"
     );
 }
+/// `FLASHBROWSE_NO_DEDUPE` is case insensitive, and a value this build does
+/// not know is refused instead of quietly leaving dedupe on.
+///
+/// The old check was an exact match on four spellings in one call site, so
+/// `TRUE` kept dedupe on and an MCP server never read the variable at all.
+#[test]
+fn the_no_dedupe_value_is_case_insensitive_and_refuses_what_it_does_not_know() {
+    use super::{dedupe_from_value, CompressOptions};
+    for value in [
+        "1", "true", "TRUE", "True", "yes", "YES", "on", "On", " true ",
+    ] {
+        assert_eq!(
+            dedupe_from_value(value),
+            Ok(false),
+            "{value:?} must turn duplicate removal off"
+        );
+    }
+    for value in ["0", "false", "FALSE", "no", "No", "off", "OFF", ""] {
+        assert_eq!(
+            dedupe_from_value(value),
+            Ok(true),
+            "{value:?} must keep duplicate removal on"
+        );
+    }
+    for value in ["maybe", "2", "auto", "enable"] {
+        let error = dedupe_from_value(value).expect_err("an unknown value is refused");
+        assert!(
+            error.contains("FLASHBROWSE_NO_DEDUPE") && error.contains(value),
+            "{error}"
+        );
+    }
+    // The compiled default follows the process setting, which is on unless a
+    // caller turned it off.
+    assert_eq!(CompressOptions::default().dedupe, super::default_dedupe());
+}
+
+/// A landmark keeps the label its author gave it.
+///
+/// `section aria-label="Alpha section"` used to print a bare `Region` line:
+/// the landmark branch replaced the accessible name with an empty string on
+/// the theory that a landmark's name is its subtree. It is not; an
+/// `aria-label` is not in the children, so dropping it lost the only copy.
+#[test]
+fn a_labelled_landmark_keeps_its_label_and_its_children() {
+    let nodes = vec![
+        with_children(node("1", "rootwebarea", "page", None), &["2"]),
+        with_children(node("2", "region", "Alpha section", None), &["3"]),
+        node("3", "statictext", "inside A", None),
+        with_children(node("4", "list", "Fruit list", None), &["5"]),
+        with_children(node("5", "listitem", "", None), &["6"]),
+        node("6", "statictext", "apple", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    let region = out
+        .iter()
+        .find(|n| n.role == "region")
+        .unwrap_or_else(|| panic!("the region must keep a line: {out:?}"));
+    assert_eq!(region.name, "Alpha section", "{out:?}");
+    assert!(
+        out.iter().any(|n| n.name == "inside A"),
+        "the region's text must survive: {out:?}"
+    );
+    let list = out
+        .iter()
+        .find(|n| n.role == "list")
+        .unwrap_or_else(|| panic!("the labelled list must keep a line: {out:?}"));
+    assert_eq!(list.name, "Fruit list", "{out:?}");
+}

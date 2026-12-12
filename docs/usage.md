@@ -183,6 +183,10 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   `browser_network` (request/response logs, failed-only filter, response body
   inspection up to 64 KiB, persistent `set_headers`), and lazy `browser_route`
   (`Fetch.enable` wildcard fulfill/abort rules preserved across tab switches).
+  `browser_console` takes `level` from the closed set `log`, `warning`,
+  `error`, `info`, `debug`, `exception`; a misspelling is refused with that
+  list instead of answering an empty log. Firefox reports a warning as
+  `warn`, which is recorded as `warning` so both engines answer alike.
 - **Isolated browser contexts:** `browser_contexts` (`list`, `create`,
   `select`, `close`) runs isolated incognito-like `BrowserContext` sessions in
   one Chrome process without leaking cookies, `localStorage`, or background
@@ -290,10 +294,31 @@ the default grammar: a call that names none of them gets the same `Title:`/
 behavior change in 1.9.0 is duplicate removal: a line the compressor used to
 print twice now prints once (see the changelog).
 
+### Turning duplicate removal off
+
+`FLASHBROWSE_NO_DEDUPE` renders the same page with the duplicate-removal passes
+off, so the two trees can be compared. It is read once at startup and applies
+to every surface, `open`, `act`, `dump` and the MCP server alike.
+
+| value | effect |
+|---|---|
+| unset, or empty | duplicate removal on |
+| `1`, `true`, `yes`, `on` | duplicate removal off |
+| `0`, `false`, `no`, `off` | duplicate removal on |
+| anything else | refused, with the value and the accepted spellings in the message |
+
+The spellings are case insensitive (`TRUE`, `On` and ` yes ` all work). A value
+this build does not know is an error that exits 1 rather than a quiet
+"leave it on", because the caller asked for the opposite and would otherwise
+compare two identical renders.
+
 ### The compact grammar
 
 `--tree-format compact` on `open` or `dump`, `FLASHBROWSE_TREE_FORMAT=compact`
 in the environment, or `tree_format: "compact"` on any tree-returning MCP tool.
+The accepted values are exactly `text` and `compact`, on the CLI and in the
+MCP schema alike. (1.9.0 development builds briefly accepted `v1` and `v2` as
+aliases; no released version did, and they are gone.)
 The renderer writes the same nodes, in the same order, with the same action
 ids and states, but as role codes, decimal identifiers and a one-space indent
 behind one header line, instead of a `Title:`/`URL:` header and one
@@ -343,8 +368,8 @@ and an error would tell an agent it did not.
 
 ### Writing the tree to a file
 
-`--out <path>` on `open` or `dump` writes the tree whole and unrelated to
-context, and prints one summary line instead:
+`--out <path>` on `open` or `dump` writes the tree to a file instead of into
+the context, and prints one summary line instead:
 
 ```text
 tree written to page.txt (48213 bytes, 1893 lines, 465 action ids)
@@ -352,6 +377,12 @@ tree written to page.txt (48213 bytes, 1893 lines, 465 action ids)
 
 A 50k-token tree then costs one line of context, and the caller reads the
 region it needs. The file is written unwrapped and unmodified.
+
+`--out` writes a regular file. If the path is a symbolic link it is refused
+and the link is named, rather than the link being replaced by a regular file
+while its target stays untouched. With `open --session-id`, a write that
+cannot land closes the browser it launched and the error says so, so a failed
+write never leaves a live browser behind.
 
 Over MCP the same choice is `filename` on `browser_open` and
 `browser_snapshot`. The name is a plain file name (letters, digits, `-` and
@@ -373,6 +404,13 @@ screen. A tab switch back to a page keeps the ids the agent already has.
 A navigation to another page gives the new page its own block, so the ids
 of the old page are not valid there any more. Read the ids of the tree you
 act on.
+
+Inside one session an id is never reused and never points at two elements,
+and that is what makes a stale id detectable instead of silent. The price is
+that an id is not a position: the first element of a render is not
+necessarily `#1`. Three pages opened one after another in one session print
+`#1`/`#2`, then `#3`/`#4`, then `#5`/`#6`, and every one of those numbers is
+what `act` takes. Do not cache "the first id" across calls; read the tree.
 
 ## The limits a request runs into
 
@@ -612,13 +650,21 @@ belongs to the page:
 A frame of another page that reaches the walk is dropped without being
 counted: the page session has no owner element for it.
 
-**What the tree says about frames.** A frame of this page that the walk could
-not read, a frame beyond the 32 frame cap, a frame that is still loading and a
-frame that never loaded are all stated in the tree, for example:
+**What the tree says about frames.** When the frame walk reports at least one
+frame of this page in any of these states, `browser_open` and the action tools
+add one line to the tree and give the count of each state:
 
 ```
 [flashbrowse: 2 of this page's child frame(s) are not in this tree: 1 could not be read, 0 beyond the 32 frame cap, 1 still loading, 0 empty]
 ```
+
+The line is printed by `open` and by the tools that return a tree after an
+action. `dump` re-renders the nodes it collected and does not carry it. The
+line is covered by the unit tests of `frame_note` in
+`crates/flashbrowse-core/src/session/actions.rs`; a frame whose document the
+browser reports as an error page (for example a refused connection) is read as
+that page, so it does not count as a frame that could not be read, and no
+fixture in this tree makes the line print.
 
 The note counts only the frames of this page. A frame of another page is not
 content of this tree, so it is never blamed here, and it never consumes the

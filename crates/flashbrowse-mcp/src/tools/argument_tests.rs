@@ -888,3 +888,148 @@ async fn a_tree_option_on_a_call_that_renders_no_tree_is_refused() {
         );
     }
 }
+/// Assert a call answered with a tool-level refusal (a `ToolResult` error)
+/// carrying every fragment, and that no browser was started.
+async fn assert_tool_refused(tool: &str, arguments: &Value, fragments: &[&str]) -> String {
+    let (result, launched) = call(tool, arguments).await;
+    assert!(
+        !launched,
+        "{tool} {arguments}: a refused call must not launch a browser"
+    );
+    let result = result.unwrap_or_else(|error| panic!("{tool} {arguments}: {error}"));
+    let text = result
+        .content
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        result.is_error,
+        Some(true),
+        "{tool} {arguments}: expected a refusal, got {text:?}"
+    );
+    for fragment in fragments {
+        assert!(
+            text.contains(fragment),
+            "{tool} {arguments}: the refusal must contain {fragment:?}: {text}"
+        );
+    }
+    text
+}
+
+/// A key inside a nested object that the tool does not declare is refused.
+///
+/// The top level has been closed on all 25 tools since fix 04, but a typo
+/// inside `fields[0]` was accepted and ignored.
+#[tokio::test]
+async fn a_nested_key_a_tool_does_not_declare_is_refused() {
+    let message = assert_refused(
+        "browser_fill_form",
+        &json!({"fields": [{"action_id": 3, "value": "v", "valu": "x"}]}),
+        &["unknown key 'valu'", "fields[0]", "value"],
+    )
+    .await;
+    assert!(message.contains("takes"), "{message}");
+
+    assert_refused(
+        "browser_open",
+        &json!({"url": "https://x.test", "http_auth": {"username": "u", "password": "p", "realm": "r"}}),
+        &["unknown key 'realm'", "http_auth"],
+    )
+    .await;
+
+    assert_refused(
+        "browser_emulate",
+        &json!({"viewport": {"width": 800, "height": 600, "density": 2}}),
+        &["unknown key 'density'", "viewport"],
+    )
+    .await;
+
+    assert_refused(
+        "browser_verify",
+        &json!({"checks": [{"kind": "visible", "action_id": 1, "visble": true}]}),
+        &["unknown key 'visble'", "checks[0]"],
+    )
+    .await;
+}
+
+/// Every declared nested key is still accepted, so the refusal is not blanket.
+#[tokio::test]
+async fn every_declared_nested_key_is_still_accepted() {
+    for (tool, arguments) in [
+        (
+            "browser_fill_form",
+            json!({"fields": [{"role": "textbox", "name": "N", "exact": false, "value": "v"}]}),
+        ),
+        (
+            "browser_open",
+            json!({"url": "https://x.test", "http_auth": {"username": "u", "password": "p"}}),
+        ),
+        (
+            "browser_emulate",
+            json!({"viewport": {"width": 800, "height": 600, "device_scale_factor": 1.0, "mobile": false}, "geolocation": {"latitude": 1.0, "longitude": 2.0, "accuracy": 5.0}, "permissions": {"grants": ["geolocation"], "origin": "https://x.test"}}),
+        ),
+        (
+            "browser_verify",
+            json!({"checks": [{"kind": "value", "action_id": 1, "equals": "x", "contains": "x", "non_empty": true, "regex": "x", "exact": true}]}),
+        ),
+    ] {
+        super::validate_tool_arguments(tool, &arguments)
+            .unwrap_or_else(|error| panic!("{tool} must accept its own declared keys: {error}"));
+    }
+}
+/// `browser_console.level` is an enum, so a misspelling is not read as "no
+/// console errors".
+#[tokio::test]
+async fn a_console_level_outside_the_enum_is_refused() {
+    let message = assert_refused(
+        "browser_console",
+        &json!({"action": "list", "level": "eror"}),
+        &["'level' must be one of", "warning", "exception"],
+    )
+    .await;
+    assert!(message.contains("eror"), "{message}");
+    for level in ["log", "warning", "error", "info", "debug", "exception"] {
+        let (result, _) = call(
+            "browser_console",
+            &json!({"action": "list", "level": level}),
+        )
+        .await;
+        if let Err(McpError::InvalidParams(message)) = result {
+            panic!("{level} must be a valid level: {message}");
+        }
+    }
+}
+/// A parameter that only one action can use is refused for the others,
+/// instead of being accepted and ignored.
+#[tokio::test]
+async fn an_inert_action_parameter_is_refused_by_name() {
+    assert_tool_refused(
+        "browser_act",
+        &json!({"action": "hover", "action_id": 1, "target_action_id": 5}),
+        &["target_action_id", "drag_and_drop", "Nothing was done"],
+    )
+    .await;
+    assert_tool_refused(
+        "browser_navigate",
+        &json!({"action": "back", "ignore_cache": true}),
+        &["ignore_cache", "reload", "Nothing was done"],
+    )
+    .await;
+}
+/// A scroll with no direction used to mean "down" without saying so.
+#[tokio::test]
+async fn a_scroll_without_a_direction_is_refused() {
+    assert_tool_refused(
+        "browser_act",
+        &json!({"action": "scroll", "value": ""}),
+        &["scroll requires 'value'", "Nothing was done"],
+    )
+    .await;
+    assert_tool_refused(
+        "browser_act",
+        &json!({"action": "scroll", "value": "sideways"}),
+        &["invalid scroll direction", "up|down|left|right"],
+    )
+    .await;
+}

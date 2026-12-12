@@ -429,15 +429,18 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         if role == "form" && name.is_empty() {
             continue;
         }
-        // Landmark roles (main/banner/navigation/...) carry a name that is
-        // the concatenation of their whole subtree - the children are
-        // emitted individually, so we keep only the structural label.
+        // Landmark roles (main/banner/navigation/...) can carry a name the
+        // author gave them (`aria-label`, `aria-labelledby`). That name is
+        // not a concatenation of the subtree, so dropping it loses a label
+        // nothing else repeats: `section aria-label="Billing"` came out as a
+        // bare `Region` line. The children are emitted individually, so only
+        // the label is kept here, never a derived name.
         if LANDMARK_ROLES.contains(&role) && !node.child_ids.is_empty() {
             out.push(SemanticNode {
                 action_id: None,
                 level: None,
                 role: role.to_string(),
-                name: String::new(),
+                name: name.clone(),
                 extras: Vec::new(),
                 node_id: node.node_id.clone(),
                 depth: depths
@@ -453,9 +456,15 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         if LAYOUT_CONTAINER_ROLES.contains(&role) && !node.child_ids.is_empty() {
             continue;
         }
-        // Pure structure (list items): no label, no name - the children
-        // carry everything worth emitting.
-        if STRUCTURE_ONLY_ROLES.contains(&role) && !node.child_ids.is_empty() {
+        // Pure structure: no label, no name - the children carry everything
+        // worth emitting. A list the author labelled is the exception: the
+        // label is not in its children, so it is emitted and the list keeps
+        // one line. A table's name is the concatenation of its rows, which
+        // are emitted on their own, so it stays dropped.
+        if STRUCTURE_ONLY_ROLES.contains(&role)
+            && !node.child_ids.is_empty()
+            && (role != "list" || name.is_empty())
+        {
             continue;
         }
         // A StaticText that owns *meaningful* children is a concatenation of

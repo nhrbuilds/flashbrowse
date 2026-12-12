@@ -117,10 +117,9 @@ pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::R
                 // sets FLASHBROWSE_NO_DEDUPE to render the same page with the
                 // dedupe off, so the two trees can be diffed. Pruning otherwise
                 // stays on, which is what isolates the dedupe from the rest.
-                let dedupe = !matches!(
-                    std::env::var("FLASHBROWSE_NO_DEDUPE").as_deref(),
-                    Ok("1") | Ok("true") | Ok("yes") | Ok("on")
-                );
+                // Parsed once at startup by `main`, which refuses a value
+                // this build does not know; here it is only read.
+                let dedupe = flashbrowse_core::tree::default_dedupe();
                 let opts = CompressOptions {
                     prune: !no_prune,
                     dedupe,

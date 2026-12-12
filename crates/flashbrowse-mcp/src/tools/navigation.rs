@@ -10,6 +10,14 @@ pub(super) async fn call_navigate(
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
     let ignore_cache = arg_bool(arguments, "ignore_cache")?;
+    // The cache is bypassed on a reload only: a history navigation has no
+    // cache decision this build can make. The key used to be accepted and
+    // ignored, which reads as "the reload you asked for happened".
+    if ignore_cache && action != "reload" {
+        return Ok(ToolResult::error(format!(
+            "ignore_cache applies to action=reload only, and the action here is '{action}'. Nothing was done."
+        )));
+    }
     let options = arg_snapshot_options(arguments)?;
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
