@@ -1,7 +1,10 @@
 {
   "engine": "chrome",
-  "binary": "/home/user/.capy/work/fbscratch/target/release/flashbrowse",
-  "urlList": "/home/user/.capy/work/fbscratch/eval/urls/real-public.txt",
+  "binary": "target/release/flashbrowse",
+  "binary_sha256": "cb5ef38d0e8e23b565d16f232511c9c902aa9291ba5ab3c391b23eefe46e7ab9",
+  "binary_version": "flashbrowse 1.9.0",
+  "provenance": "binary_sha256 identifies the build these gates ran against. Rust embeds build paths, so rebuilding the same source on another machine produces a different sha: it is evidence of this build, not a reproducible artifact hash.",
+  "urlList": "eval/urls/real-public.txt",
   "totals": {
     "pages": 19,
     "ok": 14,
@@ -12,17 +15,17 @@
     {
       "url": "https://example.com",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 6
     },
     {
       "url": "https://www.iana.org/domains/example",
       "status": "ok",
-      "removedDuplicates": 2
+      "removedDuplicates": 10
     },
     {
       "url": "https://www.wikipedia.org",
       "status": "ok",
-      "removedDuplicates": 3
+      "removedDuplicates": 21
     },
     {
       "url": "https://developer.mozilla.org/en-US/docs/Web/HTML",
@@ -37,12 +40,12 @@
     {
       "url": "https://www.rust-lang.org",
       "status": "ok",
-      "removedDuplicates": 1
+      "removedDuplicates": 19
     },
     {
       "url": "https://doc.rust-lang.org/std/",
       "status": "ok",
-      "removedDuplicates": 22
+      "removedDuplicates": 108
     },
     {
       "url": "https://httpbin.org/forms/post",
@@ -57,7 +60,7 @@
     {
       "url": "https://the-internet.herokuapp.com/tables",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 3
     },
     {
       "url": "https://the-internet.herokuapp.com/dropdown",
@@ -82,27 +85,27 @@
     {
       "url": "https://www.w3.org/WAI/demos/bad/",
       "status": "ok",
-      "removedDuplicates": 13
+      "removedDuplicates": 44
     },
     {
       "url": "https://github.com/torvalds/linux",
       "status": "ok",
-      "removedDuplicates": 4
+      "removedDuplicates": 5
     },
     {
       "url": "https://jsonplaceholder.typicode.com/",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 14
     },
     {
       "url": "https://httpstat.us/200",
       "status": "skipped",
-      "reason": "Command failed: /home/user/.capy/work/fbscratch/target/release/flashbrowse dump https://httpstat.us/200 --format axtree-nested"
+      "reason": "Command failed: /home/user/.capy/work/f1/repo/target/release/flashbrowse dump https://httpstat.us/200 --format axtree-nested"
     },
     {
       "url": "https://httpstat.us/500",
       "status": "skipped",
-      "reason": "Command failed: /home/user/.capy/work/fbscratch/target/release/flashbrowse dump https://httpstat.us/500 --format axtree-nested"
+      "reason": "Command failed: /home/user/.capy/work/f1/repo/target/release/flashbrowse dump https://httpstat.us/500 --format axtree-nested"
     }
   ]
 }

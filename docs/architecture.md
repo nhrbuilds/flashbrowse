@@ -80,7 +80,9 @@ Tree types and rendering are in `tree/node.rs` and `tree/formatter.rs`.
 `tree/compressor.rs` coordinates AX tree conversion. The full-tree and pruned
 algorithms live in `tree/compressor/full.rs` and
 `tree/compressor/pruned.rs`. The renderer writes one of two grammars
-(`tree::TreeFormat`): `text` (the default, unchanged since 1.8) and `compact`
+(`tree::TreeFormat`): `text` (the default; 1.9.0 removed duplicates from it
+and corrected the name it prints for a landmark, a labelled list and a named
+node) and `compact`
 (role codes, decimal ids, one-space indent). Both grammars are produced from the
 same emitted `SemanticNode` list, so a change to compression reaches both, and
 the compact path is covered by a test that decodes its lines back to the same
