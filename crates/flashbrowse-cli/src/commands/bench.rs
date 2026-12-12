@@ -237,7 +237,7 @@ async fn bench_geometry_cost(url: &str, config: EngineSessionConfig) -> anyhow::
     }
     session.set_snapshot_options(SnapshotOptions {
         geometry: true,
-        max_depth: None,
+        ..SnapshotOptions::default()
     });
     let mut measured: Vec<u128> = Vec::with_capacity(ROUNDS);
     for _ in 0..ROUNDS {

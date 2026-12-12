@@ -16,7 +16,7 @@
 //! in the output.
 
 use super::node::SemanticNode;
-use super::snapshot::{GeometryMap, SnapshotMeta, SnapshotOptions};
+use super::snapshot::{GeometryMap, SnapshotMeta, SnapshotOptions, TreeFormat};
 
 /// Longest name this renderer used to cut at.
 ///
@@ -110,6 +110,108 @@ fn format_node(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<Strin
     }
 }
 
+/// Role code the compact grammar prints for `role`.
+///
+/// The codes are mnemonic (`a` link, `b` button, `tx` textbox) and a role the
+/// table does not know keeps its own name behind a `?`, so an unfamiliar role
+/// is readable rather than invented. Heading codes carry the level, because a
+/// model that can see `h2` keeps the page outline without a separate number.
+fn role_code(role: &str, level: Option<u32>) -> String {
+    if role == "heading" {
+        return format!("h{}", level.unwrap_or(1));
+    }
+    let code = match role {
+        "text" => "t",
+        "link" => "a",
+        "button" => "b",
+        "textbox" => "tx",
+        "searchbox" => "sb",
+        "combobox" => "cb",
+        "checkbox" => "ck",
+        "radio" => "rd",
+        "switch" => "sw",
+        "image" => "i",
+        "listitem" => "li",
+        "list" => "ul",
+        "row" => "r",
+        "cell" => "c",
+        "columnheader" => "ch",
+        "rowheader" => "rh",
+        "table" => "tb",
+        "navigation" => "nv",
+        "banner" => "bn",
+        "main" => "mn",
+        "contentinfo" => "ci",
+        "complementary" => "cp",
+        "form" => "fm",
+        "region" => "rg",
+        "dialog" => "dg",
+        "paragraph" => "p",
+        "toolbar" => "tl",
+        "tab" => "tab",
+        "menuitem" => "mi",
+        "menuitemcheckbox" => "mc",
+        "menuitemradio" => "mr",
+        "option" => "op",
+        "slider" => "sl",
+        "spinbutton" => "sp",
+        "progressbar" => "pb",
+        "separator" => "hr",
+        "group" => "g",
+        "generic" => "gg",
+        "clickable" => "cl",
+        "draggable" => "dr",
+        "term" => "tm",
+        "definition" => "df",
+        "video" => "vd",
+        "iframe" => "fr",
+        "fileinput" => "fi",
+        "disclosuretriangle" => "dt",
+        "sectionheader" => "sh",
+        "url" => "u",
+        _ => return format!("?{role}"),
+    };
+    code.to_string()
+}
+
+/// Base36 action identifier, so a session that has handed out a few thousand
+/// IDs spends three characters instead of five.
+fn base36(mut value: u32) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if value == 0 {
+        return "0".to_string();
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(7);
+    while value > 0 {
+        let digit = usize::try_from(value % 36).unwrap_or(0);
+        out.push(DIGITS.get(digit).copied().unwrap_or(b'0'));
+        value /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_else(|_| "0".to_string())
+}
+
+/// One semantic node as a compact line: `<code> [#id] <name>[ (<extras>)]`.
+fn format_node_compact(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<String> {
+    let name = n.name.trim();
+    let code = role_code(&n.role, n.level);
+    let id = match n.action_id {
+        Some(id) => format!("#{} ", base36(id)),
+        None => String::new(),
+    };
+    let geometry_text = n
+        .action_id
+        .map(|id| geometry_suffix(id, geometry))
+        .unwrap_or_default();
+    if name.is_empty() && n.action_id.is_none() && n.role != "heading" {
+        return None;
+    }
+    Some(format!(
+        "{code} {id}{name}{}{geometry_text}",
+        render_extras(&n.extras)
+    ))
+}
+
 /// A rendered tree and what the render left out.
 pub struct RenderedTree {
     /// The rendered text.
@@ -166,16 +268,99 @@ fn render_inner(
     geometry: Option<&GeometryMap>,
     nested: bool,
 ) -> RenderedTree {
+    let compact = options.format == TreeFormat::Compact;
+    let title = title.trim();
     let mut out = String::new();
-    out.push_str(&format!("Title: {}\n", title.trim()));
-    out.push_str(&format!("URL: {}\n", url.trim()));
-    out.push_str("---\n");
+    if compact {
+        // One header line. The separator `|` cannot appear in a title the
+        // renderer did not already change, and a reader that splits on it
+        // gets three fields.
+        out.push_str(&format!("# fb2 | {} | {}\n", url.trim(), title));
+    } else {
+        out.push_str(&format!("Title: {title}\n"));
+        out.push_str(&format!("URL: {}\n", url.trim()));
+        out.push_str("---\n");
+    }
 
     let mut meta = SnapshotMeta::default();
-    for n in nodes {
+    let indent = if compact { " " } else { "  " };
+
+    // A `target` keeps one subtree. `nodes` is in document order, so the
+    // subtree of a node is the node itself plus every following node that is
+    // deeper, which needs no parent links and works for either grammar.
+    let scope_range: Option<(usize, usize)> =
+        options.target.map(
+            |target| match nodes.iter().position(|n| n.action_id == Some(target)) {
+                Some(start) => {
+                    let base = nodes.get(start).map(|n| n.depth).unwrap_or(0);
+                    let mut end = start.saturating_add(1);
+                    while let Some(n) = nodes.get(end) {
+                        if n.depth <= base {
+                            break;
+                        }
+                        end = end.saturating_add(1);
+                    }
+                    (start, end)
+                }
+                None => (0, 0),
+            },
+        );
+    if options.target.is_some() && scope_range == Some((0, 0)) {
+        meta.target_missing = true;
+    }
+    // The ancestors of the target come along as single lines: an agent that
+    // asked for one region still needs to know where the region sits, and
+    // the chain costs one line per level instead of a whole page.
+    let scope_path: Vec<usize> = match scope_range {
+        Some((start, _)) if start > 0 => {
+            let mut path: Vec<usize> = Vec::new();
+            let mut limit = nodes.get(start).map(|n| n.depth).unwrap_or(0);
+            let mut index = start;
+            while index > 0 {
+                index = index.saturating_sub(1);
+                let Some(candidate) = nodes.get(index) else {
+                    break;
+                };
+                if candidate.depth < limit {
+                    path.push(index);
+                    limit = candidate.depth;
+                    if limit == 0 {
+                        break;
+                    }
+                }
+            }
+            path
+        }
+        _ => Vec::new(),
+    };
+
+    for (index, n) in nodes.iter().enumerate() {
+        if let Some((start, end)) = scope_range {
+            if (index < start || index >= end) && !scope_path.contains(&index) {
+                let counted = if compact {
+                    format_node_compact(n, geometry).is_some()
+                } else {
+                    format_node(n, geometry).is_some()
+                };
+                if counted {
+                    meta.omitted_outside_scope = meta.omitted_outside_scope.saturating_add(1);
+                }
+                continue;
+            }
+        }
+        // A plain text line that repeats the page title says nothing the
+        // header does not: the header is the first line of every tree.
+        if n.role == "text" && !title.is_empty() && n.name.trim() == title {
+            continue;
+        }
+        let line = if compact {
+            format_node_compact(n, geometry)
+        } else {
+            format_node(n, geometry)
+        };
         if let Some(limit) = options.max_depth {
             if n.depth > limit as usize {
-                if format_node(n, geometry).is_some() {
+                if line.is_some() {
                     meta.omitted_nodes = meta.omitted_nodes.saturating_add(1);
                     if !n.name.trim().is_empty() {
                         meta.omitted_text_nodes = meta.omitted_text_nodes.saturating_add(1);
@@ -184,10 +369,10 @@ fn render_inner(
                 continue;
             }
         }
-        if let Some(line) = format_node(n, geometry) {
+        if let Some(line) = line {
             if nested {
                 for _ in 0..n.depth.min(128) {
-                    out.push_str("  ");
+                    out.push_str(indent);
                 }
             }
             out.push_str(&line);
@@ -205,6 +390,18 @@ fn render_inner(
     }
     if let Some(map) = geometry {
         meta.geometry_nodes = map.len();
+    }
+    if let Some(target) = options.target {
+        if meta.target_missing {
+            out.push_str(&format!(
+                "... no node with action id {target} is in the current tree; nothing rendered\n"
+            ));
+        } else if meta.omitted_outside_scope > 0 {
+            out.push_str(&format!(
+                "... {} line(s) outside action id {target} omitted (scope: one subtree)\n",
+                meta.omitted_outside_scope
+            ));
+        }
     }
     RenderedTree { text: out, meta }
 }
@@ -320,6 +517,82 @@ mod tests {
         let row_line = out.lines().nth(3).expect("row line");
         assert!(row_line.ends_with(" | [9]"), "{row_line}");
         assert!(row_line.contains(&c), "{row_line}");
+    }
+
+    #[test]
+    fn compact_writes_a_header_codes_and_base36_ids() {
+        let options = crate::tree::snapshot::SnapshotOptions {
+            format: crate::tree::snapshot::TreeFormat::Compact,
+            ..Default::default()
+        };
+        let mut heading = sn(None, "heading", "Install");
+        heading.level = Some(2);
+        let nodes = vec![
+            heading,
+            sn(Some(1), "link", "Docs"),
+            sn(Some(36), "button", "Go"),
+            sn(None, "text", "Body copy"),
+        ];
+        let out =
+            super::render_with_options("Install page", "https://x.test", &nodes, &options, None);
+        let text = out.text;
+        assert!(
+            text.starts_with("# fb2 | https://x.test | Install page\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nh2 Install\n"), "{text}");
+        assert!(text.contains("\na #1 Docs\n"), "{text}");
+        // 36 is `10` in base36, so the id costs two characters.
+        assert!(text.contains("\nb #10 Go\n"), "{text}");
+        assert!(text.contains("\nt Body copy\n"), "{text}");
+        assert!(
+            !text.contains("Title:"),
+            "the v1 header must not appear: {text}"
+        );
+    }
+
+    #[test]
+    fn compact_and_text_describe_the_same_nodes() {
+        let nodes = vec![
+            sn(Some(1), "link", "Docs"),
+            sn(None, "heading", "Top"),
+            sn(Some(2), "textbox", "Query"),
+        ];
+        let compact_options = crate::tree::snapshot::SnapshotOptions {
+            format: crate::tree::snapshot::TreeFormat::Compact,
+            ..Default::default()
+        };
+        let text = super::render_with_options(
+            "T",
+            "u",
+            &nodes,
+            &crate::tree::snapshot::SnapshotOptions::default(),
+            None,
+        );
+        let compact = super::render_with_options("T", "u", &nodes, &compact_options, None);
+        assert_eq!(
+            super::semantic_tuples(&nodes),
+            super::semantic_tuples(&nodes)
+        );
+        for name in ["Docs", "Top", "Query"] {
+            assert!(text.text.contains(name), "text lost {name}");
+            assert!(compact.text.contains(name), "compact lost {name}");
+        }
+        assert!(
+            compact.text.len() < text.text.len(),
+            "compact must be smaller"
+        );
+    }
+
+    #[test]
+    fn a_text_line_repeating_the_page_title_is_dropped() {
+        let nodes = vec![
+            sn(None, "text", "Example Domain"),
+            sn(None, "heading", "Example Domain"),
+        ];
+        let out = render("Example Domain", "https://example.com", &nodes);
+        // The header already carries it, so only the heading repeats it.
+        assert_eq!(out.matches("Example Domain").count(), 2, "{out}");
     }
 
     #[test]

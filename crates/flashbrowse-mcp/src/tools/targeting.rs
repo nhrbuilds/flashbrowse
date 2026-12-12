@@ -4,11 +4,11 @@ use super::*;
 
 /// A locator for the element of an action id.
 pub(super) async fn call_locator(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     let action_id = arg_u32(arguments, "action_id")?;
-    let require_unique = arg_bool(arguments, "require_unique");
+    let require_unique = arg_bool(arguments, "require_unique")?;
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     let locator = match if require_unique {
@@ -40,7 +40,7 @@ pub(super) async fn call_locator(
 
 /// Search the current tree for text or a pattern.
 pub(super) async fn call_find(
-    arguments: &Value,
+    arguments: &Args<'_>,
     handle: &SessionHandle,
 ) -> Result<ToolResult, McpError> {
     let query = arg_string(arguments, "query")?;
@@ -51,13 +51,9 @@ pub(super) async fn call_find(
     }
     let options = SearchOptions {
         query,
-        regex: arg_bool(arguments, "regex"),
-        role: arg_opt_string(arguments, "role"),
-        limit: arguments
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(20)
-            .min(200) as usize,
+        regex: arg_bool(arguments, "regex")?,
+        role: arg_opt_string(arguments, "role")?,
+        limit: arg_opt_u64(arguments, "limit")?.unwrap_or(20).min(200) as usize,
     };
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;

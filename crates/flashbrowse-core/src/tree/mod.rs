@@ -17,4 +17,6 @@ pub use formatter::{
 };
 pub use node::{ActionMap, SemanticNode};
 pub use search::{search_tree, InvalidPattern, SearchHit, SearchOptions, SearchResults};
-pub use snapshot::{GeometryMap, NodeBox, SnapshotMeta, SnapshotOptions, MAX_GEOMETRY_BOXES};
+pub use snapshot::{
+    GeometryMap, NodeBox, SnapshotMeta, SnapshotOptions, TreeFormat, MAX_GEOMETRY_BOXES,
+};

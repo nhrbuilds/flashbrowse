@@ -322,6 +322,72 @@ fn action_failures(s: &Snapshot) -> Vec<String> {
     failures
 }
 
+/// One rendered line: its depth, whether it carries an action id, its role
+/// and its text.
+fn parse_rendered(out: &str) -> Vec<(usize, bool, String, String)> {
+    let mut lines = Vec::new();
+    for raw in out.lines() {
+        if raw.trim().is_empty() || raw.starts_with("Title:") || raw.starts_with("URL:") {
+            continue;
+        }
+        if raw == "---" || raw.starts_with("...") {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        let mut rest = raw.trim_start();
+        let mut actionable = false;
+        if let Some(tail) = rest.strip_prefix('[') {
+            if tail.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                actionable = true;
+                if let Some(close) = rest.find(']') {
+                    rest = rest
+                        .get(close.saturating_add(1)..)
+                        .unwrap_or("")
+                        .trim_start();
+                }
+            }
+        }
+        let (role, text) = match rest.split_once(": ") {
+            Some((role, text)) => (role.to_string(), text.to_string()),
+            None => (String::new(), rest.to_string()),
+        };
+        let text = text.trim().trim_matches('"').to_string();
+        lines.push((indent, actionable, role, text));
+    }
+    lines
+}
+
+/// A plain text line whose words are already inside an ancestor's line is a
+/// second copy, and the 1.9 compressor must not write it.
+///
+/// This is the structural form of accuracy rule 1: every visible string at
+/// least once, and at most once.
+fn redundancy_failures(s: &Snapshot) -> Vec<String> {
+    let lines = parse_rendered(&s.out);
+    let mut failures = Vec::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    for (indent, actionable, role, text) in lines {
+        while let Some((depth, _)) = stack.last() {
+            if *depth < indent {
+                break;
+            }
+            stack.pop();
+        }
+        if !actionable && role == "Text" && text.chars().count() >= 4 {
+            for (_, ancestor) in &stack {
+                if ancestor.contains(&text) {
+                    failures.push(format!(
+                        "text rendered twice: {text:?} is already inside {ancestor:?}"
+                    ));
+                    break;
+                }
+            }
+        }
+        stack.push((indent, text));
+    }
+    failures
+}
+
 fn order_failures(s: &Snapshot, markers: &[&str]) -> Vec<String> {
     let mut failures = Vec::new();
     let mut last = 0usize;
@@ -469,6 +535,35 @@ const CASES: &[Case] = &[
         required: &[],
     },
     Case {
+        file: "inline-code.html",
+        markers: &["Environment variables", "Point at a binary with"],
+        unique: &["FLASHBROWSE_ENGINE", "--log-format json"],
+        counts: &[("--chrome-path", 1)],
+        absent: &[],
+        required: &["CHROME_PATH"],
+    },
+    Case {
+        file: "icon-button.html",
+        markers: &["Toolbar", "Search or jump to, type / to search"],
+        unique: &[
+            "Open the main menu",
+            "Show notifications",
+            "Save draft",
+            "Search or jump to, type / to search",
+        ],
+        counts: &[],
+        absent: &[],
+        required: &[],
+    },
+    Case {
+        file: "table-rows.html",
+        markers: &["Releases", "Version", "1.9.0"],
+        unique: &["--tree-format compact", "Native WebDriver BiDi sessions"],
+        counts: &[],
+        absent: &[],
+        required: &["1.8.0"],
+    },
+    Case {
         file: "unicode.html",
         markers: &["Unicode fixture", "Emoji", "Line one", "Combining"],
         unique: &["日本語のテキスト", "مرحبا بالعالم"],
@@ -557,6 +652,7 @@ async fn fidelity_across_fixtures() {
         case_failures.extend(text_recall_failures(&snap));
         case_failures.extend(action_failures(&snap));
         case_failures.extend(order_failures(&snap, case.markers));
+        case_failures.extend(redundancy_failures(&snap));
         case_failures.extend(duplicate_failures(&snap, case.unique));
         case_failures.extend(count_failures(&snap, case.counts));
         case_failures.extend(absent_failures(&snap, case.absent));

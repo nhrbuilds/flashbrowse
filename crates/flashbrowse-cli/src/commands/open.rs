@@ -12,6 +12,7 @@ pub async fn run(
     url: String,
     session_id: Option<String>,
     options: SnapshotOptions,
+    out: Option<std::path::PathBuf>,
     mut config: EngineSessionConfig,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
@@ -99,14 +100,14 @@ pub async fn run(
                             return Err(error.into());
                         }
                     };
-                    crate::write_stdout(format_args!("{tree}"))?;
+                    crate::write_tree(&tree, out.as_deref())?;
                     crate::write_stdout(format_args!(
                         "(persistent session '{id}' pid {} - 'flashbrowse close --session-id {id}' to stop)",
                         detached.pid
                     ))?;
                 }
                 None => {
-                    let written = crate::write_stdout(format_args!("{tree}"));
+                    let written = crate::write_tree(&tree, out.as_deref());
                     session.shutdown().await;
                     written?;
                 }

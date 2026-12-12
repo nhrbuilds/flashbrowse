@@ -52,7 +52,7 @@ async fn test_mcp_stdio_e2e() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_array())
         .expect("tools list");
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
     let names: Vec<String> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(str::to_string))
@@ -68,6 +68,7 @@ async fn test_mcp_stdio_e2e() {
         "browser_storage_state",
         "browser_upload",
         "browser_downloads",
+        "browser_snapshot",
     ] {
         assert!(names.contains(&want.to_string()), "missing tool {want}");
     }

@@ -4,6 +4,8 @@
 
 #[path = "mcp_stdio_e2e/actions.rs"]
 mod actions;
+#[path = "mcp_stdio_e2e/arguments.rs"]
+mod arguments;
 #[path = "mcp_stdio_e2e/basic.rs"]
 mod basic;
 #[path = "mcp_stdio_e2e/network.rs"]

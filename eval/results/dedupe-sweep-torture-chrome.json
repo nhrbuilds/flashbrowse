@@ -1,0 +1,38 @@
+{
+  "engine": "chrome",
+  "binary": "./target/release/flashbrowse",
+  "urlList": "eval/urls/torture-sites.txt",
+  "totals": {
+    "pages": 5,
+    "ok": 3,
+    "defects": 0,
+    "skipped": 2
+  },
+  "results": [
+    {
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTML",
+      "status": "unstable",
+      "reason": "page content changed between two renders"
+    },
+    {
+      "url": "https://doc.rust-lang.org/std/",
+      "status": "ok",
+      "removedDuplicates": 22
+    },
+    {
+      "url": "https://github.com/torvalds/linux",
+      "status": "ok",
+      "removedDuplicates": 4
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/infinite_scroll",
+      "status": "unstable",
+      "reason": "page content changed between two renders"
+    },
+    {
+      "url": "https://www.rust-lang.org",
+      "status": "ok",
+      "removedDuplicates": 1
+    }
+  ]
+}

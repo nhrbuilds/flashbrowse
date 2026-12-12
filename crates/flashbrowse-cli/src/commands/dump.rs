@@ -7,18 +7,32 @@ use flashbrowse_core::{
 
 use flashbrowse_core::observability;
 
+/// The dump-specific inputs: what to extract, how to render it, and where
+/// (if anywhere) to write the payload. Bundled so the entry point stays a
+/// single argument plus the session config.
+pub struct DumpRequest {
+    pub url: String,
+    pub format: String,
+    pub no_prune: bool,
+    pub strict: bool,
+    pub min_words: usize,
+    pub options: SnapshotOptions,
+    pub out_path: Option<std::path::PathBuf>,
+}
+
 /// Emit Markdown, a compressed tree, a raw CDP AX tree, or a same-open
 /// raw-and-rendered bundle for fidelity diagnostics.
 /// Format is validated BEFORE launch so a typo costs zero browsers (H7).
-pub async fn run(
-    url: String,
-    format: String,
-    no_prune: bool,
-    strict: bool,
-    min_words: usize,
-    options: SnapshotOptions,
-    config: EngineSessionConfig,
-) -> anyhow::Result<()> {
+pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::Result<()> {
+    let DumpRequest {
+        url,
+        format,
+        no_prune,
+        strict,
+        min_words,
+        options,
+        out_path,
+    } = request;
     let started = std::time::Instant::now();
     match format.as_str() {
         "markdown" | "axtree" | "axtree-nested" | "raw" | "fidelity" => {}
@@ -89,13 +103,33 @@ pub async fn run(
             // same payload.
             "axtree" | "axtree-nested" => {
                 let raw = session.raw_ax_nodes().await?;
-                let opts = CompressOptions { prune: !no_prune };
+                // A/B switch for the 1.9.0 duplicate-removal passes: the sweep
+                // sets FLASHBROWSE_NO_DEDUPE to render the same page with the
+                // dedupe off, so the two trees can be diffed. Pruning otherwise
+                // stays on, which is what isolates the dedupe from the rest.
+                let dedupe = !matches!(
+                    std::env::var("FLASHBROWSE_NO_DEDUPE").as_deref(),
+                    Ok("1") | Ok("true") | Ok("yes") | Ok("on")
+                );
+                let opts = CompressOptions {
+                    prune: !no_prune,
+                    dedupe,
+                };
                 let (nodes, map) = compress_with_options(&raw, opts);
                 let nested = format == "axtree-nested";
                 let (text, meta) = session
                     .render_nodes_with_options(&nodes, &map, &options, nested)
                     .await;
                 snapshot_meta = meta;
+                // A `target` the tree does not have is an explicit failure. The
+                // payload must not be written and the exit code must not be 0:
+                // a caller that asked for one region would otherwise get a
+                // file that only says it rendered nothing.
+                if snapshot_meta.target_missing {
+                    if let Some(target) = options.target {
+                        return Err(flashbrowse_core::CoreError::ActionNotFound(target));
+                    }
+                }
                 text
             }
             "raw" => {
@@ -123,7 +157,18 @@ pub async fn run(
             return Err(e.into());
         }
     };
-    crate::write_stdout(format_args!("{out}"))?;
+    if let Some(path) = out_path.as_deref() {
+        crate::write_atomic(path, format!("{out}\n").as_bytes())
+            .map_err(|e| anyhow::anyhow!("could not write to {}: {e}", path.display()))?;
+        crate::write_stdout(format_args!(
+            "payload written to {} ({} bytes, {} lines)",
+            path.display(),
+            out.len(),
+            out.lines().count()
+        ))?;
+    } else {
+        crate::write_stdout(format_args!("{out}"))?;
+    }
     let actions = if format == "axtree" || format == "axtree-nested" {
         observability::count_actions(&out)
     } else {

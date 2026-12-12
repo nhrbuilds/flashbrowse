@@ -177,6 +177,64 @@ fn write_stderr(message: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "{message}");
 }
 
+/// Write `bytes` to `path` atomically: a sibling temp file, fsync, then rename.
+///
+/// A plain `fs::write` truncates the target first, so a write that fails
+/// halfway (a full disk, a killed process) leaves a truncated file at the
+/// destination that looks like a complete tree. The rename makes the swap
+/// all-or-nothing: on any failure the target keeps its previous contents (or
+/// stays absent) and nothing half-written is ever published under the name the
+/// caller asked for.
+pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let directory = parent.unwrap_or_else(|| std::path::Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
+    let temporary = directory.join(format!(".{name}.tmp.{}", std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// Write a rendered tree, either to stdout or to a file.
+///
+/// `--out` exists because a large page's tree is the expensive part of the
+/// context budget: written to a file it costs one line of context and the
+/// caller can read the region it needs. The tree itself is written whole and
+/// unwrapped, and the summary says where it went and what is in it.
+fn write_tree(tree: &str, out: Option<&std::path::Path>) -> anyhow::Result<()> {
+    let Some(path) = out else {
+        write_stdout(format_args!("{tree}"))?;
+        return Ok(());
+    };
+    write_atomic(path, tree.as_bytes())
+        .map_err(|e| anyhow::anyhow!("could not write the tree to {}: {e}", path.display()))?;
+    let lines = tree.lines().count();
+    let ids = flashbrowse_core::observability::count_actions(tree);
+    write_stdout(format_args!(
+        "tree written to {} ({} bytes, {} lines, {} action ids)",
+        path.display(),
+        tree.len(),
+        lines,
+        ids
+    ))?;
+    Ok(())
+}
+
 /// Parse `FLASHBROWSE_TEXT_ONLY` truthy values (`1|true|yes|on`).
 fn env_text_only() -> bool {
     std::env::var("FLASHBROWSE_TEXT_ONLY")
@@ -286,6 +344,19 @@ struct Cli {
     #[arg(long, global = true, default_value = "text", value_parser = ["text", "json"])]
     log_format: String,
 
+    /// Text grammar for a rendered tree: `text` (the default, unchanged since
+    /// 1.8) or `compact` (role codes, base36 action ids, one-space indent).
+    /// A compact tree spends about 13 percent fewer tokens for the same
+    /// content. Env `FLASHBROWSE_TREE_FORMAT` sets it too.
+    #[arg(
+        long,
+        global = true,
+        env = "FLASHBROWSE_TREE_FORMAT",
+        default_value = "text",
+        value_parser = ["text", "compact", "v1", "v2"]
+    )]
+    tree_format: String,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -336,6 +407,14 @@ enum Commands {
         /// states how many nodes were omitted.
         #[arg(long)]
         max_depth: Option<u32>,
+        /// Render only this action ID and its descendants. The output states
+        /// how many lines fell outside the scope.
+        #[arg(long)]
+        target: Option<u32>,
+        /// Write the tree to this file and print one summary line, instead
+        /// of writing the whole tree to stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Execute a direct action against a persistent tab session.
     Act {
@@ -407,6 +486,12 @@ enum Commands {
         /// depth-limited extraction.
         #[arg(long)]
         max_depth: Option<u32>,
+        /// Render only this action ID and its descendants.
+        #[arg(long)]
+        target: Option<u32>,
+        /// Write the payload to this file instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Run token and latency benchmarks against targets.
     Bench {
@@ -535,6 +620,13 @@ async fn run_cli() -> anyhow::Result<()> {
         .engine
         .parse::<flashbrowse_core::BrowserEngine>()
         .map_err(|e| anyhow::anyhow!(e))?;
+    let tree_format = flashbrowse_core::tree::snapshot::TreeFormat::parse(&cli.tree_format)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown --tree-format '{}' (expected text|compact)",
+                cli.tree_format
+            )
+        })?;
     // A binary path for the engine that is NOT selected can only be ignored, so
     // reject it when the user typed it. Values that merely came from the
     // environment (`CHROME_PATH` is often set globally) stay tolerated.
@@ -662,6 +754,8 @@ async fn run_cli() -> anyhow::Result<()> {
                 user_data_dir,
                 geometry,
                 max_depth,
+                target,
+                out,
             } => {
                 let mut config = base_config;
                 config.base.cdp_url = cdp_url;
@@ -670,8 +764,10 @@ async fn run_cli() -> anyhow::Result<()> {
                 let options = SnapshotOptions {
                     geometry,
                     max_depth,
+                    format: tree_format,
+                    target,
                 };
-                commands::open::run(url, session_id, options, config).await
+                commands::open::run(url, session_id, options, out, config).await
             }
             Commands::Act {
                 action_id,
@@ -698,18 +794,25 @@ async fn run_cli() -> anyhow::Result<()> {
                 min_words,
                 geometry,
                 max_depth,
+                target,
+                out,
             } => {
                 let options = SnapshotOptions {
                     geometry,
                     max_depth,
+                    format: tree_format,
+                    target,
                 };
                 commands::dump::run(
-                    url,
-                    format,
-                    no_prune,
-                    strict,
-                    min_words,
-                    options,
+                    commands::dump::DumpRequest {
+                        url,
+                        format,
+                        no_prune,
+                        strict,
+                        min_words,
+                        options,
+                        out_path: out,
+                    },
                     base_config,
                 )
                 .await
@@ -892,5 +995,34 @@ mod cli_tests {
             Some(true),
             "the flag did not reach the session config"
         );
+    }
+
+    /// An atomic write publishes the whole file or nothing: a failed write must
+    /// never leave a truncated file under the requested name.
+    #[test]
+    fn atomic_write_is_all_or_nothing() {
+        let dir = std::env::temp_dir().join(format!("fb-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("tree.txt");
+        super::write_atomic(&target, b"first version").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "first version");
+        // A second write replaces the whole file.
+        super::write_atomic(&target, b"second").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "second");
+        // Writing to a path whose parent is a file fails loudly and leaves no
+        // temp file behind; the original target keeps its contents.
+        let not_a_dir = dir.join("blocker");
+        std::fs::write(&not_a_dir, b"x").unwrap();
+        let bad = not_a_dir.join("child.txt");
+        assert!(super::write_atomic(&bad, b"payload").is_err());
+        assert_eq!(std::fs::read_to_string(&not_a_dir).unwrap(), "x");
+        // No leftover temp file in the directory.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "a temp file was left behind");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

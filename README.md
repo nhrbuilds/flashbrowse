@@ -274,6 +274,34 @@ measurement, so it does not claim a measured release-to-release size reduction.
 See [release notes](https://github.com/nhrbuilds/flashbrowse/blob/main/CHANGELOG.md)
 and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.md).
 
+## What changed in v1.9.0
+
+- **The tree is smaller. The default grammar is unchanged.** The compressor
+  used to render a parent's name and its children's text twice: a paragraph
+  printed its inline code, then the code printed again on its own line, and
+  a list item did the same with its text. The same sentence now appears once.
+  On the fixture corpus that saves 370 cl100k_base tokens with every visible
+  string still present exactly once, and on live article pages it removed 222
+  repeated lines on github.com, 177 on theguardian.com and 168 on react.dev.
+  The header and the `Role: "name"` lines are unchanged, so a parser that
+  reads the tree keeps working; the only difference is that a repeated line
+  is gone.
+- **A compact grammar, opt-in.** `--tree-format compact` (or
+  `FLASHBROWSE_TREE_FORMAT=compact`, or `tree_format: "compact"` on an MCP
+  tree tool) writes role codes, base36 action ids and a one-space indent
+  behind one `# fb2 | url | title` header: the same nodes, about 13 percent
+  fewer tokens. The default stays `text`; the grammar is specified in
+  [`docs/format-v2.md`](docs/format-v2.md).
+- **Read one subtree.** `--target <id>` on `open` and `dump`, and `target` on
+  the MCP tree tools, render one action id and its descendants, with one line
+  per ancestor and a count of what fell outside the scope. A page-wide article
+  tree is thousands of tokens when the caller needs one container.
+- **Write the tree to a file.** `--out <path>` writes the tree whole and prints
+  one summary line, so a 50k-token tree costs one line of context.
+- **`browser_snapshot`.** A "read the page again, do not act on it" MCP tool
+  that takes the same `geometry`, `max_depth`, `tree_format` and `target`
+  arguments as a snapshot.
+
 ## What changed in v1.8.0
 
 - **Cross-site iframes are addressable.** A cross-site iframe runs in its own

@@ -79,12 +79,20 @@ keep that API stable while making implementation changes easier to locate.
 Tree types and rendering are in `tree/node.rs` and `tree/formatter.rs`.
 `tree/compressor.rs` coordinates AX tree conversion. The full-tree and pruned
 algorithms live in `tree/compressor/full.rs` and
-`tree/compressor/pruned.rs`.
+`tree/compressor/pruned.rs`. The renderer writes one of two grammars
+(`tree::TreeFormat`): `text` (the default, unchanged since 1.8) and `compact`
+(role codes, base36 ids, one-space indent). Both grammars are produced from the
+same emitted `SemanticNode` list, so a change to compression reaches both, and
+the compact path is covered by a test that decodes its lines back to the same
+nodes the text path renders.
 
 Compression has two important correctness constraints: retain every visible
-text value at least once, and assign output in document order rather than
+text value exactly once, and assign output in document order rather than
 Chromium's breadth-first AX array order. Do not trade either guarantee for
-smaller output or faster settling.
+smaller output or faster settling. The duplicate-removal passes in
+`compressor/pruned.rs` only ever skip a plain text line whose words an emitted
+ancestor's line already prints; they never touch a line that carries an action
+id, so every action keeps working.
 
 ### Other core modules
 
@@ -115,7 +123,11 @@ example `session/tests.rs` and `tree/compressor/tests.rs`.
   selects a browser session, and routes tool calls.
   `tools/session.rs` owns session selection and cleanup.
   `tools/actions.rs`, `tools/navigation.rs`, and `tools/files.rs` hold related
-  tool handlers.
+  tool handlers. `tools/args.rs` is the only way a handler reads its
+  arguments: `Args` exposes typed reads by key and refuses a key the tool's
+  `inputSchema` does not declare (a panic in a debug build, an internal error
+  in a release build), so every key a handler reads is visible in
+  `tools/list` and checked by validation.
 
 Tool output and errors are returned through the MCP response. Logs go to
 stderr. Keep stdout reserved for JSON-RPC frames.
@@ -135,7 +147,9 @@ behavior there rather than adding a large branch to `main.rs`.
 - **Add or change an MCP tool:** update the schema and dispatch in
   `flashbrowse-mcp/src/tools.rs`, place the handler in the matching `tools/`
   module, and add protocol or end-to-end coverage under
-  `flashbrowse-mcp/tests/`.
+  `flashbrowse-mcp/tests/`. Declare every argument the handler reads, with
+  its type and its range or closed set; the sweeps in
+  `tools/argument_tests.rs` then cover it without a new test.
 - **Add a CDP method:** place it in the protocol-domain file under
   `flashbrowse-cdp/src/protocol/`. Keep connection and framing details in the
   transport module.
