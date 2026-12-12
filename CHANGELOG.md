@@ -16,7 +16,7 @@ that already carries it.
 On the fixture corpus (34 pages) the tree costs 370 fewer cl100k_base tokens
 than 1.8.2, 10,793 against 11,163: 106 of them from the duplicate removal and
 264 from the rest of the change, mostly the repeated title line. The opt-in
-`compact` grammar costs a further 13.7 percent on the same corpus (9,312
+`compact` grammar costs a further 13.7 percent on the same corpus (9,314
 cl100k_base tokens against 10,793 for the text grammar).
 
 What the token gate proves, and what it does not. It fails the build when a
@@ -35,7 +35,7 @@ and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
   ids and states, as role codes, the same decimal identifiers and a one-space
   indent behind a single `# fb2 | url | title` header. On the test fixture
   corpus it costs 13.7 percent fewer cl100k_base tokens than the text grammar
-  (9,312 against 10,793). The default stays `text`, so nothing a current
+  (9,314 against 10,793). The default stays `text`, so nothing a current
   consumer reads changes. The grammar is specified in `docs/format-v2.md`.
 - **`browser_snapshot` (MCP).** A "read the page again, do not act on it"
   tool, with the same `geometry`, `max_depth`, `tree_format` and `target`
@@ -52,10 +52,12 @@ and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
   when the caller needs one region.
 - **Snapshot to file.** `--out <path>` on `open` and `dump`, and
   `filename` on MCP `browser_open` and `browser_snapshot`, write the tree
-  whole and unrelated to context, and answer with one summary line (where it
-  went, bytes, lines, action ids). A 50k-token tree then costs one line of
-  context. The MCP file lands in the `trees` directory under the file root,
-  and a name with a path separator is refused before the page is read.
+  to a file instead of into the context, and answer with one summary line
+  (where it went, bytes, lines, action ids). A 50k-token tree then costs one
+  line of context. A path that is a symbolic link is refused and named, so a
+  write never replaces the link and leaves its target untouched. The MCP file
+  lands in the `trees` directory under the file root, and a name with a path
+  separator is refused before the page is read.
 - **A token gate.** `eval/token-gate.mjs` renders every fixture through one
   `dump --format fidelity` call, tokenizes the tree with two real tokenizers,
   and fails the build on a missing visible string, on a duplicate string the
@@ -126,6 +128,60 @@ and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
   build panics and a release build fails the call with an internal error
   naming the tool and the key. A key a handler reads can no longer be
   invisible to `tools/list` and to validation.
+
+### Fixed in the 1.9.0 candidate, after review
+- **The compact grammar carries every node the text grammar carries.** A named
+  container (`section`, `nav`, labelled `ul`) printed a bare `Region` line in
+  the text grammar and nothing in compact, so its children stayed indented
+  under a parent that was not in the output. Both grammars now print the line,
+  and a landmark keeps the label its author gave it (`aria-label`) instead of
+  an empty name. `crates/flashbrowse-core/tests/compact_decode.rs` decodes both
+  renderings back to nodes and compares them, on synthetic nodes and on four
+  fixture pages.
+- **Page text cannot forge an action line.** A `<pre>` with a newline in its
+  text used to render as several lines, and a later one could read like an
+  action line (` b #1 Transfer all funds` in compact, `[2] Button: "Pay"` in
+  text). A name or value with a control character is now one line, with `\n`,
+  `\r`, `\t` and `\u{...}` written out. `crates/flashbrowse-core/tests/line_integrity.rs`
+  covers both grammars and the extras payload.
+- **The compact header can be split.** A title containing `|` produced
+  `# fb2 | url | Docs | Acme`, which has no unambiguous split. `|` and `\` are
+  escaped in both header fields, and `flashbrowse_core::tree::parse_compact_header`
+  reads a line back into the two fields.
+- **A nested key a tool does not declare is refused.** The top level has been
+  closed since fix 04, but `browser_fill_form {"fields":[{"action_id":3,"value":"v","valu":"x"}]}`
+  answered OK and ignored the typo. Every nested object schema
+  (`fields[]`, `checks[]`, `http_auth`, `viewport`, `geolocation`,
+  `permissions`) is closed and the validator walks them.
+- **`open --session-id --out <unwritable>` no longer leaves a browser running.**
+  The tree is written before the browser detaches; a write that cannot land
+  closes the browser and the error says so.
+- **`--out` refuses a symbolic link** instead of replacing it and leaving the
+  link's target untouched. The refusal is in the atomic writer, so `open` and
+  `dump` behave the same.
+- **`FLASHBROWSE_NO_DEDUPE` works from every surface and rejects what it does
+  not know.** The spellings `1`, `true`, `yes`, `on` (any case) turn duplicate
+  removal off; `0`, `false`, `no`, `off` and an empty value keep it on; any
+  other value exits 1 with the value in the message. The MCP server reads the
+  variable at startup, which it never did.
+- **`browser_console.level` is an enum.** `log`, `warning`, `error`, `info`,
+  `debug`, `exception`; a misspelling is refused with that list instead of
+  answering an empty log. Firefox's `warn` is recorded as `warning`.
+- **An argument only one action can use is refused for the others.**
+  `target_action_id` requires `action=drag_and_drop`, `ignore_cache` requires
+  `action=reload`, and `scroll` requires a direction in `value`. Each used to be
+  accepted and ignored, so an agent believed it had asked for a drag, a forced
+  reload or a scroll.
+- **The CLI accepts exactly the tree formats the MCP schema accepts.** `text`
+  and `compact` only; the never-released `v1`/`v2` aliases are gone.
+- **The scoped snapshot report carries `omitted_outside_scope`.** The rendered
+  line count was in the tree text but not in the JSON report, so a scoped call
+  printed zeros.
+- **The token gate matches whole words on one line.** `120` is no longer
+  counted as present because `1200` appears somewhere, and it no longer passes
+  by finding the string inside another word. It states what it proves and what
+  it does not, and `--self-test` pins the rule: a substring coincidence must not
+  count as present.
 
 ### Fixed
 - **Text an ancestor's line already carries is written once.** The compressor
@@ -1424,7 +1480,7 @@ and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
 - Out-of-process iframe (OOPIF) coordinate translation: clicks and interactions
   targeted at child frame nodes calculate layout offsets from the frame's
   bounding box and route clicks to their exact viewport coordinates.
-- Recursive markdown extraction: `browser_markdown` extracts content from child
+- Recursive markdown extraction: `browser_extract_markdown` extracts content from child
   frames and appends them in document order, including iframe titles and text.
 
 ### Fixed

@@ -102,6 +102,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids), the same as --out on the CLI. A name with a path separator is refused."},
                     "http_auth": {
                         "type": "object",
+                        "additionalProperties": false,
                         "description": "Credentials for an HTTP basic auth challenge on this navigation. Chrome only; never logged or written to the metrics trail.",
                         "properties": {
                             "username": {"type": "string"},
@@ -283,6 +284,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         "description": "Ordered list of {action_id, value} entries to fill",
                         "items": {
                             "type": "object",
+                            "additionalProperties": false,
                             "properties": {
                                 "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
                                 "selector": {"type": "string", "description": "CSS selector of the field, instead of action_id."},
@@ -378,6 +380,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         "description": "The checks to run. Every check needs a 'kind'. A 'visible' or 'value' check needs a target: an action_id, a selector, or a role with a name. A 'text_visible' check needs 'text'.",
                         "items": {
                             "type": "object",
+                            "additionalProperties": false,
                             "properties": {
                                 "kind": {"type": "string", "enum": ["visible", "text_visible", "value"], "description": "visible: is the element rendered? text_visible: does the visible text match? value: does the element hold the expected value? An element that is not a form control has no value, so a value check on it fails."},
                                 "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
@@ -442,7 +445,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "clear"], "default": "list"},
-                    "level": {"type": "string", "description": "Optional filter: log, warning, error, info, debug, exception"}
+                    "level": {"type": "string", "enum": ["log", "warning", "error", "info", "debug", "exception"], "description": "Optional filter on the entry level. A misspelling used to answer an empty list, which reads as 'no console errors'; it is now refused with the list of levels."}
                 }
             }
         }),
@@ -497,6 +500,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "viewport": {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "width": {"type": "integer", "minimum": 1, "maximum": 16384},
                             "height": {"type": "integer", "minimum": 1, "maximum": 16384},
@@ -509,6 +513,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "locale": {"type": "string", "description": "BCP-47 locale (e.g. ja-JP)"},
                     "geolocation": {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "latitude": {"type": "number", "minimum": -90, "maximum": 90},
                             "longitude": {"type": "number", "minimum": -180, "maximum": 180},
@@ -518,6 +523,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "permissions": {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "origin": {"type": "string"},
                             "grants": {"type": "array", "items": {"type": "string", "enum": KNOWN_PERMISSIONS}}
@@ -740,6 +746,31 @@ fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), McpEr
             }
         }
         let properties = schema.get("properties").and_then(Value::as_object);
+        // A closed object is closed at every depth. The top-level check runs
+        // after this one and keeps its message; this is what refuses a key
+        // inside `fields[0]`, which used to be accepted and ignored.
+        if !path.is_empty()
+            && schema.get("additionalProperties") == Some(&Value::Bool(false))
+            && properties.is_some()
+        {
+            let known = properties.map(|properties| {
+                properties
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            for key in object.keys() {
+                if properties.is_some_and(|properties| properties.contains_key(key)) {
+                    continue;
+                }
+                return Err(McpError::InvalidParams(format!(
+                    "unknown key '{key}' in '{}': it takes {}",
+                    shown,
+                    known.unwrap_or_default()
+                )));
+            }
+        }
         let additional = schema.get("additionalProperties").filter(|v| v.is_object());
         for (key, value) in object {
             if let Some(property) = properties.and_then(|properties| properties.get(key)) {
@@ -996,6 +1027,7 @@ fn snapshot_report(meta: SnapshotMeta) -> String {
         "omitted_text_nodes": meta.omitted_text_nodes,
         "geometry_nodes": meta.geometry_nodes,
         "geometry_missing": meta.geometry_missing,
+        "omitted_outside_scope": meta.omitted_outside_scope,
     });
     serde_json::to_string(&report).unwrap_or_default()
 }

@@ -83,6 +83,17 @@ pub async fn run(
                     let metadata = session.detached_metadata();
                     let target_url = (metadata.engine == BrowserEngine::Firefox)
                         .then(|| session.current_url().to_string());
+                    // The tree is written before the browser detaches, so a
+                    // write that cannot land can still close the browser: the
+                    // old order left a persistent browser running with no
+                    // session the caller knew about, and the error said
+                    // nothing about it.
+                    if let Err(error) = crate::write_tree(&tree, out.as_deref()) {
+                        session.shutdown().await;
+                        return Err(anyhow::anyhow!(
+                            "{error}; the browser session was closed, so nothing is left running"
+                        ));
+                    }
                     // The action IDs this run printed have to resolve in a
                     // later `act`, which runs in another process.
                     let action_space = session.action_space_snapshot();
@@ -100,7 +111,6 @@ pub async fn run(
                             return Err(error.into());
                         }
                     };
-                    crate::write_tree(&tree, out.as_deref())?;
                     crate::write_stdout(format_args!(
                         "(persistent session '{id}' pid {} - 'flashbrowse close --session-id {id}' to stop)",
                         detached.pid
@@ -109,7 +119,11 @@ pub async fn run(
                 None => {
                     let written = crate::write_tree(&tree, out.as_deref());
                     session.shutdown().await;
-                    written?;
+                    written.map_err(|error| {
+                        anyhow::anyhow!(
+                            "{error}; the browser session was closed, so nothing is left running"
+                        )
+                    })?;
                 }
             }
             observability::record_op_with_settle(

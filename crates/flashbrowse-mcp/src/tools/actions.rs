@@ -104,10 +104,54 @@ pub(super) async fn call_act(
     }
     if action == "drag_and_drop" {
         arg_u32(arguments, "target_action_id")?;
+    } else if arguments.has("target_action_id")? {
+        // A destination for an action that has none was accepted and
+        // ignored, so a caller believed it had asked for a drag.
+        return Ok(ToolResult::error(format!(
+            "target_action_id applies to action=drag_and_drop only, and the action here is '{action}'. Nothing was done."
+        )));
     }
     let value_given = arguments.has("value")?;
     let value = arg_opt_string(arguments, "value")?.unwrap_or_default();
     let amount = arg_opt_number(arguments, "amount")?.unwrap_or(300.0);
+
+    // The value rules are about the arguments alone, so they are checked
+    // before a session is required: a caller with no browser and a bad
+    // argument should hear about the argument.
+    if action == "fill" && !value_given {
+        return Ok(ToolResult::error(
+            "fill requires 'value' (text payload, may be empty to clear)".to_string(),
+        ));
+    }
+    if action == "press_key" && value.is_empty() {
+        return Ok(ToolResult::error(
+            "press_key requires 'value' (key name, e.g. Enter, ArrowDown, a)".to_string(),
+        ));
+    }
+    if action == "select" && !value_given {
+        return Ok(ToolResult::error(
+            "select requires 'value' (option text or value)".to_string(),
+        ));
+    }
+    if action == "scroll" {
+        // An empty direction used to mean "down" without saying so.
+        if value.is_empty() {
+            return Ok(ToolResult::error(
+                "scroll requires 'value' with a direction (up|down|left|right). Nothing was done."
+                    .to_string(),
+            ));
+        }
+        if ScrollDirection::parse(&value).is_none() {
+            return Ok(ToolResult::error(format!(
+                "invalid scroll direction '{value}' (expected up|down|left|right). Nothing was done."
+            )));
+        }
+        if amount < 0.0 {
+            return Ok(ToolResult::error(
+                "scroll 'amount' must be a non-negative finite number".to_string(),
+            ));
+        }
+    }
 
     let mut guard = handle.lock().await;
     // Reuse existing session; if none, this is an error (must open first).
@@ -157,33 +201,6 @@ pub(super) async fn call_act(
         .map(|t| t.target_id)
         .collect();
 
-    if action == "fill" && !value_given {
-        return Ok(ToolResult::error(
-            "fill requires 'value' (text payload, may be empty to clear)".to_string(),
-        ));
-    }
-    if action == "press_key" && value.is_empty() {
-        return Ok(ToolResult::error(
-            "press_key requires 'value' (key name, e.g. Enter, ArrowDown, a)".to_string(),
-        ));
-    }
-    if action == "select" && !value_given {
-        return Ok(ToolResult::error(
-            "select requires 'value' (option text or value)".to_string(),
-        ));
-    }
-    if action == "scroll" {
-        if !value.is_empty() && ScrollDirection::parse(&value).is_none() {
-            return Ok(ToolResult::error(format!(
-                "invalid scroll direction '{value}' (expected up|down|left|right)"
-            )));
-        }
-        if amount < 0.0 {
-            return Ok(ToolResult::error(
-                "scroll 'amount' must be a non-negative finite number".to_string(),
-            ));
-        }
-    }
     let prompt_text = arg_opt_string(arguments, "prompt_text")?;
     if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action")? {
         match dialog_action.as_str() {

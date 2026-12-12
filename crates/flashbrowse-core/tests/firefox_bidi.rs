@@ -1121,7 +1121,11 @@ async fn firefox_screenshot_pdf_observability_routing_and_dialogs() {
 
     let logs = session.console_entries(None);
     assert!(logs.iter().any(|l| l.text.contains("bidi-console-token")));
-    assert!(!session.console_entries(Some("warn")).is_empty());
+    // 1.9 records a Firefox warning as `warning`, the same word Chromium
+    // reports, so one filter answers the same call on both engines.
+    let warnings = session.console_entries(Some("warning"));
+    assert!(!warnings.is_empty());
+    assert!(warnings.iter().all(|entry| entry.level == "warning"));
     let net = session.network_entries(false);
     assert!(net.iter().any(|n| n.url.contains("/headers-echo")));
     if let Some(hdr_req) = net.iter().find(|n| n.url.contains("/headers-echo")) {
