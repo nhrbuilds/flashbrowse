@@ -1,7 +1,7 @@
 {
   "engine": "firefox",
-  "binary": "./target/release/flashbrowse",
-  "urlList": "eval/urls/fixtures-local.txt",
+  "binary": "/home/user/.capy/work/fbscratch/target/release/flashbrowse",
+  "urlList": "/home/user/.capy/work/fbscratch/eval/urls/fixtures-local.txt",
   "totals": {
     "pages": 14,
     "ok": 14,
@@ -17,7 +17,7 @@
     {
       "url": "http://127.0.0.1:8099/forms.html",
       "status": "ok",
-      "removedDuplicates": 0
+      "removedDuplicates": 1
     },
     {
       "url": "http://127.0.0.1:8099/table.html",

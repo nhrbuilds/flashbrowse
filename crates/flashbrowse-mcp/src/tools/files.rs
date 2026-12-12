@@ -458,6 +458,11 @@ pub(super) async fn call_upload(
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
+    // A file the browser has picked up cannot be taken back, so a scope that
+    // is not in the tree is refused before the input is touched.
+    if let Some(refusal) = refuse_unknown_scope(session, options) {
+        return Ok(refusal);
+    }
     let uploaded = session.upload_files(action_id, &files).await;
     match uploaded {
         Ok(tree) => {

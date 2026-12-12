@@ -280,18 +280,20 @@ and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.
   used to render a parent's name and its children's text twice: a paragraph
   printed its inline code, then the code printed again on its own line, and
   a list item did the same with its text. The same sentence now appears once.
-  On the fixture corpus that saves 370 cl100k_base tokens with every visible
-  string still present exactly once, and on live article pages it removed 222
-  repeated lines on github.com, 177 on theguardian.com and 168 on react.dev.
-  The header and the `Role: "name"` lines are unchanged, so a parser that
-  reads the tree keeps working; the only difference is that a repeated line
-  is gone.
+  On the fixture corpus that saves 370 cl100k_base tokens, and a plain text
+  line that repeats the page title is no longer printed under the header that
+  already carries it. Every visible string the page shows is still in the
+  tree; the `eval/token-gate.mjs` gate checks that, and that no fixture carries
+  more duplicates than its 1.8.2 baseline. The header and the `Role: "name"`
+  lines are unchanged, so a parser that reads the tree keeps working; the only
+  difference is that a repeated line is gone.
 - **A compact grammar, opt-in.** `--tree-format compact` (or
   `FLASHBROWSE_TREE_FORMAT=compact`, or `tree_format: "compact"` on an MCP
-  tree tool) writes role codes, base36 action ids and a one-space indent
-  behind one `# fb2 | url | title` header: the same nodes, about 13 percent
-  fewer tokens. The default stays `text`; the grammar is specified in
-  [`docs/format-v2.md`](docs/format-v2.md).
+  tree tool) writes role codes, the same decimal action ids the text grammar
+  prints, and a one-space indent
+  behind one `# fb2 | url | title` header: the same nodes, 13.7 percent fewer
+  cl100k_base tokens on the fixture corpus. The default stays `text`; the
+  grammar is specified in [`docs/format-v2.md`](docs/format-v2.md).
 - **Read one subtree.** `--target <id>` on `open` and `dump`, and `target` on
   the MCP tree tools, render one action id and its descendants, with one line
   per ancestor and a count of what fell outside the scope. A page-wide article

@@ -42,6 +42,16 @@ pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::R
             ))
         }
     }
+    // `--target` scopes a rendered tree. Markdown, raw and fidelity carry no
+    // scoped tree, so the option can only be ignored there: it used to be
+    // accepted and the whole page came back with exit 0, which is
+    // indistinguishable from a scope that matched everything.
+    if options.target.is_some() && matches!(format.as_str(), "markdown" | "raw" | "fidelity") {
+        return Err(anyhow::anyhow!(
+            "--target applies to the tree formats (axtree, axtree-nested); --format {format} \
+             writes the whole page and cannot render one action id. Nothing was written."
+        ));
+    }
     let url = match normalize_url(&url) {
         Ok(u) => u,
         Err(e) => {

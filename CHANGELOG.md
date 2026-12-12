@@ -9,22 +9,34 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 A smaller tree for the same page. The default `text` grammar is unchanged: the
 same `Title:`/`URL:` header and the same `Role: "name"` lines, so a consumer
 that parses `Text: ...` / `[3] Link: "..."` keeps working. What changes is
-that a line the compressor used to print twice now prints once. No visible
-string is lost: the token gate proves every visible string still appears
-exactly once, with no new duplicate. On the fixture corpus the tree costs 370
-fewer cl100k_base tokens than 1.8.2 for the same visible text, from duplicate
-removal alone; the opt-in `compact` grammar cuts a further 13 percent.
+that a line the compressor used to print twice now prints once, and that a
+plain text line repeating the page title is no longer printed under the header
+that already carries it.
+
+On the fixture corpus (34 pages) the tree costs 370 fewer cl100k_base tokens
+than 1.8.2, 10,793 against 11,163: 106 of them from the duplicate removal and
+264 from the rest of the change, mostly the repeated title line. The opt-in
+`compact` grammar costs a further 13.7 percent on the same corpus (9,312
+cl100k_base tokens against 10,793 for the text grammar).
+
+What the token gate proves, and what it does not. It fails the build when a
+visible string the page shows is missing from the tree, when a fixture carries
+more duplicate strings than its recorded 1.8.2 baseline, or when a fixture
+costs more tokens than that baseline. It does not prove that every string
+appears exactly once: duplicates 1.8.2 already printed are still printed (4 on
+`index.html`, 4 on `forms.html`, 5 on `multi-form.html`, 2 on
+`console-network.html`), because a page can show the same string in two places,
+and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
 
 ### Added
 - **A compact tree grammar, opt-in.** `--tree-format compact` (or
   `FLASHBROWSE_TREE_FORMAT=compact`, or `tree_format: "compact"` on an MCP
   tree tool) writes the same nodes, in the same order, with the same action
-  ids and states, as role codes, base36 identifiers and a one-space indent
-  behind a single `# fb2 | url | title` header. On the eight published
-  comparison pages it spends about 13 percent fewer tokens for the same
-  content; on the test fixture corpus the saving is 9 percent. The default
-  stays `text`, so nothing a current consumer reads changes. The grammar is
-  specified in `docs/format-v2.md`.
+  ids and states, as role codes, the same decimal identifiers and a one-space
+  indent behind a single `# fb2 | url | title` header. On the test fixture
+  corpus it costs 13.7 percent fewer cl100k_base tokens than the text grammar
+  (9,312 against 10,793). The default stays `text`, so nothing a current
+  consumer reads changes. The grammar is specified in `docs/format-v2.md`.
 - **`browser_snapshot` (MCP).** A "read the page again, do not act on it"
   tool, with the same `geometry`, `max_depth`, `tree_format` and `target`
   arguments a snapshot takes. It is the tool to reach for after a page
@@ -50,6 +62,27 @@ removal alone; the opt-in `compact` grammar cuts a further 13 percent.
   recorded baseline did not have, or on a token regression.
 
 ### Changed
+- **A `target` the current tree does not have is refused before the tool runs.**
+  On all nine tools that accept `target`, an id that is not in the current
+  tree is an error that says nothing was done, checked before the navigation,
+  click, fill, upload or tab switch. A scope the action itself removes is still
+  reported as a note with the whole page, never as a failure, and a
+  `browser_tabs` switch always removes it: the id belongs to the tree of the
+  tab being left.
+- **A key no tool declares is refused, and every tool says so.** All 25 tools
+  declare `additionalProperties: false`, and an argument outside the schema is
+  an invalid-params error that names the key and the ones the tool takes. A
+  mistyped `{"targt": 1}` used to be accepted in silence.
+- **A tree option on a call that renders no tree is refused.**
+  `browser_tabs` with `action=list` takes no `target`, `geometry` or
+  `max_depth`, because it answers with the tab list.
+- **`dump --target` is refused for the formats that cannot scope.**
+  `--format markdown`, `raw` and `fidelity` write the whole page, so
+  `--target` with them exits non-zero and writes no `--out` file instead of
+  printing the whole page and exiting 0.
+- **`flashbrowse mcp --tree-format compact` and `FLASHBROWSE_TREE_FORMAT` now
+  reach the MCP server** as the default grammar for calls that do not name one,
+  which `docs/format-v2.md` already promised.
 - **An MCP argument a tool cannot use is refused, never defaulted or cut.**
   This can break a caller that relied on the old leniency. A wrong type, an
   out-of-range number and an unknown enum member are refused as invalid

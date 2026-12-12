@@ -17,14 +17,8 @@ pub(super) async fn call_navigate(
     // Validate the scope before navigating. Ids do not survive a navigation, so
     // a target checked only afterwards reports failure for a navigation that
     // already happened, and an agent retries it.
-    if let Some(scope) = options.target {
-        if !session.action_map().contains_key(&scope) {
-            return Ok(ToolResult::error(format!(
-                "target [{}] is not an action id in the current tree. Nothing was done. \
-                 Re-read the tree with browser_snapshot and use an id from it.",
-                scope
-            )));
-        }
+    if let Some(refusal) = refuse_unknown_scope(session, options) {
+        return Ok(refusal);
     }
     let res = match action.as_str() {
         "back" => session.back().await,
@@ -86,6 +80,9 @@ pub(super) async fn call_wait_for(
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
+    if let Some(refusal) = refuse_unknown_scope(session, options) {
+        return Ok(refusal);
+    }
     let waited = session.wait_for(condition, timeout_ms).await;
     let meta = session.snapshot_meta();
     match waited {
@@ -818,6 +815,12 @@ pub(super) async fn call_open(
     let mut guard = ensure_session(handle, default_config, policy).await?;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
+    // The scope names an element of the tree the caller is looking at, and
+    // that tree does not survive the navigation. It is checked before the
+    // browser moves, so an error here means the page really did not change.
+    if let Some(refusal) = refuse_unknown_scope(session, options) {
+        return Ok(refusal);
+    }
     let mut cfg = default_config.clone();
     cfg.resource_policy = session.resource_policy();
     let existing_tabs = match session.recover_closed_active_tab(&cfg).await {
@@ -919,6 +922,27 @@ pub(super) async fn call_tabs(
 ) -> Result<ToolResult, McpError> {
     let action = arg_string(arguments, "action")?;
     let options = arg_snapshot_options(arguments)?;
+    // `list` answers with the tab list and renders nothing, so the tree
+    // options have nothing to apply to. Accepting them and answering anyway
+    // is how a caller comes to believe it scoped a tree it never got.
+    if action == "list" {
+        let mut inert: Vec<&str> = Vec::new();
+        if options.target.is_some() {
+            inert.push("'target'");
+        }
+        if options.geometry {
+            inert.push("'geometry'");
+        }
+        if options.max_depth.is_some() {
+            inert.push("'max_depth'");
+        }
+        if !inert.is_empty() {
+            return Err(McpError::InvalidParams(format!(
+                "browser_tabs action=list returns the tab list and no action tree, so {} cannot apply. Nothing was done. Use browser_snapshot for a scoped tree.",
+                inert.join(" and ")
+            )));
+        }
+    }
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
@@ -952,6 +976,15 @@ pub(super) async fn call_tabs(
         }
         "select" => {
             let id = arg_string(arguments, "target_id")?;
+            // A scope names an id in the tree of the tab being left, and that
+            // tree is gone the moment the switch happens. It is checked here,
+            // before the switch, so an id the current tree does not have
+            // refuses the call instead of reporting a failure after the tab
+            // moved. A scope the switch removes is not an error: the core
+            // reports it as a note on the new page.
+            if let Some(refusal) = refuse_unknown_scope(session, options) {
+                return Ok(refusal);
+            }
             let selected = session.select_tab(&id, &config).await;
             match selected {
                 Ok(tree) => {
@@ -963,6 +996,11 @@ pub(super) async fn call_tabs(
         }
         "close" => {
             let id = arg_string(arguments, "target_id")?;
+            // Same as `select`: refuse an unknown scope before the tab closes,
+            // never after.
+            if let Some(refusal) = refuse_unknown_scope(session, options) {
+                return Ok(refusal);
+            }
             let closed = session.close_tab(&id, &config).await;
             match closed {
                 Ok(Some(tree)) => {

@@ -161,3 +161,46 @@ fn a_stale_target_fails_and_writes_no_file() {
         "a failed scoped dump leaves no payload file behind"
     );
 }
+
+/// `--target` with a format that renders no scoped tree is refused before a
+/// browser starts, and no file is left behind.
+///
+/// The reviewer's finding: `dump --format markdown|raw --target N` exited 0
+/// and printed the whole page, so the target looked applied.
+#[test]
+fn a_target_with_a_format_that_cannot_scope_is_refused() {
+    let bin = env!("CARGO_BIN_EXE_flashbrowse");
+    let port = spawn_page_server(PAGE);
+    let url = format!("http://127.0.0.1:{port}/");
+    for format in ["markdown", "raw", "fidelity"] {
+        let path = scratch(&format!("inert-{format}.txt"));
+        let _ = std::fs::remove_file(&path);
+        let output = Command::new(bin)
+            .args([
+                "dump",
+                &url,
+                "--format",
+                format,
+                "--target",
+                "1",
+                "--out",
+                path.to_str().expect("a path"),
+            ])
+            .output()
+            .expect("run flashbrowse dump");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "--format {format} --target must fail: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            stderr.contains("--target applies to the tree formats"),
+            "the refusal must name the option and the formats it applies to: {stderr}"
+        );
+        assert!(
+            !path.exists(),
+            "--format {format} --target must not write a file"
+        );
+    }
+}

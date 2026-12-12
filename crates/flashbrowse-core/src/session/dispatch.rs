@@ -720,11 +720,12 @@ impl EngineSession {
         condition: WaitCondition,
         timeout_ms: u64,
     ) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.wait_for(condition, timeout_ms).await,
             SessionBackend::Bidi(s) => s.wait_for(condition, timeout_ms).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn raw_ax_nodes(&self) -> Result<Vec<AXNode>, CoreError> {
@@ -853,11 +854,12 @@ impl EngineSession {
         for (_, text) in fields {
             limits::check_request_size("fill text", text.len())?;
         }
+        self.capture_target_identity();
         let mut outcome = match &mut self.backend {
             SessionBackend::Cdp(s) => s.fill_form(fields).await,
             SessionBackend::Bidi(s) => s.fill_form(fields).await,
         }?;
-        outcome.tree = self.finish_tree(outcome.tree).await?;
+        outcome.tree = self.finish_tree_after_action(outcome.tree).await?;
         Ok(outcome)
     }
 
@@ -871,11 +873,12 @@ impl EngineSession {
     }
 
     pub async fn right_click(&mut self, action_id: u32) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.right_click(action_id).await,
             SessionBackend::Bidi(s) => s.right_click(action_id).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn drag_and_drop(
@@ -893,11 +896,12 @@ impl EngineSession {
 
     /// Run one coordinate mouse command and return the refreshed tree.
     pub async fn mouse(&mut self, command: &MouseCommand) -> Result<String, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.mouse(command).await,
             SessionBackend::Bidi(s) => s.mouse(command).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn scroll(
@@ -1074,11 +1078,16 @@ impl EngineSession {
         target_id: &str,
         config: &EngineSessionConfig,
     ) -> Result<String, CoreError> {
+        // A `target` scope names an id in the tree of the tab being left, so
+        // the switch removes it. Record what it named first, then report the
+        // removal as a note on the new page rather than as an error: the
+        // switch did happen.
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.select_tab(target_id, &config.base).await,
             SessionBackend::Bidi(s) => s.select_tab(target_id, config).await,
         }?;
-        self.finish_tree(tree).await
+        self.finish_tree_after_action(tree).await
     }
 
     pub async fn close_tab(
@@ -1086,12 +1095,13 @@ impl EngineSession {
         target_id: &str,
         config: &EngineSessionConfig,
     ) -> Result<Option<String>, CoreError> {
+        self.capture_target_identity();
         let tree = match &mut self.backend {
             SessionBackend::Cdp(s) => s.close_tab(target_id, &config.base).await,
             SessionBackend::Bidi(s) => s.close_tab(target_id, config).await,
         }?;
         match tree {
-            Some(tree) => Ok(Some(self.finish_tree(tree).await?)),
+            Some(tree) => Ok(Some(self.finish_tree_after_action(tree).await?)),
             None => Ok(None),
         }
     }

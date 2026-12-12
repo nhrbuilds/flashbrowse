@@ -18,7 +18,7 @@ pub const MAX_GEOMETRY_BOXES: usize = 512;
 /// [`TreeFormat::Text`] is the format every release before 1.9.0 wrote, and it
 /// stays the default so a consumer parsing keyed lines (`Text: ...`,
 /// `[3] Link: "..."`) keeps working untouched. [`TreeFormat::Compact`] spells
-/// the same nodes with role codes, base36 identifiers and a one-space indent,
+/// the same nodes with role codes, decimal identifiers and a one-space indent,
 /// which measures 13 percent fewer tokens for the same content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

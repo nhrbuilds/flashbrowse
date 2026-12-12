@@ -81,13 +81,14 @@ Tree types and rendering are in `tree/node.rs` and `tree/formatter.rs`.
 algorithms live in `tree/compressor/full.rs` and
 `tree/compressor/pruned.rs`. The renderer writes one of two grammars
 (`tree::TreeFormat`): `text` (the default, unchanged since 1.8) and `compact`
-(role codes, base36 ids, one-space indent). Both grammars are produced from the
+(role codes, decimal ids, one-space indent). Both grammars are produced from the
 same emitted `SemanticNode` list, so a change to compression reaches both, and
 the compact path is covered by a test that decodes its lines back to the same
 nodes the text path renders.
 
 Compression has two important correctness constraints: retain every visible
-text value exactly once, and assign output in document order rather than
+text value at least once (a page that shows a string twice may render it twice;
+no rule may remove the only copy), and assign output in document order rather than
 Chromium's breadth-first AX array order. Do not trade either guarantee for
 smaller output or faster settling. The duplicate-removal passes in
 `compressor/pruned.rs` only ever skip a plain text line whose words an emitted
