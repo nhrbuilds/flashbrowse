@@ -58,7 +58,7 @@ url = "2.5"
 regex = "1"
 
 [workspace.package]
-version = "1.8.2"
+version = "1.9.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/nhrbuilds/flashbrowse"
