@@ -187,6 +187,22 @@ fn write_stderr(message: std::fmt::Arguments<'_>) {
 /// caller asked for.
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    // A rename over a symbolic link replaces the link and leaves its target
+    // untouched, which reads as a successful write to the caller and is not
+    // one. The link is named and refused instead.
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
+        if metadata.file_type().is_symlink() {
+            let target = std::fs::read_link(path)
+                .map(|target| target.display().to_string())
+                .unwrap_or_else(|_| "an unreadable path".to_string());
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "it is a symbolic link to {target}; write to the link's target, or replace the link with a regular file first"
+                ),
+            ));
+        }
+    }
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     let directory = parent.unwrap_or_else(|| std::path::Path::new("."));
     let name = path
@@ -353,7 +369,7 @@ struct Cli {
         global = true,
         env = "FLASHBROWSE_TREE_FORMAT",
         default_value = "text",
-        value_parser = ["text", "compact", "v1", "v2"]
+        value_parser = ["text", "compact"]
     )]
     tree_format: String,
 
@@ -627,6 +643,12 @@ async fn run_cli() -> anyhow::Result<()> {
                 cli.tree_format
             )
         })?;
+    // The duplicate-removal switch is a process-wide setting: the MCP server,
+    // `open`, `act` and `dump` all render trees through it. A value this build
+    // does not know is refused here, once, instead of quietly leaving dedupe
+    // on for the run that asked to turn it off.
+    let dedupe = flashbrowse_core::tree::dedupe_from_env().map_err(anyhow::Error::msg)?;
+    flashbrowse_core::tree::set_default_dedupe(dedupe);
     // A binary path for the engine that is NOT selected can only be ignored, so
     // reject it when the user typed it. Values that merely came from the
     // environment (`CHROME_PATH` is often set globally) stay tolerated.

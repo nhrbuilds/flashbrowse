@@ -30,11 +30,37 @@ pub const MAX_NAME_CHARS: usize = 120;
 /// says how many characters were left out.
 pub const MAX_EXTRAS_CHARS: usize = 80;
 
+/// Escape the control characters a page can put in a name or a value.
+///
+/// A `<pre>` whose text contains a newline used to render as several physical
+/// lines, and a later line could read exactly like an action line (` b #1
+/// Transfer all funds` in compact, `[2] Button: "Pay"` in text). Page text
+/// must never be able to produce a line that parses as an action line, so a
+/// node always renders as one line and a newline is written as `\n`.
+fn escape_control(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len().saturating_add(8));
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if other.is_control() => {
+                out.push_str(&format!("\\u{{{:x}}}", other as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 fn render_extras(extras: &[String]) -> String {
     if extras.is_empty() {
         return String::new();
     }
-    let joined = extras.join(", ");
+    let joined = escape_control(&extras.join(", ")).into_owned();
     let total = joined.chars().count();
     if total <= MAX_EXTRAS_CHARS {
         return format!(" ({joined})");
@@ -86,7 +112,7 @@ fn geometry_suffix(id: u32, geometry: Option<&GeometryMap>) -> String {
 /// The name is rendered in full. Nothing is elided, so the line is as long
 /// as the page's own text is.
 fn format_node(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<String> {
-    let name = n.name.trim();
+    let name = escape_control(n.name.trim()).into_owned();
     let role_title = role_title(&n.role);
     match n.action_id {
         Some(id) => Some(format!(
@@ -180,7 +206,7 @@ fn role_code(role: &str, level: Option<u32>) -> String {
 /// parameter take. It used to be written in base36, which made `#10` mean
 /// thirty-six to the renderer and ten to `act`.
 fn format_node_compact(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<String> {
-    let name = n.name.trim();
+    let name = escape_control(n.name.trim()).into_owned();
     let code = role_code(&n.role, n.level);
     let id = match n.action_id {
         Some(id) => format!("#{id} "),
@@ -190,13 +216,75 @@ fn format_node_compact(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Opti
         .action_id
         .map(|id| geometry_suffix(id, geometry))
         .unwrap_or_default();
-    if name.is_empty() && n.action_id.is_none() && n.role != "heading" {
-        return None;
+    // A node the text grammar prints as a bare role title keeps a line here
+    // too, as a bare code. Dropping it left the children indented under a
+    // parent that was not in the output, and `docs/format-v2.md` promises the
+    // two grammars carry the same nodes. An unnamed heading is printed by
+    // neither grammar.
+    if name.is_empty() && n.action_id.is_none() {
+        if n.role == "heading" {
+            return None;
+        }
+        return Some(code);
     }
     Some(format!(
         "{code} {id}{name}{}{geometry_text}",
         render_extras(&n.extras)
     ))
+}
+
+/// Escape the separator and the escape character in a header field.
+///
+/// The compact header is one line, `# fb2 | url | title`, and a page title can
+/// contain a `|` of its own (`Docs | Acme | Home`), which made the line
+/// impossible to split. Both fields are escaped, so an unescaped `|` is always
+/// a separator.
+fn escape_header_field(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Split a compact header line back into its URL and its title.
+///
+/// The inverse of the escaping above: the line is split on unescaped `|`
+/// only, and the two fields are unescaped. `None` when the line is not the
+/// compact header or carries the wrong number of fields.
+pub fn parse_compact_header(line: &str) -> Option<(String, String)> {
+    let rest = line.trim_end_matches('\n').strip_prefix("# fb2 | ")?;
+    let mut fields: Vec<String> = vec![String::new()];
+    let mut escaped = false;
+    for c in rest.chars() {
+        if escaped {
+            match c {
+                'n' => fields.last_mut()?.push('\n'),
+                'r' => fields.last_mut()?.push('\r'),
+                other => fields.last_mut()?.push(other),
+            }
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '|' if fields.len() == 1 => fields.push(String::new()),
+            other => fields.last_mut()?.push(other),
+        }
+    }
+    let mut fields = fields.into_iter();
+    let url = fields.next()?.trim().to_string();
+    let title = fields.next()?.trim().to_string();
+    if fields.next().is_some() {
+        return None;
+    }
+    Some((url, title))
 }
 
 /// A rendered tree and what the render left out.
@@ -259,10 +347,14 @@ fn render_inner(
     let title = title.trim();
     let mut out = String::new();
     if compact {
-        // One header line. The separator `|` cannot appear in a title the
-        // renderer did not already change, and a reader that splits on it
-        // gets three fields.
-        out.push_str(&format!("# fb2 | {} | {}\n", url.trim(), title));
+        // One header line. A `|` inside the URL or the title is escaped, so a
+        // reader that splits on unescaped separators gets the two fields back
+        // whatever the page is called.
+        out.push_str(&format!(
+            "# fb2 | {} | {}\n",
+            escape_header_field(url.trim()),
+            escape_header_field(title)
+        ));
     } else {
         out.push_str(&format!("Title: {title}\n"));
         out.push_str(&format!("URL: {}\n", url.trim()));

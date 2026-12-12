@@ -7,6 +7,28 @@
 // never break: every visible StaticText string survives, and a fixture does not
 // spend more tokens than the recorded baseline.
 //
+// What "survives" means here, exactly:
+//
+// - A string is PRESENT when one rendered line carries it as a whole word:
+//   the character before it and the character after it are not letters,
+//   digits or an underscore. A substring match does not count, so `120` is
+//   not carried by `1200` and `Info` is not carried by `Information`.
+// - The strings the gate looks for are the visible StaticText nodes of the raw
+//   AX tree that are not covered by a named ancestor within three levels and
+//   are not punctuation only. That exclusion is deliberate and it mirrors
+//   `crates/flashbrowse-core/tests/fidelity.rs`: text an ancestor's own name
+//   already prints is a duplicate, and the ancestor's line carries it.
+//
+// What it does NOT prove: that the ancestor which was supposed to carry an
+// excluded string really printed it. `eval/dedupe-sweep.mjs` is the gate for
+// that question, because it diffs dedupe-on against dedupe-off on the same
+// page. Neither gate replaces the other.
+//
+// `--self-test` runs the matching rule against inline strings, including a
+// substring coincidence that must NOT count as present, and `--drop <text>`
+// removes every whole-word occurrence of a string from the rendered payload
+// before checking, which is how the gate is mutation tested: it must then fail.
+//
 // Record the baseline before a compressor change, on the release binary of the
 // previous version:
 //
@@ -88,7 +110,14 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const opts = { record: null, check: null, binary: "./target/release/flashbrowse", filter: "" };
+  const opts = {
+    record: null,
+    check: null,
+    binary: "./target/release/flashbrowse",
+    filter: "",
+    drop: null,
+    selfTest: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -103,6 +132,8 @@ function parseArgs(argv) {
     else if (arg === "--check") opts.check = next();
     else if (arg === "--binary") opts.binary = path.resolve(process.cwd(), next());
     else if (arg === "--filter") opts.filter = next();
+    else if (arg === "--drop") opts.drop = next();
+    else if (arg === "--self-test") opts.selfTest = true;
     else if (arg === "--help" || arg === "-h") {
       usage();
       process.exit(0);
@@ -111,7 +142,7 @@ function parseArgs(argv) {
       process.exit(2);
     }
   }
-  if (!opts.record && !opts.check) {
+  if (!opts.record && !opts.check && !opts.selfTest) {
     usage();
     process.exit(2);
   }
@@ -138,15 +169,66 @@ function serve(directory) {
   });
 }
 
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/// A pattern that matches `needle` only as a whole word.
+///
+/// Letters, digits and underscore bound a word. Everything else, including
+/// the `[` of an action id and the space before a name, does not.
+function wordPattern(needle) {
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(needle)}(?![\\p{L}\\p{N}_])`, "u");
+}
+
+/// Whether one rendered line carries `needle` as a whole word.
+function presentInLines(lines, needle) {
+  const pattern = wordPattern(needle);
+  return lines.some((line) => pattern.test(line));
+}
+
+/// Replace every whole-word occurrence of `needle` with a marker.
+///
+/// Used only by `--drop`, which simulates a lost string so the gate can be
+/// mutation tested.
+function dropWholeWords(text, needle) {
+  return text.replace(new RegExp(wordPattern(needle).source, "gu"), "«dropped»");
+}
+
 function duplicatesIn(text, names) {
   const counts = new Map();
   for (const name of names) {
     if (name.length < 4) continue;
-    const first = text.indexOf(name);
-    if (first === -1) continue;
-    counts.set(name, text.split(name).length - 1);
+    const matches = text.match(new RegExp(wordPattern(name).source, "gu"));
+    if (matches && matches.length > 1) counts.set(name, matches.length);
   }
-  return [...counts].filter(([, n]) => n > 1);
+  return [...counts];
+}
+
+function selfTest() {
+  const cases = [
+    ["120 is not carried by 1200", ["Title: Order", "t 1200 items"], "120", false],
+    ["120 as a whole word is carried", ["Title: Order", "t 120 items"], "120", true],
+    ["Info is not carried by Information", ["t Group: Information"], "Info", false],
+    ["a whole word inside a longer line counts", ["t Group: Information"], "Information", true],
+    ["an action id yields its name", ["[1] Button: \"Pay\""], "Pay", true],
+    ["a shorter number does not match a longer one", ["t 1500 pages"], "500", false],
+  ];
+  let failures = 0;
+  for (const [name, lines, needle, want] of cases) {
+    const got = presentInLines(lines, needle);
+    const ok = got === want;
+    if (!ok) failures += 1;
+    console.log(`${ok ? "ok  " : "FAIL"} ${name}: present(${JSON.stringify(needle)}) = ${got}, want ${want}`);
+  }
+  const dup = duplicatesIn("t 1500 items\nt 1500 pages\nt 15000 total", ["1500"]);
+  const dupOk = dup.length === 1 && dup[0][0] === "1500" && dup[0][1] === 2;
+  if (!dupOk) failures += 1;
+  console.log(`${dupOk ? "ok  " : "FAIL"} duplicate counting: ${JSON.stringify(dup)}`);
+  if (failures) {
+    console.error(`\nself-test: ${failures} failure(s)`);
+    process.exit(1);
+  }
+  console.log("\nself-test: pass");
+  process.exit(0);
 }
 
 async function render(binary, port, name) {
@@ -160,6 +242,7 @@ async function render(binary, port, name) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.selfTest) selfTest();
   const baseline = opts.check ? JSON.parse(await readFile(path.resolve(opts.check), "utf8")) : null;
 
   const names = (await readdir(fixtures))
@@ -180,9 +263,11 @@ async function main() {
         failures.push(`${name}: render failed (${String(error).slice(0, 200)})`);
         continue;
       }
-      const text = String(payload.tree ?? "");
+      const rendered = String(payload.tree ?? "");
+      const text = opts.drop ? dropWholeWords(rendered, opts.drop) : rendered;
+      const lines = text.split("\n");
       const texts = expectedTexts(payload.raw_nodes ?? []);
-      const missing = [...new Set(texts)].filter((t) => !text.includes(t));
+      const missing = [...new Set(texts)].filter((t) => !presentInLines(lines, t));
       const duplicates = duplicatesIn(text, [...new Set(texts)]);
       const entry = {
         lines: text.split("\n").filter(Boolean).length,

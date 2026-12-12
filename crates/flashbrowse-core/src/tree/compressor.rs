@@ -21,6 +21,8 @@
 mod full;
 mod pruned;
 
+use std::sync::OnceLock;
+
 use full::compress_full;
 use pruned::compress_pruned;
 
@@ -859,8 +861,54 @@ impl Default for CompressOptions {
     fn default() -> Self {
         Self {
             prune: true,
-            dedupe: true,
+            dedupe: default_dedupe(),
         }
+    }
+}
+
+/// The session-wide dedupe default, set once at startup from
+/// `FLASHBROWSE_NO_DEDUPE`.
+///
+/// The switch exists so the same page can be rendered with and without the
+/// duplicate-removal passes. It used to be read in one place, by the CLI
+/// `dump` path, with an exact-match list, so `FLASHBROWSE_NO_DEDUPE=TRUE`
+/// silently kept dedupe on and the MCP server ignored the variable entirely.
+static DEDUPE_DEFAULT: OnceLock<bool> = OnceLock::new();
+
+/// Set the session-wide dedupe default. The first call wins.
+pub fn set_default_dedupe(dedupe: bool) {
+    let _ = DEDUPE_DEFAULT.set(dedupe);
+}
+
+/// Whether duplicate removal is on by default: on unless it was turned off.
+pub fn default_dedupe() -> bool {
+    DEDUPE_DEFAULT.get().copied().unwrap_or(true)
+}
+
+/// Read `FLASHBROWSE_NO_DEDUPE` from the environment.
+///
+/// Returns `true` (dedupe on) when the variable is absent, empty, or set to
+/// one of the false spellings, and `false` when it is set to one of the true
+/// spellings. Any other value is an error that names it: a value the binary
+/// does not understand must not quietly mean "leave dedupe on", because the
+/// caller asked for the opposite and would compare two identical renders.
+pub fn dedupe_from_env() -> Result<bool, String> {
+    match std::env::var("FLASHBROWSE_NO_DEDUPE") {
+        Err(_) => Ok(true),
+        Ok(value) => dedupe_from_value(&value),
+    }
+}
+
+/// The value rule behind [`dedupe_from_env`], with the value passed in so it
+/// can be tested without touching the process environment.
+pub fn dedupe_from_value(value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(true),
+        "1" | "true" | "yes" | "on" => Ok(false),
+        "0" | "false" | "no" | "off" => Ok(true),
+        _ => Err(format!(
+            "FLASHBROWSE_NO_DEDUPE='{value}' is not a value this build knows (expected 1|true|yes|on to turn duplicate removal off, 0|false|no|off to keep it on, or unset); refusing rather than guessing which tree you meant to compare"
+        )),
     }
 }
 
