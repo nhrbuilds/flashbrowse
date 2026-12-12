@@ -196,7 +196,7 @@ pub fn metrics_path() -> PathBuf {
 ///
 /// Rendered trees use one line per element. The text grammar marks an
 /// actionable line with `[<id>]`, and the compact grammar marks it with
-/// `#<base36 id>` after the role code, so both are counted here; a
+/// `#<id>` after the role code, so both are counted here; a
 /// non-actionable line (a heading, plain text) has neither.
 pub fn count_actions(tree: &str) -> usize {
     tree.lines()

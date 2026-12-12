@@ -295,22 +295,27 @@ print twice now prints once (see the changelog).
 `--tree-format compact` on `open` or `dump`, `FLASHBROWSE_TREE_FORMAT=compact`
 in the environment, or `tree_format: "compact"` on any tree-returning MCP tool.
 The renderer writes the same nodes, in the same order, with the same action
-ids and states, but as role codes, base36 identifiers and a one-space indent
+ids and states, but as role codes, decimal identifiers and a one-space indent
 behind one header line, instead of a `Title:`/`URL:` header and one
 `Role: "name"` line per node:
 
 ```text
-# fb2 | https://example.com | Example
-m
- mn "Example Domain"
- h1 "Example Domain"
- p "This domain is for use in illustrative examples..."
- l #f "More information..."
+# fb2 | http://127.0.0.1:8098/forms.html | flashbrowse fidelity - forms
+ h1 Form fixture
+ t Name
+ tx #1 Name (value="Ada")
+ ck #3 Subscribe (checked)
+ g Plan
+  ?legend Plan
+  rd #4 Free
+ b #7 Save
 ```
 
 The default grammar stays `text`. The two grammars carry the same content;
-the compact one measures about 13 percent fewer tokens. `docs/format-v2.md` is
-the full specification, including the role-code table. A `tree_format` the
+the compact one costs 13.7 percent fewer cl100k_base tokens on the fixture
+corpus. The action id after `#` is the same number `--target` and the MCP
+`action_id` take. `docs/format-v2.md` is the full specification, including the
+role-code table. A `tree_format` the
 renderer does not know is an error, never a silent fall back to `text`.
 
 ### Targeting one subtree
@@ -329,6 +334,12 @@ explicit failure (`ActionNotFound`), never an empty tree: the CLI exits
 non-zero and writes no payload file, and an MCP call returns an error. A
 stale id from an earlier page is the common case, and it must cost a
 re-read, not a silently empty region.
+
+On a tool that changes the page, the scope is checked before the tool runs, so
+an id the current tree does not have refuses the call and the page stays where
+it was. A scope the tool itself removes, which a `browser_tabs` switch always
+does, is reported as a note with the whole page instead: the action did happen,
+and an error would tell an agent it did not.
 
 ### Writing the tree to a file
 

@@ -345,7 +345,7 @@ struct Cli {
     log_format: String,
 
     /// Text grammar for a rendered tree: `text` (the default, unchanged since
-    /// 1.8) or `compact` (role codes, base36 action ids, one-space indent).
+    /// 1.8) or `compact` (role codes, decimal action ids, one-space indent).
     /// A compact tree spends about 13 percent fewer tokens for the same
     /// content. Env `FLASHBROWSE_TREE_FORMAT` sets it too.
     #[arg(
@@ -744,6 +744,9 @@ async fn run_cli() -> anyhow::Result<()> {
                 config.base.user_data_dir = user_data_dir;
                 config.base.storage_state_root = storage_state_root;
                 config.base.mcp_file_root = file_root;
+                // The grammar is a property of this server, not of a browser,
+                // so it is handed over here rather than carried in the config.
+                flashbrowse_mcp::tools::set_default_tree_format(tree_format);
                 commands::mcp::run(config).await
             }
             Commands::Open {

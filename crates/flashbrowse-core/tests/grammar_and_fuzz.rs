@@ -89,31 +89,16 @@ fn both_grammars_carry_the_same_action_ids() {
             "text grammar carries [{id}]: {text}"
         );
     }
-    // Compact grammar prints base36 ids after the role code.
+    // Compact grammar prints the same decimal ids after the role code, so an
+    // id read from a compact tree resolves through `target` and every action
+    // parameter without a caller converting it.
     for n in &text_ids {
         let id = n.action_id.unwrap();
-        let b36 = base36(id);
         assert!(
-            compact.contains(&format!("#{b36} ")),
-            "compact grammar carries #{b36} ({id}): {compact}"
+            compact.contains(&format!("#{id} ")),
+            "compact grammar carries #{id}: {compact}"
         );
     }
-}
-
-/// Local copy of the base36 encoder so the test does not depend on a private
-/// helper: the point is that the exact spelling appears.
-fn base36(mut value: u32) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if value == 0 {
-        return "0".to_string();
-    }
-    let mut out = Vec::new();
-    while value > 0 {
-        out.push(DIGITS[(value % 36) as usize]);
-        value /= 36;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap()
 }
 
 /// Both grammars keep every visible name, so a caller that only reads text is

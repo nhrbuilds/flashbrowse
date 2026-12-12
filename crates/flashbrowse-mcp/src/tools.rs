@@ -47,10 +47,39 @@ pub struct SessionManager {
 /// Shared session manager across all `tools/call` invocations.
 pub type SessionHandle = Arc<Mutex<SessionManager>>;
 
+/// The tree grammar a call gets when it does not name one.
+///
+/// A grammar is not a property of the browser, so it is not part of
+/// `SessionConfig`: it is how this server writes a tree for its caller. The
+/// CLI sets it once, from `--tree-format` or `FLASHBROWSE_TREE_FORMAT`, before
+/// the server starts, and a `tree_format` on one call still wins over it.
+static DEFAULT_TREE_FORMAT: OnceLock<TreeFormat> = OnceLock::new();
+
+/// Set the grammar that a call omitting `tree_format` gets.
+///
+/// Called once at server start. A second call is ignored rather than
+/// changing the answer under a caller that is already running.
+pub fn set_default_tree_format(format: TreeFormat) {
+    let _ = DEFAULT_TREE_FORMAT.set(format);
+}
+
+/// The grammar a call that omits `tree_format` gets on this server.
+fn default_tree_format() -> TreeFormat {
+    DEFAULT_TREE_FORMAT.get().copied().unwrap_or_default()
+}
+
+/// The snapshot options of a call that asks for nothing.
+fn default_snapshot_options() -> SnapshotOptions {
+    SnapshotOptions {
+        format: default_tree_format(),
+        ..Default::default()
+    }
+}
+
 /// Parameter schema for tools that need no arguments except an explicit
 /// `{}` object is still valid per MCP's `inputSchema` requirement.
 fn empty_schema() -> Value {
-    serde_json::json!({"type": "object", "properties": {}})
+    serde_json::json!({"type": "object", "additionalProperties": false, "properties": {}})
 }
 
 /// Tool definitions exposed via `tools/list`.
@@ -61,13 +90,14 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Navigates to a URL, applies stealth and network filtering, and returns the token-compressed, numbered semantic action tree. Use browser_screenshot on this same session for visuals (no second browser tool).",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "url": {"type": "string", "description": "Target URL. The scheme may be omitted: https is assumed, and local hosts (localhost, 127.0.0.1, LAN addresses) use http. Allowed schemes: http, https, data, about:blank. A file:// URL is refused unless the server was started with --allow-file"},
                     "text_only": {"type": "boolean", "description": "Legacy: selects text-only resource policy", "default": false},
                     "resource_policy": {"type": "string", "enum": ["agent-default", "text-only", "full-render"], "description": "Network load policy (tree size unchanged); full-render loads images/fonts for faithful screenshots"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids), the same as --out on the CLI. A name with a path separator is refused."},
                     "http_auth": {
@@ -88,6 +118,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Executes an interaction (click, tap, double_click, right_click, drag_and_drop, fill, hover, press_key, scroll, select) against a numbered action element ID. tap sends a real touch event at the element center, for a page that listens for touch instead of click.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID number from the action tree (optional for press_key and viewport scroll)"},
                     "target_action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Destination element ID for drag_and_drop"},
@@ -102,7 +133,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "exact": {"type": "boolean", "default": true, "description": "Match the name exactly. When false the name is a case-insensitive substring."},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action"]
@@ -113,6 +144,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Drives the mouse at viewport coordinates, for the things no action ID can reach: canvas, maps, custom drag handles, and anything a screenshot shows but the accessibility tree does not. Coordinates are CSS pixels in the visible viewport, with the origin at its top left, the same space getBoundingClientRect reports. A screenshot PNG is rendered at the device pixel ratio, so divide image pixels by that ratio before using them. Use browser_act for anything the action tree already exposes.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["click", "double_click", "right_click", "move", "down", "up", "drag", "wheel", "tap"], "description": "click presses and releases at (x, y); double_click does it twice; right_click uses the secondary button; move only moves the pointer; down presses and holds; up releases a held button; drag presses at (x, y), moves to (to_x, to_y) and releases there; wheel turns the wheel at (x, y); tap sends a touch start and touch end at (x, y)."},
                     "x": {"type": "number", "description": "X coordinate in viewport CSS pixels."},
@@ -126,7 +158,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "prompt_text": {"type": "string", "description": "Text to type into a prompt. Only valid with dialog_action=accept."},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action", "x", "y"]
@@ -137,10 +169,11 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Reads the current page again and returns its tree, without acting on it. This is the tool to reach for after a page changed on its own, and the place to pass tree_format, target (one subtree, addressed by an action id from the current tree), max_depth or geometry. A default call returns exactly the tree browser_open returns.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids). A name with a path separator is refused."}
                 }
@@ -156,6 +189,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Evaluate a JavaScript expression in the live page and return the JSON-serialized result. A promise the expression returns is awaited, so the resolved value is returned instead of a pending promise; a rejected promise is an error that carries the rejection. Used for task success checks and diagnostics.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "expression": {"type": "string", "description": "JS expression evaluated in the page (returnByValue, a returned promise is awaited)"}
                 },
@@ -167,6 +201,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Captures a viewport, full-page, or element-clipped PNG of the current session (after browser_open/browser_act). Waits for images/network to settle. Use this tool instead of a separate browser MCP.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "full_page": {"type": "boolean", "default": false},
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional action_id to clip the PNG to that element's bounding box"},
@@ -181,12 +216,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Lists, selects, or closes pages in the current browser session.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "select", "close"]},
                     "target_id": {"type": "string", "description": "Page target ID returned by list"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action"]
@@ -197,6 +233,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Imports or exports browser cookies and per-origin localStorage to a named JSON file confined to the configured storage-state root.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["import", "export"]},
                     "name": {"type": "string", "description": "Simple file name without a path or extension"}
@@ -209,12 +246,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Uploads one or more files to a file input. Paths are resolved inside the configured MCP file root.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Action ID of an input[type=file]"},
                     "files": {"type": "array", "items": {"type": "string"}, "description": "File names or relative paths under the configured MCP file root"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action_id", "files"]
@@ -225,6 +263,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Lists download progress or waits for one download to complete or fail. Downloads are saved under the configured MCP file root's downloads directory.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "wait"], "default": "list"},
                     "guid": {"type": "string", "description": "Download identifier returned by the list action"},
@@ -237,6 +276,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Fills multiple form fields sequentially from the current action tree and returns the refreshed final tree.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "fields": {
                         "type": "array",
@@ -256,7 +296,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["fields"]
@@ -267,12 +307,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Navigates session history back or forward, or reloads the current page, returning the refreshed semantic tree.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["back", "forward", "reload"]},
                     "ignore_cache": {"type": "boolean", "default": false, "description": "Hard reload bypassing cache (only for action=reload)"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 },
                 "required": ["action"]
@@ -283,6 +324,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Waits for text, a CSS selector (including open shadow roots), a URL substring, or network idle, then returns the refreshed semantic tree.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "text": {"type": "string", "description": "Wait until this visible text appears"},
                     "selector": {"type": "string", "description": "Wait until this CSS selector matches"},
@@ -291,7 +333,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "default": 10000, "description": "Max wait duration in ms, at most 30000; a value below 100 is raised to 100"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
-                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, base36 action ids and a one-space indent: the same nodes in about 13 percent fewer tokens."},
+                    "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
                 }
             }
@@ -301,6 +343,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Returns a locator for an element of the current tree, for example a CSS selector or a role and name pair. The locator is verified against the page: it is only reported as unique when it matches exactly that element. Use it to build a stable target for a later call.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action_id": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Element ID from the current action tree"},
                     "require_unique": {"type": "boolean", "default": false, "description": "Fail instead of returning a locator that does not identify exactly one element."}
@@ -313,6 +356,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Searches the current tree for text or a regular expression, optionally filtered by role, and returns the matching lines with their action ids. Use it to find an element without reading the whole tree.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "query": {"type": "string", "description": "The text or the regular expression to look for."},
                     "regex": {"type": "boolean", "default": false, "description": "Treat the query as a regular expression."},
@@ -327,6 +371,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Checks what the page currently shows, without changing it. The page is read again for every call, so a tree from an earlier moment cannot make a check pass. Returns one verdict per check and no tree: use this to confirm an outcome in one small call.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "checks": {
                         "type": "array",
@@ -358,6 +403,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Lists, reads, writes, deletes and clears the cookies of the browser context. The scope is the browser context of the session, so a clear removes every cookie of that context, not only the ones of the current page. Returns the cookies as data and no tree.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "get", "set", "delete", "clear"], "description": "What to do with the cookies."},
                     "name": {"type": "string", "description": "The name of the cookie, for get, set and delete."},
@@ -378,6 +424,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Lists, reads, writes, deletes and clears the localStorage or sessionStorage of the current origin. The scope is the origin of the current document, and sessionStorage is per tab. Returns the entries as data and no tree.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "area": {"type": "string", "enum": ["local", "session"], "description": "Which storage area to act on."},
                     "action": {"type": "string", "enum": ["list", "get", "set", "delete", "clear"], "description": "What to do with the storage area."},
@@ -392,6 +439,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Lists or clears captured browser console messages and uncaught JavaScript exceptions.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "clear"], "default": "list"},
                     "level": {"type": "string", "description": "Optional filter: log, warning, error, info, debug, exception"}
@@ -403,6 +451,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Lists captured network requests, reads a response body by request_id, clears logs, or sets extra HTTP headers. Every listed entry carries body_available, which tells whether its response body can still be fetched. A request id that is unknown, or that carries no fetchable body, is an error that names the id.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "body", "clear", "set_headers"], "default": "list"},
                     "failed_only": {"type": "boolean", "default": false, "description": "Only return failed or >=400 responses (for action=list)"},
@@ -416,6 +465,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Adds, lists, or clears lazy Fetch request interception rules to mock responses or abort matching URLs.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["add", "list", "clear"], "default": "list"},
                     "url_pattern": {"type": "string", "description": "Substring or wildcard (*) URL pattern (required for action=add)"},
@@ -431,6 +481,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Lists, creates, selects, or closes isolated incognito-like browser contexts sharing one Chrome process.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "create", "select", "close"], "default": "list"},
                     "name": {"type": "string", "description": "Context name (required for create, select, close; cannot close 'default')"}
@@ -442,6 +493,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Configures viewport/mobile emulation, timezone, locale, geolocation, and browser permissions on the active session.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "viewport": {
                         "type": "object",
@@ -487,6 +539,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Exports the current page to a PDF file confined under the configured MCP file root's pdfs directory and returns {path, bytes}. Temporarily lifts font/image blocks, retries blocked resources, and performs a bounded best-effort readiness wait before printing. Preparation work can add time beyond timeout_ms.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "name": {"type": "string", "description": "Simple file name without path or extension"},
                     "landscape": {"type": "boolean", "default": false},
@@ -522,7 +575,41 @@ fn tool_schema(name: &str) -> &'static Value {
 }
 
 fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), McpError> {
-    validate_value(tool_schema(name), arguments, "")
+    let schema = tool_schema(name);
+    validate_value(schema, arguments, "")?;
+    refuse_unknown_keys(name, schema, arguments)
+}
+
+/// Refuse a key the tool's `inputSchema` does not declare.
+///
+/// A key no tool reads has no meaning, and accepting it silently is how a
+/// caller's typo (`"targt": 1`) ran a whole-page call that looked scoped. Only
+/// a tool that declares `additionalProperties: false` is closed; a tool that
+/// leaves it out keeps accepting extra keys.
+fn refuse_unknown_keys(name: &str, schema: &Value, arguments: &Value) -> Result<(), McpError> {
+    if schema.get("additionalProperties") != Some(&Value::Bool(false)) {
+        return Ok(());
+    }
+    let (Some(object), Some(properties)) = (
+        arguments.as_object(),
+        schema.get("properties").and_then(Value::as_object),
+    ) else {
+        return Ok(());
+    };
+    for key in object.keys() {
+        if properties.contains_key(key) {
+            continue;
+        }
+        let known = properties
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(McpError::InvalidParams(format!(
+            "unknown key '{key}': {name} takes {known}"
+        )));
+    }
+    Ok(())
 }
 
 /// The JSON Schema type names a schema allows; empty when it names none.
@@ -587,7 +674,9 @@ fn range_phrase(schema: &Value) -> String {
 /// `type` (one name or a list), `minimum`, `maximum`, `exclusiveMinimum`,
 /// `exclusiveMaximum`, `enum`, `required`, `properties`,
 /// `additionalProperties` and `items`. Every refusal names the key and what
-/// the caller sent.
+/// the caller sent. An object schema given for `additionalProperties` is
+/// applied to the keys it lists; a tool-level `additionalProperties: false`
+/// is enforced by [`refuse_unknown_keys`], which can name the tool.
 fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), McpError> {
     let shown = if path.is_empty() { "arguments" } else { path };
     let kinds = schema_types(schema);
@@ -839,9 +928,33 @@ fn arg_snapshot_options(arguments: &Args) -> Result<SnapshotOptions, McpError> {
     Ok(SnapshotOptions {
         geometry: arg_bool(arguments, "geometry")?,
         max_depth: arg_opt_u32(arguments, "max_depth")?,
-        format: arg_tree_format(arguments)?.unwrap_or_default(),
+        format: resolve_format(arg_tree_format(arguments)?, default_tree_format()),
         target: arg_opt_u32(arguments, "target")?,
     })
+}
+
+/// The grammar one call uses: what it asked for, else the server default.
+fn resolve_format(explicit: Option<TreeFormat>, server_default: TreeFormat) -> TreeFormat {
+    explicit.unwrap_or(server_default)
+}
+
+/// Refuse a `target` scope the current tree does not have, before the tool
+/// runs anything.
+///
+/// Action ids are positional and most of these tools change the page, so a
+/// scope checked after the side effect would either lose the scope or report a
+/// failure for work that did happen: an agent reads that error as "the action
+/// did not happen" and does it again, and a form submits twice. `None` means
+/// the scope names an element of the current tree.
+fn refuse_unknown_scope(session: &EngineSession, options: SnapshotOptions) -> Option<ToolResult> {
+    let scope = options.target?;
+    if session.action_map().contains_key(&scope) {
+        return None;
+    }
+    Some(ToolResult::error(format!(
+        "target [{scope}] is not an action id in the current tree. Nothing was done. \
+         Re-read the tree with browser_snapshot and use an id from it."
+    )))
 }
 
 /// Parse an optional non-negative integer that fits in a `u32`.
@@ -896,7 +1009,7 @@ pub(super) fn tree_result(
     meta: SnapshotMeta,
     options: SnapshotOptions,
 ) -> ToolResult {
-    if options.is_default() {
+    if options == default_snapshot_options() {
         return ToolResult::text(tree);
     }
     let mut text = tree;
