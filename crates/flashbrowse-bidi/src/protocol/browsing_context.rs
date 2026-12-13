@@ -211,6 +211,54 @@ pub async fn navigate(
     Ok(serde_json::from_value(value)?)
 }
 
+/// How long to wait before creating the context a second time.
+///
+/// Firefox discards the context a new tab is created against for a moment
+/// while a window starts up or after its last tab closes, and the discard has
+/// finished by the time this has elapsed.
+const CREATE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// True when the only thing wrong is that Firefox no longer has the browsing
+/// context it would create the new tab against.
+///
+/// The error arrives as `no such frame` with a `DiscardedBrowsingContext`
+/// message, and it is nobody's fault: no caller names a reference context, so
+/// the context that went away is Firefox's own default one. A retry is for
+/// exactly this case and nothing else, so a `no such frame` without the
+/// discard, a timeout or an invalid argument still fails as it did before.
+fn is_discarded_context(error: &BidiError) -> bool {
+    matches!(
+        error,
+        BidiError::ProtocolError { error, message, .. }
+            if error == "no such frame" && message.contains("DiscardedBrowsingContext")
+    )
+}
+
+/// Create a context, retrying once when Firefox discarded the one it would
+/// have used.
+///
+/// One retry after a short pause. A second discard is reported exactly as it
+/// was before: a browser that cannot create tabs still fails the session.
+async fn create_with_retry<F, Fut>(mut send: F) -> Result<CreateContextResult, BidiError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<CreateContextResult, BidiError>>,
+{
+    match send().await {
+        Ok(result) => Ok(result),
+        Err(error) if is_discarded_context(&error) => {
+            tracing::warn!(
+                target: "flashbrowse_bidi::protocol::browsing_context",
+                %error,
+                "Firefox discarded the browsing context a new tab is created against; retrying once"
+            );
+            tokio::time::sleep(CREATE_RETRY_DELAY).await;
+            send().await
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn create(
     client: &BidiClient,
     context_type: &str,
@@ -224,9 +272,11 @@ pub async fn create(
     if let Some(rc) = reference_context {
         params.insert("referenceContext".into(), json!(rc));
     }
-    let resp: CreateContextResult = client
-        .send_typed("browsingContext.create", &Value::Object(params))
-        .await?;
+    let body = Value::Object(params);
+    let resp = create_with_retry(|| {
+        client.send_typed::<Value, CreateContextResult>("browsingContext.create", &body)
+    })
+    .await?;
     Ok(resp.context)
 }
 
@@ -388,7 +438,9 @@ pub async fn print(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_context_tree, BidiError};
+    use super::{
+        create_with_retry, is_discarded_context, parse_context_tree, BidiError, CreateContextResult,
+    };
     use serde_json::{json, Value};
 
     fn entry(context: Value) -> Value {
@@ -446,5 +498,87 @@ mod tests {
             matches!(error, BidiError::ProtocolError { .. }),
             "unexpected error: {error:?}"
         );
+    }
+
+    fn discarded() -> BidiError {
+        BidiError::ProtocolError {
+            method: "browsingContext.create".to_string(),
+            error: "no such frame".to_string(),
+            message: "DiscardedBrowsingContextError: BrowsingContext does no longer exist"
+                .to_string(),
+        }
+    }
+
+    fn created(id: &str) -> CreateContextResult {
+        CreateContextResult {
+            context: id.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_discarded_context_is_the_only_retryable_error() {
+        assert!(is_discarded_context(&discarded()));
+        assert!(!is_discarded_context(&BidiError::Timeout {
+            method: "browsingContext.create".to_string()
+        }));
+        assert!(!is_discarded_context(&BidiError::ProtocolError {
+            method: "browsingContext.create".to_string(),
+            error: "invalid argument".to_string(),
+            message: "type is not supported".to_string(),
+        }));
+        assert!(!is_discarded_context(&BidiError::ProtocolError {
+            method: "browsingContext.create".to_string(),
+            error: "no such frame".to_string(),
+            message: "no such frame".to_string(),
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_create_retries_once_when_the_context_was_discarded() {
+        let mut attempts = 0;
+        let result = create_with_retry(|| {
+            attempts += 1;
+            let attempt = attempts;
+            async move {
+                if attempt == 1 {
+                    Err(discarded())
+                } else {
+                    Ok(created("ctx-2"))
+                }
+            }
+        })
+        .await;
+        assert_eq!(result.expect("the retry creates the tab").context, "ctx-2");
+        assert_eq!(attempts, 2, "exactly one retry");
+    }
+
+    #[tokio::test]
+    async fn a_create_does_not_retry_another_error() {
+        let mut attempts = 0;
+        let error = create_with_retry(|| {
+            attempts += 1;
+            async {
+                Err(BidiError::Timeout {
+                    method: "browsingContext.create".to_string(),
+                })
+            }
+        })
+        .await
+        .expect_err("a timeout is not retried");
+        assert!(matches!(error, BidiError::Timeout { .. }));
+        assert_eq!(attempts, 1, "no retry for another error");
+    }
+
+    #[tokio::test]
+    async fn a_second_discard_is_reported() {
+        let mut attempts = 0;
+        let error = create_with_retry(|| {
+            attempts += 1;
+            async { Err(discarded()) }
+        })
+        .await
+        .expect_err("a browser that cannot create tabs fails the session");
+        assert!(is_discarded_context(&error));
+        assert_eq!(attempts, 2, "one retry, then the error");
     }
 }
