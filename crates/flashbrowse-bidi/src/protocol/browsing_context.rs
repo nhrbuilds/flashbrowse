@@ -211,12 +211,19 @@ pub async fn navigate(
     Ok(serde_json::from_value(value)?)
 }
 
-/// How long to wait before creating the context a second time.
-///
-/// Firefox discards the context a new tab is created against for a moment
-/// while a window starts up or after its last tab closes, and the discard has
-/// finished by the time this has elapsed.
+/// The first pause before creating the context again. Each further pause doubles,
+/// so the waits are 100ms, 200ms, 400ms, 800ms and so on.
 const CREATE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long a tab creation keeps retrying while Firefox reports that the context
+/// it would have used was discarded.
+///
+/// Counting attempts is the wrong bound for a browser that is still starting:
+/// Windows CI discarded three creations in a row on a cold, loaded runner (run
+/// 49141341350) after 100ms pauses, because the browser needed seconds to settle
+/// rather than more tries. The budget is spent in doubling pauses, and once it
+/// is gone the discard is reported exactly as it was before.
+const CREATE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// True when the only thing wrong is that Firefox no longer has the browsing
 /// context it would create the new tab against.
@@ -234,28 +241,40 @@ fn is_discarded_context(error: &BidiError) -> bool {
     )
 }
 
-/// Create a context, retrying once when Firefox discarded the one it would
-/// have used.
+/// Create a context, retrying while Firefox reports it discarded the one it
+/// would have used, until `CREATE_BUDGET` is spent.
 ///
-/// One retry after a short pause. A second discard is reported exactly as it
-/// was before: a browser that cannot create tabs still fails the session.
+/// A count is the wrong bound: three discards in a row arrived on a cold Windows
+/// runner even though the pause between attempts was already one. Time is what
+/// the browser needs, so the pauses double and the budget decides when to stop.
+/// Nothing else retries, and there is no reference context to re-read between
+/// attempts: no caller names one, so the context Firefox lost is its own default
+/// one and a fresh create is the only request that can work.
 async fn create_with_retry<F, Fut>(mut send: F) -> Result<CreateContextResult, BidiError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<CreateContextResult, BidiError>>,
 {
-    match send().await {
-        Ok(result) => Ok(result),
-        Err(error) if is_discarded_context(&error) => {
-            tracing::warn!(
-                target: "flashbrowse_bidi::protocol::browsing_context",
-                %error,
-                "Firefox discarded the browsing context a new tab is created against; retrying once"
-            );
-            tokio::time::sleep(CREATE_RETRY_DELAY).await;
-            send().await
+    let started = tokio::time::Instant::now();
+    let mut pause = CREATE_RETRY_DELAY;
+    loop {
+        match send().await {
+            Ok(result) => return Ok(result),
+            Err(error) if is_discarded_context(&error) => {
+                if started.elapsed().saturating_add(pause) > CREATE_BUDGET {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    target: "flashbrowse_bidi::protocol::browsing_context",
+                    %error,
+                    pause_ms = pause.as_millis(),
+                    "Firefox discarded the browsing context a new tab is created against; retrying"
+                );
+                tokio::time::sleep(pause).await;
+                pause = pause.saturating_mul(2);
+            }
+            Err(error) => return Err(error),
         }
-        Err(error) => Err(error),
     }
 }
 
@@ -439,7 +458,8 @@ pub async fn print(
 #[cfg(test)]
 mod tests {
     use super::{
-        create_with_retry, is_discarded_context, parse_context_tree, BidiError, CreateContextResult,
+        create_with_retry, is_discarded_context, parse_context_tree, BidiError,
+        CreateContextResult, CREATE_BUDGET,
     };
     use serde_json::{json, Value};
 
@@ -533,8 +553,9 @@ mod tests {
         }));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_create_retries_once_when_the_context_was_discarded() {
+        let started = tokio::time::Instant::now();
         let mut attempts = 0;
         let result = create_with_retry(|| {
             attempts += 1;
@@ -550,6 +571,11 @@ mod tests {
         .await;
         assert_eq!(result.expect("the retry creates the tab").context, "ctx-2");
         assert_eq!(attempts, 2, "exactly one retry");
+        assert_eq!(
+            started.elapsed(),
+            std::time::Duration::from_millis(100),
+            "the first pause is 100ms"
+        );
     }
 
     #[tokio::test]
@@ -569,8 +595,118 @@ mod tests {
         assert_eq!(attempts, 1, "no retry for another error");
     }
 
+    /// The error a closed reference context produces is `no such frame` with a
+    /// not-found message and no discard marker. It is sent once: a blanket
+    /// "retry any `no such frame`" would send it twice, and the live tests in
+    /// `tests/discard_context.rs` cannot show that, because a re-sent call gets
+    /// the same answer. This gate can.
     #[tokio::test]
-    async fn a_second_discard_is_reported() {
+    async fn a_no_such_frame_without_the_discard_marker_is_sent_once() {
+        let mut sends = 0;
+        let error = create_with_retry(|| {
+            sends += 1;
+            async {
+                Err(BidiError::ProtocolError {
+                    method: "browsingContext.create".to_string(),
+                    error: "no such frame".to_string(),
+                    message: "Browsing Context with id 4398bedc not found".to_string(),
+                })
+            }
+        })
+        .await
+        .expect_err("a closed reference is reported");
+        assert!(matches!(error, BidiError::ProtocolError { .. }));
+        assert_eq!(
+            sends, 1,
+            "a closed context is gone, not discarded, so it is sent once"
+        );
+    }
+
+    /// The marker is what buys the further sends, and the budget is what ends
+    /// them: a browser that keeps discarding is reported once the pauses 100,
+    /// 200, 400, 800 and 1600 have been spent.
+    #[tokio::test(start_paused = true)]
+    async fn a_no_such_frame_with_the_discard_marker_is_sent_until_the_budget_is_spent() {
+        let started = tokio::time::Instant::now();
+        let mut sends = 0;
+        let error = create_with_retry(|| {
+            sends += 1;
+            async { Err(discarded()) }
+        })
+        .await
+        .expect_err("a browser that keeps discarding is reported");
+        assert!(is_discarded_context(&error));
+        assert_eq!(
+            sends, 6,
+            "one send, then one per pause that fits the budget"
+        );
+        assert_eq!(started.elapsed(), std::time::Duration::from_millis(3100));
+        assert!(started.elapsed() <= CREATE_BUDGET);
+    }
+
+    /// Two discards in a row were observed in Windows CI, so the retry has to
+    /// survive a discarded retry. The third send creates the tab.
+    #[tokio::test(start_paused = true)]
+    async fn two_discards_are_absorbed_and_the_third_send_creates_the_tab() {
+        let started = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let result = create_with_retry(|| {
+            attempts += 1;
+            let attempt = attempts;
+            async move {
+                if attempt < 3 {
+                    Err(discarded())
+                } else {
+                    Ok(created("ctx-3"))
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            result.expect("the third send creates the tab").context,
+            "ctx-3"
+        );
+        assert_eq!(attempts, 3, "two discards are absorbed by the second retry");
+        assert_eq!(started.elapsed(), std::time::Duration::from_millis(300));
+    }
+
+    /// The bound is what a browser that cannot create tabs meets: it is reported
+    /// rather than looped.
+    /// Three discards arrived on a cold Windows runner (run 49141341350), which
+    /// is what makes a pause long enough a matter of time rather than count: a
+    /// browser that needs about a second to settle still creates the tab.
+    #[tokio::test(start_paused = true)]
+    async fn a_browser_that_settles_within_a_second_creates_the_tab() {
+        let started = tokio::time::Instant::now();
+        let mut sends = 0;
+        let result = create_with_retry(|| {
+            sends += 1;
+            let settled = tokio::time::Instant::now().duration_since(started)
+                >= std::time::Duration::from_secs(1);
+            async move {
+                if settled {
+                    Ok(created("ctx-settled"))
+                } else {
+                    Err(discarded())
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            result
+                .expect("a browser that settles is not reported")
+                .context,
+            "ctx-settled"
+        );
+        assert!(started.elapsed() <= CREATE_BUDGET);
+        assert!(sends > 3, "the count bound of three would have failed here");
+    }
+
+    /// The budget is what a browser that cannot create tabs meets: it is reported
+    /// rather than looped, and the wait stays inside the budget.
+    #[tokio::test(start_paused = true)]
+    async fn the_budget_reports_the_discard_instead_of_looping() {
+        let started = tokio::time::Instant::now();
         let mut attempts = 0;
         let error = create_with_retry(|| {
             attempts += 1;
@@ -579,6 +715,7 @@ mod tests {
         .await
         .expect_err("a browser that cannot create tabs fails the session");
         assert!(is_discarded_context(&error));
-        assert_eq!(attempts, 2, "one retry, then the error");
+        assert!(attempts >= 3, "it retried, {attempts} sends");
+        assert!(started.elapsed() <= CREATE_BUDGET);
     }
 }

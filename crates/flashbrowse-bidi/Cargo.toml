@@ -29,6 +29,9 @@ win-handles-sys = "0.1.1"
 
 [dev-dependencies]
 anyhow = { workspace = true }
+# The retry is bounded by time rather than by count, so its tests drive the clock
+# instead of sleeping.
+tokio = { workspace = true, features = ["test-util"] }
 # The `wss://` tests need the local TLS server of the TLS crate.
 flashbrowse-tls = { path = "../flashbrowse-tls", features = ["test-support"] }
 
