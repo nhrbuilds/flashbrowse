@@ -4,6 +4,44 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-13
+
+A patch release. One product fix, a Firefox tab launch that retries once when
+the browser discarded the context it was about to use, and two tests that a
+loaded machine could fail. The frame completeness note is unchanged in
+behaviour; what changed is what this tree can prove about it.
+
+### Fixed
+- **A Firefox tab launch that loses its browsing context retries once.**
+  Firefox can discard the browsing context a session is about to create while
+  the session opens, and BiDi answers `no such frame` with
+  `DiscardedBrowsingContext` in the message. The launch now waits 100ms and
+  asks once more. Only that error with that message retries, and only once: any
+  other error, and a second discard, is reported exactly as it was before, so a
+  browser that cannot create tabs still fails the session instead of hiding it.
+  Four unit tests cover the retry, the one-retry limit, the error that is not
+  retryable and the second discard.
+
+### Tests
+- **The nested-frame test waits for the text instead of the race.**
+  `a_frame_nested_in_a_cross_site_frame_is_read_but_not_actionable` asserted on
+  a single snapshot taken while the grandchild frame was still committing, so a
+  loaded machine failed it. It now asserts the outer frame on the first read
+  and then waits up to 5s for `GRANDCHILD-FRAME`, panicking with the tree it
+  saw. No assertion was weakened: the same claims are made, on a tree that has
+  settled.
+- **The storage-state export test waits 20s for the download, not 5s.**
+  `test_mcp_storage_state_import_export` waits for a downloaded storage-state
+  file, and the wait was raised from 5s to 20s. This is margin, not a
+  reproduced flake: the test passed every run made while preparing this
+  release, in 1.3s to 1.4s. The assertion is unchanged.
+- **The frame completeness note is proved by a fixture.** A same-origin iframe
+  that carries a `title` and whose document is an empty body makes
+  `browser_open` print the note in its `empty` bucket, so the line is covered by
+  a real render and not only by the unit tests of `frame_note`. `dump` does not
+  carry the line: it renders the nodes it collected directly and never calls the
+  session rebuild that writes it.
+
 ## [1.9.0] - 2026-12-10
 
 A smaller tree for the same page. The default `text` grammar keeps the same

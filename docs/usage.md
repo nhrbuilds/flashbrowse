@@ -663,12 +663,26 @@ add one line to the tree and give the count of each state:
 ```
 
 The line is printed by `open` and by the tools that return a tree after an
-action. `dump` re-renders the nodes it collected and does not carry it. The
-line is covered by the unit tests of `frame_note` in
-`crates/flashbrowse-core/src/session/actions.rs`; a frame whose document the
-browser reports as an error page (for example a refused connection) is read as
-that page, so it does not count as a frame that could not be read, and no
-fixture in this tree makes the line print.
+action. `dump` does not carry it: `dump` renders the nodes it collected
+directly and never calls the session rebuild that writes the line. A frame
+whose document the browser reports as an error page (for example a refused
+connection) is read as that page, so it does not count as a frame that could
+not be read.
+
+The line is covered two ways. Its counts are unit-tested in `frame_note`
+(`crates/flashbrowse-core/src/session/actions.rs`), and
+`a_frame_with_no_content_is_counted_in_the_coverage_note`
+(`crates/flashbrowse-core/tests/frame_budget.rs`) makes it print through
+`open`: a same-origin iframe that carries a `title` and whose document is an
+empty body is discovered by the walk and judged empty, so the tree ends with
+
+```
+[flashbrowse: 1 of this page's child frame(s) are not in this tree: 0 could not be read, 0 beyond the 32 frame cap, 0 still loading, 1 empty]
+```
+
+The `title` is what makes the case deterministic: without an accessible name
+the `<iframe>` element is ignored in the accessibility tree, the walk never
+discovers the frame, and no line is printed.
 
 The note counts only the frames of this page. A frame of another page is not
 content of this tree, so it is never blamed here, and it never consumes the
