@@ -279,7 +279,7 @@ async fn a_frame_nested_in_a_cross_site_frame_is_read_but_not_actionable() {
     let url = format!("http://localhost:{parent_port}/nested");
 
     let mut session = launch().await;
-    let tree = session.open(&url).await.expect("open the page");
+    let opened = session.open(&url).await.expect("open the page");
     if !frames_are_out_of_process(&session).await {
         flashbrowse_cdp::test_support::skip_environmental(
             "the browser in use cannot put a cross-site frame in another process, so the nesting premise does not hold",
@@ -289,9 +289,19 @@ async fn a_frame_nested_in_a_cross_site_frame_is_read_but_not_actionable() {
     }
 
     assert!(
-        tree.contains("OUTER-FRAME"),
-        "the outer frame is read: {tree}"
+        opened.contains("OUTER-FRAME"),
+        "the outer frame is read: {opened}"
     );
+    // A frame inside a cross-site frame commits its document after the parent
+    // page has loaded, so the first snapshot can legitimately report it as
+    // empty. Waiting for its text is the premise of this test, not a way
+    // around it: a frame that is never read still fails, on the wait.
+    let tree = session
+        .wait_for(WaitCondition::Text("GRANDCHILD-FRAME".to_string()), 5_000)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("the frame inside the cross-site frame is never read: {error}\n\n{opened}")
+        });
     assert!(
         tree.contains("GRANDCHILD-FRAME"),
         "the frame inside it is read as well, so no visible text is dropped: {tree}"

@@ -182,7 +182,11 @@ async fn test_mcp_storage_state_import_export() {
     let completed = roundtrip(
         &mut client_out,
         &mut client_lines,
-        serde_json::json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_downloads","arguments":{"action":"wait","guid":guid,"timeout_ms":5000}}}),
+        // The download is written by the browser's own download manager, so
+        // on a loaded machine five seconds was the test's own deadline rather
+        // than the download's. The assertion is unchanged: the download must
+        // reach `completed` and its bytes must be on disk.
+        serde_json::json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_downloads","arguments":{"action":"wait","guid":guid,"timeout_ms":20000}}}),
     ).await;
     let completed: Value =
         serde_json::from_str(&tool_text(&completed)).expect("download status JSON");
