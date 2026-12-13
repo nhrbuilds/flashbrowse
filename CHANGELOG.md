@@ -4,6 +4,117 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-13
+
+Two fixes in the auth path, and a release that states the limits it did not close.
+Wrong credentials used to be answered until the browser gave up, and a second
+authenticated open on one session used to be answered by the first open's
+credentials. Both now have a test that fails without the fix.
+
+### Changed
+- **`http_auth` answers a challenge once and refuses a re-challenge.** The
+  session used to reply to every `Fetch.authRequired` with the configured
+  credentials, so when the server refused them Chrome re-challenged the same
+  request until it gave up with `net::ERR_TOO_MANY_RETRIES`, and the caller saw
+  a navigation failure that named neither the request nor the credentials. The
+  session now answers each request once, cancels a re-challenge with
+  `Fetch.continueWithAuth` and `CancelAuth`, and reports `HttpAuthRefused` with
+  the number of refused requests, saying that the credentials were refused. On
+  the previous code the test that proves it fails with `the session must stop
+  answering a refused challenge, saw 31 refusals`, and a replay that restores
+  the old behaviour reproduces the same count.
+- **The credentials belong to the origin the caller named.** The answerer reads
+  the origin out of the `Fetch.authRequired` event and answers only a challenge
+  Chrome reports as coming from the same origin as the URL passed to
+  `open_with_http_auth`. A navigation to another origin, whether it is a plain
+  `open` or a subresource, is never answered with them; a challenge reported as
+  coming from a proxy is left alone, because the proxy is a different
+  recipient. A later `open` of the same origin is still answered, so a reload
+  and a late subresource keep working. Under `Basic` a second challenge for the
+  same request is a refusal and is cancelled; under any other scheme a request
+  is answered up to four times, which covers a Digest nonce refresh and an NTLM
+  handshake without letting a server loop.
+
+### Fixed
+- **One authenticated open owns one challenge answerer.** The task answering
+  challenges was spawned per call and detached, so it kept its subscription and
+  its copy of the credentials after the call returned. A second
+  `open_with_http_auth` on the same session was then answered by the first
+  call's credentials, and a correct second pair was reported as refused. The
+  session now holds that task, aborts it before spawning the next one, and
+  aborts it on shutdown. `a_second_call_answers_with_its_own_credentials` fails
+  on the previous code with `HttpAuthRefused { refusals: 1 }`.
+- **A navigation whose load event waits for a frame is accepted once the frame
+  has arrived.** A top-level `load` event waits for subframes, so on a loaded
+  Windows runner `browsingContext.navigate` outlasted its 30 second budget twice
+  for a page whose document was already there (run 49157108018,
+  `firefox_tap_over_a_frame_reaches_the_frame` at `emulation.rs:1030`,
+  `open the frame page: Bidi(Timeout { method: "browsingContext.navigate" })`).
+  A timeout is now followed by a probe of that context: the navigation is
+  accepted only when the requested URL committed, the document is past
+  `loading`, and no child frame is still loading, which the probe tells by a
+  frame whose document is still `about:blank` while its `src` is not. Frames get
+  a three second grace to settle. A page that never commits, or a frame that
+  never settles, is still reported as the timeout it was, because accepting
+  either would hand back a tree with that frame's text silently missing.
+- **A discarded tab creation is retried for five seconds, however many discards
+  arrive.** Windows CI answered `DiscardedBrowsingContextError` to a creation
+  twice in a row on a loaded runner (run 49120710777), spending the single retry
+  1.9.1 shipped, and then three times in a row on a cold one (run 49141341350,
+  `firefox_bidi.rs:1636`, `launch Firefox: Bidi(ProtocolError { method:
+  "browsingContext.create", error: "no such frame", message:
+  "DiscardedBrowsingContextError: BrowsingContext does no longer exist" })`). A
+  count is the wrong bound for a browser that is still starting: what it needs
+  is time. A creation is now retried while that error arrives, with pauses of
+  100ms, 200ms, 400ms and so on, until five seconds have been spent, and then
+  the error is reported exactly as before. Nothing else retries: a `no such
+  frame` without the marker is sent once, and a scripted sender proves both the
+  browser that settles and the browser that never does.
+
+### Tests
+- **A basic-auth challenge, both directions, against a server that really
+  challenges.** The fixture server counts challenged, authorized and refused
+  requests. With the right credentials the test asserts that a challenge was
+  issued before the page was reached, so the page was protected; with the wrong
+  ones it asserts that the protected content is never shown, that exactly one
+  refused request reaches the server, that the error names the credentials, and
+  that the call finishes inside 30 seconds instead of hanging. The exact count
+  comes from ten runs of that test alone, which all passed at it.
+- **The error shapes beside the Firefox launch retry, against a live browser.**
+  A context created against a closed reference is `no such frame` without
+  `DiscardedBrowsingContext`, and it is still `no such frame` three seconds
+  later, so retrying that shape cannot help; a tab is created after it. This
+  proves what the retry must not answer, not the discard itself.
+
+### Known limits
+- **The launch retry is not proved against a real discard.** It is proved at
+  the protocol boundary by eight unit tests against a scripted sender, its
+  neighbouring error shape is proved against a live Firefox, and its bound is
+  proved by the two failures Windows CI recorded, but no test forces Firefox to
+  discard a browsing context: the browser does that when it unloads a tab
+  itself, and WebDriver BiDi has no command that asks for the state. Six routes
+  were tried against Firefox 162.0, including a graceful restart with lazy
+  session restore and memory pressure with tab unloading enabled, and each one
+  returned a live context.
+- **The frame completeness note can call a loading frame empty.** A child frame
+  that is still arriving is reported in the `empty` bucket because a two second
+  budget expired, not because the frame has no document. The cause is a timer
+  in `pending_or_empty`; asking the frame's own document fixed the label but
+  changed how long the settle loop takes, so `open` failed on a page with a
+  stuck frame and the change was reverted. The fix belongs to the settle loop,
+  which needs an issue first.
+- **The storage-state download flake reproduced in CI, and the test now waits on
+  the download rather than on a deadline.** Twelve runs under four busy cores on
+  one machine never failed, but the ubuntu job in run 49157108018 did: the 20
+  second wait expired with `received_bytes` at 0.0 and the state `inProgress`.
+  The fixture's response was well formed, with `Content-Length`, a
+  `Content-Type`, `Content-Disposition` and `Connection: close`, so the deadline
+  was the test's assumption about the runner and not the download's own limit.
+  The test now polls `browser_downloads` until the state is `completed`, for up
+  to two minutes, and reports the bytes at the half way point so a transfer stuck
+  at zero is distinguishable from a slow one. The assertions are unchanged: the
+  state must be `completed` and the bytes must be on disk.
+
 ## [1.10.0] - 2026-12-13
 
 A gate for the promise the tool makes: a page's visible text is never lost from

@@ -274,6 +274,37 @@ measurement, so it does not claim a measured release-to-release size reduction.
 See [release notes](https://github.com/nhrbuilds/flashbrowse/blob/main/CHANGELOG.md)
 and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.md).
 
+## What changed in v1.11.0
+
+- **`http_auth` answers a challenge once.** Wrong credentials used to be
+  answered to every re-challenge until Chrome gave up with
+  `net::ERR_TOO_MANY_RETRIES`, so the caller saw a navigation failure that
+  named neither the request nor the credentials. The session now answers each
+  request once, cancels a re-challenge, and reports `HttpAuthRefused` with the
+  number of refused requests. The credentials are scoped to the origin the
+  caller named, so a navigation to another origin is never answered with them,
+  and a later open of the same origin still is.
+- **One authenticated open owns one challenge answerer.** The task answering
+  challenges outlived its call, so a second authenticated open on the same
+  session was answered with the first call's credentials. The session now holds
+  that task, aborts it before starting the next, and aborts it on shutdown.
+- **A launch that is discarded keeps retrying for five seconds.** Windows CI
+  answered the discard to the retry itself, and then three times in a row, so
+  the bound is a budget rather than a number of attempts, and pauses double
+  between them. Only that error retries, and a browser that never settles still
+  ends the session with the same error.
+- **A navigation whose load event waits for a frame is no longer reported as a
+  failure.** The document is probed on a timeout and accepted only once its
+  child frames have arrived, so a slow frame never turns into silently missing
+  text, and a page that never commits still times out.
+- **The storage-state download test waits on the download itself.** CI showed
+  the old 20 second deadline was the test's assumption about the runner, not the
+  transfer's limit, so the test now polls until the download completes.
+- **Two limits stated rather than closed.** The Firefox launch retry is proved at
+  the protocol boundary and against the neighbouring error shape, not against a
+  real discard, and the frame completeness note can call a loading frame empty
+  because a two second budget expired.
+
 ## What changed in v1.10.0
 
 - **Every fixture page has a recorded accessibility tree, per engine and per
@@ -523,10 +554,35 @@ release that carries the change.
 
 ### Maintainer roadmap
 
-**Next minor release**
+**1.12.0 (minor release, coverage and clarity)**
 
-The list for the next release is the maintainer's to write. The eight items
-of 1.8.0 have shipped and are listed under "What changed in v1.8.0" above.
+- **Firefox fixtures for the quirks Chrome hides.** Shadow root visibility and
+  native dialogs behave differently over BiDi, and the corpus has no page that
+  pins either. Add fixtures that record what Firefox actually produces, so an
+  engine difference is a reviewed diff rather than a surprise.
+- **Focused regression coverage for the interaction surfaces.** Dialogs,
+  popups, file transfer, storage isolation, shadow roots and form interactions
+  each get small fixtures and a focused test, so a regression in one of them
+  fails a named test instead of a broad suite.
+- **Cross-platform CI reliability and test-server portability.** The Windows
+  margin and the fixture server's behaviour on macOS and Windows are the two
+  places this release's platform work will expose; make both boring.
+- **Documentation, runnable examples and MCP setup recipes.** Check every
+  command and schema against the current CLI and MCP tool definitions, so an
+  example that has drifted fails review.
+- **Readable benchmark and soak reports.** Same settle conditions, same
+  tree-compression behaviour, clearer reports: a reader should be able to tell
+  which build, which engine and which platform a number came from without
+  opening the JSON.
+- **The real-public sweep's skipped pages.** Four or five pages are skipped on
+  every run because their content changes between renders. Either gate them
+  another way or record them as a named exclusion with the reason, so the
+  sweep's coverage is stated rather than implied.
+- **Frames and waits that say what they mean.** A child frame still arriving is
+  labelled `empty` because a two second budget expired, not because the frame
+  has no document, and the storage-state wait is headroom rather than a fix.
+  Both need a cause and a test that fails without it, in a way that does not
+  disturb the settle loop.
 
 Not planned: video recording, tracing and action recording, arbitrary
 server-side code execution, and a device descriptor registry.
