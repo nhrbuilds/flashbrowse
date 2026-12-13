@@ -179,20 +179,43 @@ async fn test_mcp_storage_state_import_export() {
     let guid = download_list["downloads"][0]["guid"]
         .as_str()
         .expect("download guid");
-    let completed = roundtrip(
-        &mut client_out,
-        &mut client_lines,
-        // The download is written by the browser's own download manager, so
-        // on a loaded machine five seconds was the test's own deadline rather
-        // than the download's. The assertion is unchanged: the download must
-        // reach `completed` and its bytes must be on disk.
-        serde_json::json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_downloads","arguments":{"action":"wait","guid":guid,"timeout_ms":20000}}}),
-    ).await;
-    let completed: Value =
-        serde_json::from_str(&tool_text(&completed)).expect("download status JSON");
+    // The download is written by the browser's own download manager, so the
+    // deadline is the test's assumption about the runner, not the download's
+    // own limit: on a loaded ubuntu runner in CI the wait expired with the
+    // transfer at zero bytes. Poll until it completes, for up to two minutes,
+    // and on failure say whether it was moving or stuck at zero. The assertion
+    // is unchanged: the download must reach `completed` and its bytes must be
+    // on disk.
+    let started = std::time::Instant::now();
+    let halfway = started + std::time::Duration::from_secs(60);
+    let deadline = started + std::time::Duration::from_secs(120);
+    let mut at_halfway: Option<f64> = None;
+    let completed: Value = loop {
+        let response = roundtrip(
+            &mut client_out,
+            &mut client_lines,
+            serde_json::json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_downloads","arguments":{"action":"wait","guid":guid,"timeout_ms":10000}}}),
+        ).await;
+        let status: Value =
+            serde_json::from_str(&tool_text(&response)).expect("download status JSON");
+        let elapsed = std::time::Instant::now() >= deadline;
+        if at_halfway.is_none() && std::time::Instant::now() >= halfway {
+            at_halfway = Some(status["received_bytes"].as_f64().unwrap_or(0.0));
+        }
+        if status["state"] == "completed" || elapsed {
+            break status;
+        }
+    };
+    let halfway_note = match at_halfway {
+        Some(bytes) if bytes > 0.0 => {
+            format!("{bytes} bytes at the halfway point, so it was making progress")
+        }
+        Some(bytes) => format!("{bytes} bytes at the halfway point, so it was stuck at zero"),
+        None => "no halfway sample".to_string(),
+    };
     assert_eq!(
         completed["state"], "completed",
-        "download did not complete: {completed}"
+        "download did not complete within 120s ({halfway_note}): {completed}"
     );
     assert_eq!(
         std::fs::read_to_string(root.join("downloads/download.txt")).unwrap(),
