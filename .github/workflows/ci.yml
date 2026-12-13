@@ -175,27 +175,52 @@ jobs:
         env:
           FLASHBROWSE_CHROME_VERSION: ${{ steps.cft.outputs.version }}
 
+      # --workspace, not -p flashbrowse-core: a -p build resolves a different feature set than the workspace build above and rebuilds the whole dependency graph first.
       - name: Out-of-process iframe test (full Chrome)
         if: matrix.os != 'ubuntu-latest'
-        run: cargo test -p flashbrowse-core --test select_limitations --test oopif
+        run: cargo test --workspace --test select_limitations --test oopif
         env:
           FLASHBROWSE_CHROME_VARIANT: full
 
       - run: cargo test --release -p flashbrowse-cli --test mcp_malformed_smoke
 
   soak:
-    name: soak (5 min, linux)
+    # The Linux leg keeps its existing check name so a required status check
+    # named "soak (5 min, linux)" does not break; the other two name their OS.
+    name: soak (5 min, ${{ matrix.os == 'ubuntu-latest' && 'linux' || matrix.os }})
     # Short CI soak: proves the long-running soak harness in scripts/soak.mjs
-    # works on a clean runner (no leaked browsers, no drift, no errors).
+    # works on a clean runner (no leaked browsers, no drift, no errors) on
+    # every platform we ship, and on both engines, not on Linux Chrome alone.
     # The full 30-minute release soak is run locally before a release, not in CI.
-    timeout-minutes: 30
-    runs-on: ubuntu-latest
+    # A leg runs three 5-minute soaks, in this order: v18 on Chrome (which
+    # carries the latency drift gate), the Chrome default suite (drift gate
+    # off, see that step) and v18 on Firefox.
+    #
+    # 45, not 30: a leg now soaks 15 minutes (Chrome default suite, Chrome v18
+    # and Firefox v18) plus provisioning, and the Windows leg was already about
+    # 15 minutes before Firefox was added.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # Ubuntu uses the Chrome package installed on the hosted runner. macOS
+      # and Windows use the cached Chrome-for-Testing build flashbrowse
+      # manages, exactly as the build + test job does.
+      FLASHBROWSE_PREFER_MANAGED: ${{ matrix.os != 'ubuntu-latest' && '1' || '0' }}
+      # scripts/soak.mjs checks the binary with existsSync and cargo names a
+      # Windows binary .exe, so the path has to follow the runner.
+      FB_BIN: ${{ matrix.os == 'windows-latest' && 'target/release/flashbrowse.exe' || 'target/release/flashbrowse' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Select system Chrome
+      # --- browser provisioning -----------------------------------------
+      - name: Select system Chrome (Linux)
+        if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           chrome_path="$(command -v google-chrome-stable || command -v google-chrome || true)"
@@ -206,17 +231,95 @@ jobs:
           echo "CHROME_PATH=$chrome_path" >> "$GITHUB_ENV"
           echo "Using system Chrome at $chrome_path"
 
-      - run: cargo build --release --bin flashbrowse
-
-      - name: Browser launch preflight (doctor)
+      - name: Resolve Chrome-for-Testing stable version
+        id: cft
+        if: matrix.os != 'ubuntu-latest'
         shell: bash
         run: |
-          target/release/flashbrowse doctor --json | tee "$RUNNER_TEMP/soak-doctor.json"
+          set -euo pipefail
+          case "$(uname -s)/$(uname -m)" in
+            Darwin/arm64) plat="mac-arm64" ;;
+            Darwin/x86_64) plat="mac-x64" ;;
+            MINGW*/*|MSYS*/*|CYGWIN*/*) plat="win64" ;;
+            *) echo "unsupported runner: $(uname -s) $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL --retry 3 \
+            https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s);const plat=process.argv[1];const c=v.channels.Stable;const d=(c.downloads.chrome||[]).find(x=>x.platform===plat);if(!d){console.error("no full chrome for "+plat);process.exit(2)}process.stdout.write(c.version+"\n"+d.url)})' "$plat" \
+            > "$RUNNER_TEMP/cft.txt"
+          version="$(head -n 1 "$RUNNER_TEMP/cft.txt")"
+          url="$(tail -n 1 "$RUNNER_TEMP/cft.txt")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "chrome_url=$url" >> "$GITHUB_OUTPUT"
+          echo "Chrome-for-Testing stable: $version ($plat)"
+
+      - name: Restore managed Chrome cache
+        id: chrome-cache
+        if: matrix.os != 'ubuntu-latest'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/flashbrowse/chrome
+            ~/.cache/flashbrowse/chrome-full
+            ~/Library/Caches/flashbrowse/chrome
+            ~/Library/Caches/flashbrowse/chrome-full
+            ~/AppData/Local/flashbrowse/chrome
+            ~/AppData/Local/flashbrowse/chrome-full
+          key: chrome-${{ matrix.os }}-${{ steps.cft.outputs.version }}
+
+      # `setup` is idempotent: with a warm cache it prints "already installed"
+      # and exits in milliseconds; on a miss it downloads and extracts.
+      - name: Provision managed Chrome
+        if: matrix.os != 'ubuntu-latest'
+        run: cargo run --release --bin flashbrowse -- setup
+        env:
+          FLASHBROWSE_CHROME_VERSION: ${{ steps.cft.outputs.version }}
+        shell: bash
+
+      - name: Save managed Chrome cache
+        if: matrix.os != 'ubuntu-latest' && steps.chrome-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/flashbrowse/chrome
+            ~/.cache/flashbrowse/chrome-full
+            ~/Library/Caches/flashbrowse/chrome
+            ~/Library/Caches/flashbrowse/chrome-full
+            ~/AppData/Local/flashbrowse/chrome
+            ~/AppData/Local/flashbrowse/chrome-full
+          key: chrome-${{ matrix.os }}-${{ steps.cft.outputs.version }}
+
+      # Firefox, pinned exactly as the build + test job pins it, so the soak
+      # and the suite drive the same browser build.
+      - name: Install Firefox for BiDi tests
+        id: firefox
+        uses: browser-actions/setup-firefox@v1
+        with:
+          firefox-version: "161.0"
+
+      - name: Verify Firefox provisioning
+        run: |
+          node -e 'const fs = require("node:fs"); const { spawnSync } = require("node:child_process"); const p = process.env.FIREFOX_INSTALL_PATH; const expected = process.env.FIREFOX_EXPECTED_VERSION; const installed = process.env.FIREFOX_INSTALLED_VERSION; if (!p || !fs.existsSync(p) || !fs.statSync(p).isFile()) throw new Error("Firefox setup action did not provide a usable firefox-path"); if (installed !== expected) throw new Error("expected Firefox " + expected + ", setup action installed " + installed); if (process.platform !== "win32") { const r = spawnSync(p, ["--version"], { encoding: "utf8" }); if (r.error || r.status !== 0) throw r.error ?? new Error(r.stderr); const v = (r.stdout + r.stderr).trim(); if (!v.includes(expected)) throw new Error("expected Firefox " + expected + ", got " + v); console.log(v); } else { console.log("Firefox " + installed + " executable verified at " + p); }'
+        env:
+          FIREFOX_INSTALL_PATH: ${{ steps.firefox.outputs.firefox-path }}
+          FIREFOX_EXPECTED_VERSION: "161.0"
+          FIREFOX_INSTALLED_VERSION: ${{ steps.firefox.outputs.firefox-version }}
+
+      - run: cargo build --release --bin flashbrowse
+
+      # FIREFOX_PATH so the preflight actually checks the Firefox the Firefox
+      # soak will launch, rather than reporting "not found" and passing.
+      - name: Browser launch preflight (doctor)
+        shell: bash
+        env:
+          FIREFOX_PATH: ${{ steps.firefox.outputs.firefox-path }}
+        run: |
+          "$FB_BIN" doctor --json | tee "$RUNNER_TEMP/soak-doctor.json"
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: soak-doctor-report
+          name: soak-doctor-report-${{ matrix.os }}
           path: ${{ runner.temp }}/soak-doctor.json
           if-no-files-found: warn
 
@@ -226,30 +329,95 @@ jobs:
           mkdir -p "$RUNNER_TEMP/site"
           cp crates/flashbrowse-core/tests/fixtures/*.html "$RUNNER_TEMP/site/"
           cd "$RUNNER_TEMP/site"
-          python3 -m http.server 8099 &
+          "${{ matrix.os == 'windows-latest' && 'python' || 'python3' }}" -m http.server 8099 &
           echo $! > "$RUNNER_TEMP/server.pid"
           sleep 2
           curl -fsS http://localhost:8099/ > /dev/null
 
-      - name: Run soak
+      # The Windows image ships Python as `python`; give a cold interpreter a
+      # few seconds to bind before the soak opens the page. Linux and macOS
+      # keep the single immediate check above.
+      - name: Wait for the fixture server (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS http://localhost:8099/ > /dev/null; then
+              echo "fixture server answered on attempt $attempt"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "fixture server did not answer on port 8099" >&2
+          exit 1
+
+      # `shell: bash` on every soak step: the backslash continuations below do
+      # not parse in the PowerShell default of a Windows runner.
+      #
+      # Order matters: the v18 suite runs first, so a failure in the default
+      # suite cannot stop the platform's drift reading from being produced.
+      #
+      # The v18 suite carries the latency drift gate. Its fixture page is one
+      # population, so a per-tool median over it measures the browser.
+      #
+      # The v1.8 tool set (mouse, targeting, verification, cookies, web
+      # storage, emulation, geometry and depth) on its own local fixture.
+      - name: Run v18 suite soak (Chrome)
+        shell: bash
+        run: |
+          node scripts/soak.mjs \
+            --minutes 5 \
+            --suite v18 \
+            --bin "$FB_BIN" \
+            --out "$RUNNER_TEMP/soak-report-v18.json"
+
+      # `--drift-gate off`: this suite rotates its URL between a 511 ms page
+      # and a 1386 ms one, so one tool's samples over five minutes mix two
+      # populations and the per-tool median measures the rotation, not the
+      # browser (measured: 1.594x on macOS where every tool's own ratio was
+      # under 1.2x, and 0.53x and 2.657x on the same rotation). The ratios,
+      # the excluded list, the floor and the median are still recorded in the
+      # report as data, and the report names latency_drift as not evaluated
+      # with this reason. The error-rate and call-count gates still apply
+      # here, and the drift gate is evaluated on the v18 suite.
+      - name: Run soak (Chrome default suite)
+        shell: bash
         run: |
           node scripts/soak.mjs \
             --minutes 5 \
             --url http://localhost:8099/ \
             --url https://example.com \
             --interval 200 \
-            --bin target/release/flashbrowse \
+            --drift-gate off \
+            --bin "$FB_BIN" \
             --out "$RUNNER_TEMP/soak-report.json"
 
-      # The v1.8 tool set (mouse, targeting, verification, cookies, web
-      # storage, emulation, geometry and depth) on its own local fixture.
-      - name: Run v18 suite soak
+      # Firefox soaks the v18 suite only: that is the suite the release soaks
+      # use, and a second Firefox suite would put the Windows leg near its
+      # limit. The engine is the FLASHBROWSE_ENGINE environment variable, which
+      # is the only way scripts/soak.mjs selects an engine (it has no --engine
+      # flag) and which the `flashbrowse mcp` child inherits.
+      #
+      # `--trend-gate off`: at 5 minutes a Firefox run fits its start-up climb,
+      # so the trend projection's verdict turns on the r2 of a short fit rather
+      # than on behaviour (measured: 1 failure in 7 runs, 14234 kB projected
+      # against a 13938 kB threshold, and the next run passed on r2 alone). The
+      # ratio gate, the error gate and the drift gate still apply, the slope and
+      # r2 are still recorded, and the report names the trend gate as not
+      # evaluated. The 30-minute release soak is what covers slow Firefox memory
+      # growth. Chrome keeps the trend gate at 5 minutes.
+      - name: Run v18 suite soak (Firefox)
+        shell: bash
+        env:
+          FLASHBROWSE_ENGINE: firefox
+          FIREFOX_PATH: ${{ steps.firefox.outputs.firefox-path }}
         run: |
           node scripts/soak.mjs \
             --minutes 5 \
             --suite v18 \
-            --bin target/release/flashbrowse \
-            --out "$RUNNER_TEMP/soak-report-v18.json"
+            --trend-gate off \
+            --bin "$FB_BIN" \
+            --out "$RUNNER_TEMP/soak-report-firefox.json"
 
       - name: Stop fixture server
         if: always()
@@ -257,18 +425,131 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/server.pid" ] && kill "$(cat "$RUNNER_TEMP/server.pid")" || true
 
+      # Say in the log what each report already records. The memory gate reads
+      # /proc, so off Linux it is not evaluated and asserts nothing, and a
+      # reader of the job log should not have to open the JSON to learn that.
+      # The gate list of each report is printed too, so a gate that was not
+      # evaluated is named in the log and not only in the artifact.
+      - name: State the leak gate verdict
+        if: always()
+        shell: bash
+        run: |
+          for report in "$RUNNER_TEMP/soak-report.json" "$RUNNER_TEMP/soak-report-v18.json" "$RUNNER_TEMP/soak-report-firefox.json"; do
+            [ -f "$report" ] || continue
+            node -e '
+              const fs = require("node:fs");
+              const report = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              const gate = report.memory?.leak_gate ?? {};
+              console.log(`${process.argv[1]}: leak gate evaluated = ${gate.evaluated}`);
+              if (!gate.evaluated) {
+                console.log("  the memory gate was NOT evaluated on this platform: scripts/soak.mjs samples RSS from /proc, which does not exist here. The error-rate and call-count gates still apply.");
+              }
+              for (const entry of report.gates?.not_evaluated ?? []) {
+                console.log(`  gate NOT evaluated: ${entry.gate}: ${entry.reason}`);
+              }
+              if (report.drift?.drift_evaluated ?? report.drift?.per_tool_ratio != null) {
+                console.log(`  latency drift gate: EVALUATED here (${report.drift.per_tool_ratio}x), this report carries the drift reading`);
+              } else {
+                console.log("  latency drift gate: NOT evaluated here, this report asserts nothing about drift");
+              }
+            ' "$report"
+          done
+
+      # One artifact per leg that names the platform, the engine, the version
+      # and the binary sha256, and lists which gates were evaluated and which
+      # were not, so a reader does not have to open three JSON reports.
+      - name: Summarise the soak reports
+        if: always()
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const paths = process.argv.slice(1);
+            const rows = [];
+            for (const path of paths) {
+              if (!fs.existsSync(path)) continue;
+              const report = JSON.parse(fs.readFileSync(path, "utf8"));
+              rows.push({
+                report: path.split("/").pop(),
+                platform: report.host?.platform ?? null,
+                host_release: report.host?.release ?? null,
+                engine: report.engine,
+                suite: report.suite,
+                binary_version: report.binary_version,
+                binary_sha256: report.binary_sha256,
+                browser_version: report.browser_version,
+                duration_sec: report.durationSec,
+                tool_calls: report.toolCalls,
+                errors: report.errorCount,
+                drift_gate_evaluated: report.drift?.drift_evaluated ?? report.drift?.per_tool_ratio != null,
+                per_tool_drift: report.drift?.per_tool_ratio ?? null,
+                drift_floor_ms: report.drift?.floor_ms ?? null,
+                drift_tools_in_ratio: report.drift?.tools_in_ratio ?? null,
+                drift_tools_excluded: report.drift?.tools_excluded ?? null,
+                drift_excluded: report.drift?.per_tool_excluded ?? {},
+                gates_evaluated: report.gates?.evaluated ?? [],
+                gates_not_evaluated: report.gates?.not_evaluated ?? [],
+              });
+            }
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/soak-summary.json", JSON.stringify({
+              platform: os.platform(),
+              arch: os.arch(),
+              reports: rows,
+            }, null, 2));
+            for (const row of rows) {
+              console.log(`${row.report}: ${row.platform} ${row.engine}/${row.suite} ${row.binary_version} sha256=${row.binary_sha256} browser=${row.browser_version}`);
+              console.log(
+                `  drift: ${row.per_tool_drift}x over ${row.drift_tools_in_ratio} tool(s), ` +
+                  `${row.drift_tools_excluded} excluded under ${row.drift_floor_ms}ms`
+              );
+              for (const [tool, entry] of Object.entries(row.drift_excluded ?? {})) {
+                console.log(`  excluded from drift: ${tool} ratio ${entry.ratio} (baseline p50 ${entry.baseline_p50_ms}ms)`);
+              }
+              console.log(
+                row.drift_gate_evaluated
+                  ? `  drift gate: EVALUATED, ${row.per_tool_drift}x is the drift reading for this leg`
+                  : `  drift gate: NOT evaluated, ${row.per_tool_drift}x is data only, not a verdict`
+              );
+              console.log(`  gates evaluated: ${row.gates_evaluated.join("; ") || "none"}`);
+              for (const entry of row.gates_not_evaluated) {
+                console.log(`  gate NOT evaluated: ${entry.gate}: ${entry.reason}`);
+              }
+            }
+            const carriers = rows.filter((row) => row.drift_gate_evaluated).map((row) => row.report);
+            console.log(
+              carriers.length > 0
+                ? `drift gate carried by: ${carriers.join(", ")}`
+                : "drift gate carried by: nothing, no report on this leg evaluated it"
+            );
+          ' "$RUNNER_TEMP/soak-report.json" "$RUNNER_TEMP/soak-report-v18.json" "$RUNNER_TEMP/soak-report-firefox.json"
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: soak-report
+          name: soak-summary-${{ matrix.os }}
+          path: ${{ runner.temp }}/soak-summary.json
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: soak-report-chrome-${{ matrix.os }}
           path: ${{ runner.temp }}/soak-report.json
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: soak-report-v18
+          name: soak-report-chrome-v18-${{ matrix.os }}
           path: ${{ runner.temp }}/soak-report-v18.json
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: soak-report-firefox-v18-${{ matrix.os }}
+          path: ${{ runner.temp }}/soak-report-firefox.json
           if-no-files-found: warn
 
   audit:

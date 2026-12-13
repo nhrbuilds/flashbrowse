@@ -26,6 +26,20 @@
  *   --bin <path>      flashbrowse binary (default: target/release/flashbrowse)
  *   --check-report <file>
  *                     re-run the exit gates on a saved report, no browser
+ *   --drift-gate <on|off>
+ *                     whether the per tool latency drift ratio is evaluated
+ *                     (default on). With off the ratios, the excluded list and
+ *                     the median are still recorded, but the gate does not
+ *                     fail the run and the report names latency_drift as not
+ *                     evaluated with the reason. For a suite whose rotation
+ *                     mixes two populations in one tool's samples.
+ *   --trend-gate <on|off>
+ *                     whether the memory trend projection is evaluated
+ *                     (default on). With off the slope, r2 and projection are
+ *                     still recorded and `trend_would_fail` says what the gate
+ *                     would have done, but it does not fail the run; the report
+ *                     names the gate as not evaluated. For a window too short
+ *                     to separate a start-up climb from a leak.
  *
  * The soak is intentionally SEQUENTIAL: one tool call at a time, one page at
  * a time. Running tools in parallel would measure the machine, not the tool.
@@ -33,11 +47,12 @@
  * Exit codes:
  *   - non-zero if error rate > 5%
  *   - non-zero if the latency drift (the median of the per-tool drift
- *     ratios) > 1.2x. The global last-tenth p50 / first-tenth p50 ratio is
+ *     ratios) > 1.2x, unless --drift-gate off. The global last-tenth p50 / first-tenth p50 ratio is
  *     still reported, but it measures the mix of tools rather than the
  *     health of the browser over a suite that mixes slow and fast calls.
  *   - non-zero if flashbrowse steady-state RSS grew > 50% AND > 8 MiB after
  *     the warm-up window (see memoryGate; a cold process is not a leak)
+ *   - non-zero if the memory trend projection fires, unless --trend-gate off
  */
 
 import { spawn } from "node:child_process";
@@ -61,6 +76,8 @@ function parseArgs(argv) {
     out: "soak-report.json",
     bin: "target/release/flashbrowse",
     checkReport: null,
+    trendGate: "on",
+    driftGate: "on",
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -89,6 +106,12 @@ function parseArgs(argv) {
       case "--check-report":
         args.checkReport = argv[++i];
         break;
+      case "--trend-gate":
+        args.trendGate = argv[++i];
+        break;
+      case "--drift-gate":
+        args.driftGate = argv[++i];
+        break;
       case "--help":
         console.log(readFileSync(new URL(import.meta.url)).toString().split("*/")[0]);
         process.exit(0);
@@ -104,17 +127,63 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv);
 
+// See perToolDrift: tools under this baseline p50 are left out of the drift ratio.
+const DRIFT_FLOOR_MS = 20;
+
+if (args.trendGate !== "on" && args.trendGate !== "off") {
+  console.error(`unsupported --trend-gate: ${args.trendGate} (expected on or off)`);
+  process.exit(2);
+}
+if (args.driftGate !== "on" && args.driftGate !== "off") {
+  console.error(`unsupported --drift-gate: ${args.driftGate} (expected on or off)`);
+  process.exit(2);
+}
+
+// Why a run may turn the trend projection off, recorded in the report so the
+// artifact says it in as many words rather than leaving a reader to infer it
+// from a missing failure.
+const DRIFT_OFF_REASON =
+  "the default suite rotates its URL between a 511 ms and a 1386 ms page, so its " +
+  "per-tool median measures the rotation, not the browser; the drift gate is " +
+  "evaluated on the v18 suite. The per-tool ratios, the excluded list and the " +
+  "median are still recorded here as data.";
+
+const TREND_OFF_REASON =
+  "not evaluated for this run: --trend-gate off was passed. The slope and r2 are " +
+  "still recorded for a human, and the 1.5x ratio gate still applies. A short " +
+  "window fits a start-up climb, so the projection's verdict would turn on the r2 " +
+  "of that fit rather than on behaviour.";
+
 // Re-gate a saved report without spawning anything. Useful when the gate
 // logic changes and old runs have to be re-judged from the same evidence.
 if (args.checkReport) {
   const path = resolve(args.checkReport);
   const saved = JSON.parse(readFileSync(path, "utf8"));
+  // A saved report carries whether its trend projection was evaluated, so a
+  // re-check judges it by the same rules it was written under unless the
+  // caller says otherwise.
+  const savedTrend = saved.memory?.leak_gate?.trend_evaluated;
+  const trendGate =
+    args.trendGate !== "on" ? args.trendGate : savedTrend === false ? "off" : "on";
+  const savedDrift = saved.drift?.drift_evaluated ?? saved.gates?.latency_drift_evaluated;
+  const driftGate =
+    args.driftGate !== "on" ? args.driftGate : savedDrift === false ? "off" : "on";
+  // Judge the drift by the same rule the run was written under: from the saved
+  // per tool detail when it is there, so the resolution floor applies, and
+  // from the stored ratio only for reports old enough to lack the detail.
+  const savedDetail = saved.drift?.per_tool;
+  const drift =
+    savedDetail && Object.keys(savedDetail).length > 0
+      ? driftSummary(savedDetail)
+      : { ratio: saved.drift?.per_tool_ratio ?? saved.drift?.drift_ratio, worst: saved.drift?.per_tool_worst ?? null, tools: {}, excluded: {}, floor_ms: DRIFT_FLOOR_MS, included_count: null, excluded_count: null };
   const gate = evaluateGates({
     timeline: saved.timeline,
     durationSec: saved.durationSec,
     errorCount: saved.errorCount,
     toolCalls: saved.toolCalls,
-    driftRatio: saved.drift?.per_tool_ratio ?? saved.drift?.drift_ratio,
+    driftRatio: drift.ratio,
+    trendGate,
+    driftGate,
   });
   const m = gate.memory;
   const signed = `${m.growth_kb >= 0 ? "+" : ""}${m.growth_kb}kB`;
@@ -124,12 +193,31 @@ if (args.checkReport) {
     `error rate    ${saved.errorCount ?? 0}/${saved.toolCalls ?? 0}${gate.errorFail ? " FAIL" : " ok"}`
   );
   console.log(
-    `latency drift ${saved.drift?.per_tool_ratio ?? saved.drift?.drift_ratio}x (per tool median)${gate.driftFail ? " FAIL" : " ok"}`
+    driftGate === "off"
+      ? `latency drift NOT EVALUATED: ${DRIFT_OFF_REASON} Recorded: ${drift.ratio ?? "n/a"}x over ` +
+          `${drift.included_count ?? "?"} tool(s), ${drift.excluded_count ?? "?"} excluded (data, not a verdict)`
+      : drift.ratio == null
+        ? `latency drift NOT EVALUATED: no tool reached the ${drift.floor_ms}ms floor ` +
+            `(${drift.excluded_count ?? "?"} excluded), so there was no median to take`
+        : `latency drift ${drift.ratio}x (per tool median over ${drift.included_count ?? "?"} tool(s), ` +
+            `${drift.excluded_count ?? "?"} excluded under ${drift.floor_ms}ms)` +
+            (gate.driftFail ? " FAIL" : " ok")
   );
+  for (const [tool, entry] of Object.entries(drift.excluded ?? {})) {
+    console.log(
+      `  excluded from drift: ${tool} ratio ${entry.ratio} (baseline p50 ${entry.baseline_p50_ms}ms, ${entry.samples} samples)`
+    );
+  }
   console.log(
     `memory steady ${m.baseline_kb}kB -> ${m.end_kb}kB (${m.ratio}x, ${signed}; trend ${slope} ` +
       `r2 ${m.trend_r2}, cold ${m.cold_start_kb}kB, ${m.warmup_sec}s warm-up)${gate.memoryFail ? " FAIL" : " ok"}`
   );
+  if (!m.trend_evaluated) {
+    console.log(`memory trend   ${m.trend_skipped_reason}`);
+    console.log(
+      `memory trend   would have failed: ${m.trend_would_fail} (recorded, not gated)`
+    );
+  }
   process.exit(gate.errorFail || gate.driftFail || gate.memoryFail ? 1 : 0);
 }
 
@@ -382,8 +470,14 @@ function linearFit(points) {
  *           Do not lower it below 0.75.
  *
  * `cold_start_kb` is reported for context. It is not a gate.
+ *
+ * `trendGate` is "on" or "off". With "off" the trend projection is still
+ * computed and recorded, and `trend_would_fail` says what it would have done,
+ * but it does not fail the run: `trend_fail` stays false and `trend_evaluated`
+ * says the gate was not applied. The ratio gate is unaffected. This exists for
+ * a window too short to separate a start-up climb from a leak.
  */
-function memoryGate(timeline, durationSec) {
+function memoryGate(timeline, durationSec, trendGate = "on") {
   const points = (timeline ?? []).filter((p) => p && p.rssFb > 0);
   if (points.length === 0) {
     return {
@@ -401,6 +495,9 @@ function memoryGate(timeline, durationSec) {
       projected_kb_1h: 0,
       ratio_fail: false,
       trend_fail: false,
+      trend_evaluated: false,
+      trend_would_fail: false,
+      trend_skipped_reason: null,
     };
   }
   const warmupSec = Math.min(60, Math.max(5, Math.round(durationSec * 0.2)));
@@ -422,11 +519,13 @@ function memoryGate(timeline, durationSec) {
   const projectedKb = Math.round(endKb + fit.slope_kb_per_sec * 3600);
 
   const ratioFail = ratio != null && ratio > 1.5 && growthKb > 8192;
-  const trendFail =
+  const trendWouldFail =
     fit.r2 >= 0.8 &&
     fit.slope_kb_per_sec > 0 &&
     baselineKb > 0 &&
     projectedKb > baselineKb * 1.5;
+  const trendEvaluated = trendGate !== "off";
+  const trendFail = trendEvaluated && trendWouldFail;
 
   return {
     ok: !(ratioFail || trendFail),
@@ -443,6 +542,9 @@ function memoryGate(timeline, durationSec) {
     projected_kb_1h: projectedKb,
     ratio_fail: ratioFail,
     trend_fail: trendFail,
+    trend_evaluated: trendEvaluated,
+    trend_would_fail: trendWouldFail,
+    trend_skipped_reason: trendEvaluated ? null : TREND_OFF_REASON,
   };
 }
 
@@ -452,11 +554,19 @@ function memoryGate(timeline, durationSec) {
 // p50 ratio is still reported, but it is not the gate: over a suite that
 // mixes a few slow tools with many fast ones it measures the mix of tools
 // rather than the health of the browser, and it fires on a change of mix.
-function evaluateGates({ timeline, durationSec, errorCount, toolCalls, driftRatio }) {
-  const memory = memoryGate(timeline, durationSec);
+function evaluateGates({
+  timeline,
+  durationSec,
+  errorCount,
+  toolCalls,
+  driftRatio,
+  trendGate = "on",
+  driftGate = "on",
+}) {
+  const memory = memoryGate(timeline, durationSec, trendGate);
   return {
     errorFail: (errorCount ?? 0) > (toolCalls ?? 0) * 0.05,
-    driftFail: driftRatio != null && driftRatio > 1.2,
+    driftFail: driftGate !== "off" && driftRatio != null && driftRatio > 1.2,
     memoryFail: !memory.ok,
     memory,
   };
@@ -1052,8 +1162,16 @@ if (storageRoot) {
 // uses the median of those ratios, so one unlucky tool cannot carry the
 // verdict and one healthy tool cannot hide a regression. The worst tool is
 // reported next to it.
-function perToolDrift(perTool, minimumSamples = 20) {
-  const ratios = [];
+//
+// A tool whose baseline p50 is under `floorMs` is left out of that median and
+// named in `excluded`, with its ratio. The floor is about resolution, not
+// importance: p50s are whole milliseconds, so a tool sitting at 8 ms turns a
+// single millisecond of quantisation into a 25 percent ratio, and on the
+// four-tool default suite such a tool could carry the median of three. An
+// excluded tool is still counted in the error rate and in the call count.
+// When nothing reaches the floor the drift gate is not evaluated, and the
+// report says so instead of reading as a pass.
+function perToolDrift(perTool, minimumSamples = 20, floorMs = DRIFT_FLOOR_MS) {
   const detail = {};
   for (const [tool, list] of perTool.entries()) {
     if (list.length < minimumSamples) continue;
@@ -1063,7 +1181,6 @@ function perToolDrift(perTool, minimumSamples = 20) {
     const last = summarize(list.slice(-half));
     if (!(first.p50_ms > 0)) continue;
     const ratio = Number((last.p50_ms / first.p50_ms).toFixed(3));
-    ratios.push(ratio);
     detail[tool] = {
       first_p50_ms: first.p50_ms,
       last_p50_ms: last.p50_ms,
@@ -1071,8 +1188,36 @@ function perToolDrift(perTool, minimumSamples = 20) {
       samples: list.length,
     };
   }
+  return driftSummary(detail, floorMs);
+}
+
+// The gate metric, given a per tool detail object. Shared by a live run and by
+// --check-report, so a saved report is judged by the rule it was written under.
+function driftSummary(detail, floorMs = DRIFT_FLOOR_MS) {
+  const ratios = [];
+  const excluded = {};
+  for (const [tool, entry] of Object.entries(detail)) {
+    if (entry.first_p50_ms < floorMs) {
+      excluded[tool] = {
+        baseline_p50_ms: entry.first_p50_ms,
+        last_p50_ms: entry.last_p50_ms,
+        ratio: entry.ratio,
+        samples: entry.samples,
+        why: `baseline p50 ${entry.first_p50_ms}ms is under the ${floorMs}ms resolution floor`,
+      };
+      continue;
+    }
+    ratios.push(entry.ratio);
+  }
+  const base = {
+    floor_ms: floorMs,
+    tools: detail,
+    excluded,
+    included_count: ratios.length,
+    excluded_count: Object.keys(excluded).length,
+  };
   if (ratios.length === 0) {
-    return { ratio: null, worst: null, tools: detail };
+    return { ...base, ratio: null, worst: null };
   }
   const sorted = [...ratios].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
@@ -1080,12 +1225,13 @@ function perToolDrift(perTool, minimumSamples = 20) {
     sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   let worst = null;
   for (const [tool, entry] of Object.entries(detail)) {
+    if (excluded[tool]) continue;
     if (!worst || entry.ratio > detail[worst].ratio) worst = tool;
   }
   return {
+    ...base,
     ratio: Number(median.toFixed(3)),
     worst,
-    tools: detail,
   };
 }
 // ---------------------------------------------------------------- report
@@ -1150,6 +1296,20 @@ const report = {
     per_tool_ratio: toolDrift.ratio,
     per_tool_worst: toolDrift.worst,
     per_tool: toolDrift.tools,
+    // Tools whose baseline p50 is under the resolution floor are named here
+    // with their ratio. Their calls stay in the error rate and the call count.
+    floor_ms: toolDrift.floor_ms,
+    floor_note:
+      `a tool whose baseline median latency is under ${toolDrift.floor_ms}ms is left out of the ` +
+      "drift ratio and named in per_tool_excluded with its ratio: p50s are whole milliseconds, so " +
+      "at that size one millisecond of quantisation is a large ratio. Its calls are still counted " +
+      "in errorCount and toolCalls.",
+    tools_in_ratio: toolDrift.included_count,
+    tools_excluded: toolDrift.excluded_count,
+    per_tool_excluded: toolDrift.excluded,
+    // Whether the drift ratio was evaluated, and the reason when it was not.
+    drift_evaluated: args.driftGate !== "off",
+    drift_skipped_reason: args.driftGate === "off" ? DRIFT_OFF_REASON : null,
   },
   perTool: Object.fromEntries(
     [...perTool.entries()].map(([k, v]) => [k, summarize(v)])
@@ -1176,8 +1336,57 @@ const gate = evaluateGates({
   errorCount: errors.length,
   toolCalls: samples.length,
   driftRatio: report.drift.per_tool_ratio ?? report.drift.drift_ratio,
+  trendGate: args.trendGate,
+  driftGate: args.driftGate,
 });
 report.memory.leak_gate = gate.memory;
+
+// Which gates this run actually applied, and which it did not, with the reason.
+// A report that quietly omits a gate reads like a pass; this says it out loud.
+report.gates = {
+  latency_drift_evaluated: report.drift.drift_evaluated,
+  evaluated: [
+    "error_rate (error rate above 5% fails)",
+    ...(report.drift.per_tool_ratio != null && report.drift.drift_evaluated
+      ? [
+          `latency_drift (per tool median above 1.2x fails, over the ${report.drift.tools_in_ratio} tool(s) whose baseline p50 is at or above the ${report.drift.floor_ms}ms floor)`,
+        ]
+      : []),
+    ...(gate.memory.evaluated
+      ? ["memory_ratio (end median above 1.5x baseline and growth above 8 MiB fails)"]
+      : []),
+    ...(gate.memory.evaluated && gate.memory.trend_evaluated
+      ? ["memory_trend (r2 at least 0.8 and one hour of slope past 1.5x baseline fails)"]
+      : []),
+  ],
+  not_evaluated: [
+    ...(!report.drift.drift_evaluated
+      ? [{ gate: "latency_drift", reason: `not evaluated: ${report.drift.drift_skipped_reason}` }]
+      : report.drift.per_tool_ratio == null
+        ? [
+            {
+              gate: "latency_drift",
+              reason:
+                report.drift.tools_excluded > 0
+                  ? `not evaluated: every tool with enough samples had a baseline p50 under the ${report.drift.floor_ms}ms resolution floor (${report.drift.tools_excluded} excluded), so no ratio was left to take a median of`
+                  : "not evaluated: too few samples per tool to compute a per tool drift",
+            },
+          ]
+        : []),
+    ...(!gate.memory.evaluated
+      ? [
+          {
+            gate: "memory_ratio",
+            reason:
+              "not evaluated: no RSS samples were collected. scripts/soak.mjs samples RSS from /proc, which does not exist on this platform.",
+          },
+        ]
+      : []),
+    ...(gate.memory.evaluated && !gate.memory.trend_evaluated
+      ? [{ gate: "memory_trend", reason: gate.memory.trend_skipped_reason }]
+      : []),
+  ],
+};
 
 writeFileSync(resolve(args.out), JSON.stringify(report, null, 2));
 
@@ -1192,8 +1401,22 @@ console.log(
   `latency drift     first-tenth p50 ${report.drift.first_tenth_p50_ms}ms -> last-tenth p50 ${report.drift.last_tenth_p50_ms}ms (${report.drift.drift_ratio}x, global)`
 );
 console.log(
-  `latency drift     per tool median ${report.drift.per_tool_ratio ?? "n/a"}x, worst ${report.drift.per_tool_worst ?? "n/a"} (gate metric)`
+  !report.drift.drift_evaluated
+    ? `latency drift     NOT EVALUATED: ${report.drift.drift_skipped_reason} ` +
+        `Recorded here: median ${report.drift.per_tool_ratio ?? "n/a"}x over ${report.drift.tools_in_ratio} tool(s), ` +
+        `${report.drift.tools_excluded} excluded, worst ${report.drift.per_tool_worst ?? "n/a"} (data, not a verdict)`
+    : report.drift.per_tool_ratio == null
+      ? `latency drift     NOT EVALUATED: no tool reached the ${report.drift.floor_ms}ms floor ` +
+          `(${report.drift.tools_excluded} excluded), so there was no median to take`
+      : `latency drift     per tool median ${report.drift.per_tool_ratio}x over ${report.drift.tools_in_ratio} tool(s), ` +
+          `${report.drift.tools_excluded} excluded under ${report.drift.floor_ms}ms, ` +
+          `worst ${report.drift.per_tool_worst ?? "n/a"} (gate metric)`
 );
+for (const [tool, entry] of Object.entries(report.drift.per_tool_excluded ?? {})) {
+  console.log(
+    `  excluded from drift: ${tool} ratio ${entry.ratio} (baseline p50 ${entry.baseline_p50_ms}ms, ${entry.samples} samples)`
+  );
+}
 console.log(`tokens total      ${report.overall.total_tokens}`);
 const mem = gate.memory;
 const memGrowth = `${mem.growth_kb >= 0 ? "+" : ""}${mem.growth_kb}kB`;
@@ -1205,6 +1428,20 @@ console.log(
 console.log(
   `memory chrome     ${report.memory.rss_chrome_start_kb}kB -> ${report.memory.rss_chrome_end_kb}kB`
 );
+if (mem.evaluated && !mem.trend_evaluated) {
+  console.log(`memory trend     ${mem.trend_skipped_reason}`);
+  console.log(
+    `memory trend     would have failed: ${mem.trend_would_fail} (recorded, not gated)`
+  );
+}
+console.log(`gates evaluated   ${report.gates.evaluated.join("; ")}`);
+if (report.gates.not_evaluated.length > 0) {
+  for (const entry of report.gates.not_evaluated) {
+    console.log(`gate NOT evaluated ${entry.gate}: ${entry.reason}`);
+  }
+} else {
+  console.log("gates NOT evaluated none");
+}
 console.log(`managed browsers  ${report.memory.managed_browser_processes_end} process(es) at exit (informational only)`);
 console.log(`suite / browser   ${report.suite} / ${report.browser_version}`);
 console.log(
