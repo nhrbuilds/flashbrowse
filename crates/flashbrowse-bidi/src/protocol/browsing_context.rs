@@ -182,33 +182,172 @@ pub async fn navigate(
     url: &str,
     wait: &str,
 ) -> Result<NavigateResult, BidiError> {
+    navigate_with_timeout(
+        client,
+        context,
+        url,
+        wait,
+        CALL_TIMEOUT.max(NAVIGATE_TIMEOUT),
+    )
+    .await
+}
+
+/// How long the probe of a timed out navigation may take.
+const NAVIGATE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a committed document may take to settle its child frames after the
+/// navigation timed out, before the timeout is reported as it was.
+const FRAME_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How often the child frames are polled inside that grace.
+const FRAME_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Navigate with a custom budget.
+///
+/// The timeout means "the load event did not arrive", which is not the same as
+/// "the document did not arrive": a top-level load event waits for its child
+/// frames, and on a loaded runner that can outlast the budget for a page whose
+/// document is already interactive. So a timeout is followed by a probe, and the
+/// navigation is accepted only when three things hold: the requested URL
+/// committed, the document is past `loading`, and no child frame is still
+/// loading. The last one is the accuracy rule: accepting a committed document
+/// with a frame still arriving would return a tree with that frame's text
+/// silently missing, and a reported timeout is better than a quiet text loss.
+/// The frames get `FRAME_GRACE` to settle; a document that never commits, or a
+/// frame that never settles, is reported as a timeout exactly as before.
+#[doc(hidden)]
+pub async fn navigate_with_timeout(
+    client: &BidiClient,
+    context: &str,
+    url: &str,
+    wait: &str,
+    timeout: std::time::Duration,
+) -> Result<NavigateResult, BidiError> {
     let params = json!({
         "context": context,
         "url": url,
         "wait": wait,
     });
-    let timeout = CALL_TIMEOUT.max(NAVIGATE_TIMEOUT);
-    let value = match client
-        .send_with_timeout("browsingContext.navigate", params.clone(), timeout)
-        .await
-    {
-        Ok(value) => value,
-        // The first navigation of a cold browser can outlast the budget on a
-        // loaded machine, and the browser is warm by the time it is retried.
-        // One retry covers that case; a second timeout is reported as before,
-        // so a page that genuinely never loads still fails with the same error.
-        Err(BidiError::Timeout { method }) if method == "browsingContext.navigate" => {
-            tracing::warn!(
-                url,
-                "navigation timed out; retrying once on the warm browser"
-            );
-            client
-                .send_with_timeout("browsingContext.navigate", params, timeout)
-                .await?
+    let mut attempt = 0u32;
+    loop {
+        attempt = attempt.saturating_add(1);
+        match client
+            .send_with_timeout("browsingContext.navigate", params.clone(), timeout)
+            .await
+        {
+            Ok(value) => return Ok(serde_json::from_value(value)?),
+            Err(BidiError::Timeout { method }) if method == "browsingContext.navigate" => {
+                if let Some(result) = accept_committed_document(client, context, url).await {
+                    tracing::warn!(
+                        url,
+                        "the load event was still pending when the navigation timed out;                          the document committed and its frames settled"
+                    );
+                    return Ok(result);
+                }
+                if attempt == 2 {
+                    return Err(BidiError::Timeout { method });
+                }
+                // The first navigation of a cold browser can outlast the budget
+                // on a loaded machine, and the browser is warm by the time it is
+                // retried. One retry covers that case.
+                tracing::warn!(
+                    url,
+                    "navigation timed out; retrying once on the warm browser"
+                );
+            }
+            Err(error) => return Err(error),
         }
-        Err(error) => return Err(error),
-    };
-    Ok(serde_json::from_value(value)?)
+    }
+}
+
+/// The document state the probe reads inside the navigated context.
+fn probe_expression() -> &'static str {
+    // A frame that is still loading holds an initial about:blank document whose
+    // readyState already reads complete, so the document alone cannot tell it
+    // from a frame that has arrived. Its URL can: while the request is pending
+    // the document's URL is about:blank and the element's src is not. A frame
+    // this probe cannot inspect, which is every cross-origin frame, counts as
+    // loading, so the timeout is reported rather than a frame silently dropped.
+    "JSON.stringify({                                             \
+       href: location.href,                                       \
+       readyState: document.readyState,                           \
+       loadingFrames: Array.from(document.querySelectorAll('iframe,frame')) \
+         .filter(function (frame) {                               \
+           try {                                                  \
+             var doc = frame.contentDocument;                     \
+             if (!doc) return true;                               \
+             if (doc.readyState !== 'complete') return true;      \
+             if (doc.URL === 'about:blank' && frame.src &&        \
+                 frame.src.indexOf('about:') !== 0) return true;  \
+             return false;                                        \
+           } catch (error) {                                      \
+             return true;                                         \
+           }                                                      \
+         }).length                                               \
+     })"
+}
+
+/// Whether the document a probe read is the one the caller asked for.
+///
+/// The query and the fragment are the only parts that may differ: a redirect
+/// that lands on the same scheme, authority and path is the document that was
+/// asked for, and anything else is not this navigation's to accept.
+fn same_document(requested: &str, href: &str) -> bool {
+    fn document_key(value: &str) -> &str {
+        let without_fragment = value.split('#').next().unwrap_or(value);
+        without_fragment
+            .split('?')
+            .next()
+            .unwrap_or(without_fragment)
+    }
+    document_key(requested) == document_key(href)
+}
+
+/// Accept a navigation whose load event never came, when the document it asked
+/// for is there and every child frame has settled.
+async fn accept_committed_document(
+    client: &BidiClient,
+    context: &str,
+    url: &str,
+) -> Option<NavigateResult> {
+    let deadline = std::time::Instant::now().checked_add(FRAME_GRACE)?;
+    loop {
+        let probe = crate::protocol::script::evaluate_with_timeout(
+            client,
+            context,
+            probe_expression(),
+            false,
+            NAVIGATE_PROBE_TIMEOUT,
+        )
+        .await
+        .ok()?;
+        let state = probe
+            .value
+            .as_str()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())?;
+        let href = state.get("href").and_then(serde_json::Value::as_str)?;
+        let ready_state = state
+            .get("readyState")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("loading");
+        let loading_frames = state
+            .get("loadingFrames")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if !same_document(url, href) || ready_state == "loading" {
+            return None;
+        }
+        if loading_frames == 0 {
+            return Some(NavigateResult {
+                navigation: None,
+                url: href.to_string(),
+            });
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(FRAME_POLL).await;
+    }
 }
 
 /// The first pause before creating the context again. Each further pause doubles,

@@ -18,8 +18,29 @@ pub async fn evaluate(
     expression: &str,
     await_promise: bool,
 ) -> Result<ScriptEvalResult, BidiError> {
+    evaluate_with_timeout(
+        client,
+        context,
+        expression,
+        await_promise,
+        crate::transport::CALL_TIMEOUT,
+    )
+    .await
+}
+
+/// Evaluate an expression with a custom timeout.
+///
+/// A probe that runs while a navigation has already timed out must not wait for
+/// the same budget the navigation did, or the probe becomes a second timeout.
+pub async fn evaluate_with_timeout(
+    client: &BidiClient,
+    context: &str,
+    expression: &str,
+    await_promise: bool,
+    timeout: std::time::Duration,
+) -> Result<ScriptEvalResult, BidiError> {
     let raw = client
-        .send(
+        .send_with_timeout(
             "script.evaluate",
             json!({
                 "expression": expression,
@@ -27,6 +48,7 @@ pub async fn evaluate(
                 "awaitPromise": await_promise,
                 "resultOwnership": "none",
             }),
+            timeout,
         )
         .await?;
     parse_eval_response("script.evaluate", &raw)
