@@ -520,3 +520,42 @@ async fn a_wait_for_text_reaches_into_a_cross_site_frame() {
 
     session.shutdown().await;
 }
+
+/// A frame the page names but that carries no content is counted, and the
+/// note says which bucket it fell in: the note is the only thing that tells a
+/// caller an iframe it can see was read and found empty rather than dropped.
+#[tokio::test]
+async fn a_frame_with_no_content_is_counted_in_the_coverage_note() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let port = spawn_server(|_port, path| {
+        match path {
+        "/page" => "<!doctype html><html><body><p>HOST-PAGE</p><iframe title=\"widget-frame\" style=\"width:120px;height:60px;border:0\" src=\"/blank\"></iframe><p>AFTER</p></body></html>".to_string(),
+        "/blank" => "<!doctype html><html><body></body></html>".to_string(),
+        _ => not_found(),
+    }
+    });
+    let url = format!("http://localhost:{port}/page");
+
+    let mut session = launch().await;
+    let mut tree = session.open(&url).await.expect("open the page");
+    assert!(tree.contains("HOST-PAGE"), "the page is read: {tree}");
+    // The frame commits after the page does, so the tree is read again until
+    // the walk has judged it. A frame that is still loading is counted as
+    // loading, not as empty, so the loop waits for the settled bucket.
+    let note = "1 of this page's child frame(s) are not in this tree: 0 could not be read, 0 beyond the 32 frame cap, 0 still loading, 1 empty";
+    for _ in 0..10 {
+        if tree.contains(note) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tree = session.rebuild_tree().await.expect("read the tree again");
+    }
+    assert!(
+        tree.contains(note),
+        "a frame with no content is counted in the empty bucket: {tree}"
+    );
+
+    session.shutdown().await;
+}
