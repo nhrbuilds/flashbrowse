@@ -1,15 +1,15 @@
 {
   "engine": "chrome",
   "binary": "target/release/flashbrowse",
-  "binary_sha256": "7aeca0eecf33899f6a3e95e7d9dfe1f02b6ef9ec013aa1cf67acb3fabb6aa26b",
-  "binary_version": "flashbrowse 1.10.0",
+  "binary_sha256": "aa712c0d3e3f3af428ca99bed9cd4d8045e24fb61cfdd2258199dd85c4effe40",
+  "binary_version": "flashbrowse 1.11.0",
   "provenance": "binary_sha256 identifies the build these gates ran against. Rust embeds build paths, so rebuilding the same source on another machine produces a different sha: it is evidence of this build, not a reproducible artifact hash.",
   "urlList": "eval/urls/real-public.txt",
   "totals": {
     "pages": 19,
-    "ok": 15,
+    "ok": 14,
     "defects": 0,
-    "skipped": 4
+    "skipped": 5
   },
   "results": [
     {
@@ -34,8 +34,8 @@
     },
     {
       "url": "https://news.ycombinator.com",
-      "status": "ok",
-      "removedDuplicates": 0
+      "status": "unstable",
+      "reason": "page content changed between two renders"
     },
     {
       "url": "https://www.rust-lang.org",
