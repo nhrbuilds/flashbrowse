@@ -255,6 +255,18 @@ pub enum CoreError {
     UnsupportedKey(String),
     #[error("navigation failed (browser error page): {0}")]
     NavigationFailed(String),
+    /// The server refused the credentials this call gave it.
+    ///
+    /// The browser re-challenged a request that had already been answered, so
+    /// the credentials are wrong rather than the page being unreachable. The
+    /// session stops answering at that point: repeating the same credentials
+    /// only repeats the refusal, and the browser's own end to that loop is a
+    /// retry-limit error that names neither the request nor the credentials.
+    #[error("credentials refused: the server re-challenged the request {refusals} time(s), so the browser was told to cancel rather than repeat them")]
+    HttpAuthRefused {
+        /// How many challenges arrived for a request that was already answered.
+        refusals: usize,
+    },
     /// An expression evaluated in the page threw.
     ///
     /// The page did not move: the script failed. A caller that reads
@@ -1193,6 +1205,13 @@ pub struct CdpSession {
     /// tests run in parallel threads in one process.
     #[cfg(test)]
     restore_fails_for_tests: bool,
+    /// The task answering HTTP auth challenges for the current
+    /// `open_with_http_auth` call.
+    ///
+    /// It holds that call's credentials and its subscription, so one call owns
+    /// one answerer: the next call and the shutdown both abort it rather than
+    /// letting an earlier call's credentials answer a later challenge.
+    http_auth_answerer: Option<tokio::task::JoinHandle<()>>,
     /// Dropping this wakes and stops all background CDP event tasks for this session.
     _stop_tx: tokio::sync::watch::Sender<()>,
 }

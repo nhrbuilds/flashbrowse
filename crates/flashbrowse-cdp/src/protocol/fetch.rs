@@ -60,6 +60,29 @@ pub async fn continue_with_auth(
     Ok(())
 }
 
+/// Refuse an auth challenge, so the request fails instead of asking again.
+///
+/// `CancelAuth` tells the browser not to prompt and not to resend: the load
+/// fails at once. That is what a caller wants when the credentials it gave
+/// were refused, because answering again only repeats the same refusal.
+pub async fn cancel_auth(
+    client: &CdpClient,
+    session_id: &str,
+    request_id: &str,
+) -> Result<(), CdpError> {
+    let _: Value = client
+        .send(
+            Some(session_id),
+            "Fetch.continueWithAuth",
+            json!({
+                "requestId": request_id,
+                "authChallengeResponse": { "response": "CancelAuth" }
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
 /// Disable `Fetch` interception in `session_id`.
 pub async fn disable(client: &CdpClient, session_id: &str) -> Result<(), CdpError> {
     let _: Value = client

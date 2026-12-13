@@ -171,6 +171,7 @@ impl CdpSession {
             frame_sessions: Vec::new(),
             #[cfg(test)]
             restore_fails_for_tests: false,
+            http_auth_answerer: None,
             _stop_tx: stop_tx,
         };
         // The media, offline and touch overrides are per-session CDP state,
@@ -352,6 +353,7 @@ impl CdpSession {
             frame_sessions: Vec::new(),
             #[cfg(test)]
             restore_fails_for_tests: false,
+            http_auth_answerer: None,
             _stop_tx: stop_tx,
         };
         // The media, offline and touch overrides are per-session CDP state,
@@ -462,6 +464,9 @@ impl CdpSession {
     /// Isolated context sessions dispose their browserContextId without shutting
     /// down the shared `CdpClient`. Attached sessions only disconnect.
     pub async fn shutdown(mut self) {
+        if let Some(answerer) = self.http_auth_answerer.take() {
+            answerer.abort();
+        }
         if self.chrome.is_none() {
             if let Some(cid) = self.browser_context_id.take() {
                 let mut cleanup = BrowserContextCleanup::new(self.client.clone(), cid);
