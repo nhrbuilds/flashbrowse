@@ -274,6 +274,22 @@ measurement, so it does not claim a measured release-to-release size reduction.
 See [release notes](https://github.com/nhrbuilds/flashbrowse/blob/main/CHANGELOG.md)
 and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.md).
 
+## What changed in v1.9.1
+
+- **A Firefox tab launch that loses its browsing context retries once.** The
+  browser can discard the context a session is about to create while the
+  session opens; the launch now waits 100ms and asks once more, and a second
+  discard is reported exactly as before. Only that one error retries, so a
+  browser that cannot create tabs still fails instead of hiding it.
+- **Two load-sensitive tests were settled, not skipped.** The nested-frame test
+  now waits for the grandchild frame's text instead of asserting on a single
+  snapshot, and the storage-state export test waits 20s for its download
+  instead of 5s. No assertion was weakened.
+- **The frame completeness note is proved by a fixture.** A same-origin iframe
+  with a `title` over an empty body makes `open` print the note in its `empty`
+  bucket. `dump` does not carry the note: it renders the nodes it collected
+  directly and never calls the session rebuild that writes it.
+
 ## What changed in v1.9.0
 
 - **The tree is smaller.** The compressor used to render a parent's name and
