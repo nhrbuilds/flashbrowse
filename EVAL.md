@@ -17,9 +17,57 @@ They are not release-gate evidence for the current `v1.7.0` source tree.
 | `cargo clippy --workspace --all-targets -- -D warnings` | pass |
 | `cargo test --workspace` | pass (all browser tests; `fidelity_across_fixtures` included) |
 | `flashbrowse doctor --json` | pass |
+| `cargo test -p flashbrowse-core --test expected_trees` | pass (59 fixture pages, both grammars, Chrome and Firefox; see below) |
 | `(cd eval && npm test)` | pass (31/31: unit tests, fake-LLM E2E, 7/7 capability tasks on Arm A & Arm E) |
 | `node eval/with-fixtures.mjs -- npm run verify -- --base http://127.0.0.1:8099` | recorded pass (`22` fixture pages were checked; `10` external URL tasks were schema and expression checked offline, not opened) |
 | `scripts/soak.mjs` 5 min (re-run post-loadshed) | pass (0% errors, drift 0.996x). See `eval/results/soak-smoke.json` |
+
+## The expected tree corpus
+
+`crates/flashbrowse-core/tests/expected_trees.rs` renders every fixture page in
+both grammars and compares the result with a recorded tree. It covers 59 pages:
+the 34 in `crates/flashbrowse-core/tests/fixtures/` and the 25 review pages in
+`crates/flashbrowse-core/tests/fixtures/review/`, which reviewers wrote while
+finding the 1.9.0 text-loss defects. Every page has one recorded tree per
+engine and per grammar at
+`crates/flashbrowse-core/tests/expected_trees/<engine>/<grammar>/<page>.txt`.
+
+Expectations are per engine on purpose. Chrome and Firefox do not expose the
+same accessibility wrappers for the same page, and an expectation loose enough
+to serve both would hide a drop that only one engine makes.
+
+### Recording an expectation
+
+A page with no recorded tree is a failure, not an update, so a new fixture
+cannot enter the corpus unrecorded. To record or re-record, run deliberately:
+
+```sh
+FLASHBROWSE_UPDATE_EXPECTED=1 cargo test -p flashbrowse-core \
+    --test expected_trees -- --test-threads=1
+git diff --stat crates/flashbrowse-core/tests/expected_trees
+```
+
+The variable must be exactly `1`; any other value is refused, so a typo cannot
+quietly rewrite the corpus. The command rewrites the recorded files in place,
+which is what makes the change reviewable.
+
+### Reviewing a regeneration
+
+A regeneration is a claim that the new trees are correct, so read the diff
+before committing it:
+
+- The diff names the page and the grammar, one file per page, so a change that
+  was not intended stands out.
+- A line that disappeared is either a node the page no longer has or text the
+  tree lost. Open the page and check which.
+- A changed action id on a line whose text is unchanged means the page's layout
+  moved, or the compressor reorders nodes; either is worth knowing before it
+  ships.
+- New files with no corresponding page, or a page with no new file, mean the
+  fixture set and the corpus have drifted apart.
+
+Chrome and Firefox expectations move independently; a change that touches only
+one engine is an engine-specific behaviour change, not a common one.
 
 ## WP2: Fidelity oracle (zero LLM)
 

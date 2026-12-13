@@ -274,6 +274,19 @@ measurement, so it does not claim a measured release-to-release size reduction.
 See [release notes](https://github.com/nhrbuilds/flashbrowse/blob/main/CHANGELOG.md)
 and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.md).
 
+## What changed in v1.10.0
+
+- **Every fixture page has a recorded accessibility tree, per engine and per
+  grammar.** The corpus is 59 pages: the 34 the gates already served, plus the
+  25 pages independent reviewers wrote while finding the 1.9.0 text-loss
+  defects. A rendered tree that no longer matches fails with the page, the
+  grammar and the first line that differs, which is the first gate that can
+  catch a reworded line rather than only a counting change.
+- **Recording one is deliberate.** A page with no recorded tree fails, so a
+  fixture cannot enter unrecorded, and rewriting the records needs
+  `FLASHBROWSE_UPDATE_EXPECTED=1`. See [EVAL.md](EVAL.md) for the command and
+  for what a reviewer looks at in the regeneration diff.
+
 ## What changed in v1.9.1
 
 - **A Firefox tab launch that loses its browsing context retries once.** The
@@ -525,8 +538,6 @@ server-side code execution, and a device descriptor registry.
 - Extend fault injection beyond the Ubuntu select tab to macOS and Windows,
   and to the transport itself: a read that never answers, a browser that dies
   mid-session, a server that truncates a response.
-- Add an expected accessibility tree snapshot corpus, so a contributor can
-  assert tree fidelity without capturing a baseline first.
 - Add Firefox-specific fixtures for the BiDi quirks that Chrome hides, such as
   shadow root visibility and native dialogs.
 - Improve user documentation, runnable examples, and MCP setup recipes. Check

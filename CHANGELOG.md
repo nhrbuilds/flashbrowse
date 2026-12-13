@@ -4,6 +4,34 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-13
+
+A gate for the promise the tool makes: a page's visible text is never lost from
+the tree. The fixture corpus, the token gate and the fidelity checks count what
+a tree covers, and none of them can say what the tree of a given page looks
+like, so a change could reword, re-nest or drop a line and still pass. Every
+fixture page now has a recorded tree, per engine and per grammar, and the suite
+fails when a rendered tree no longer matches the one recorded.
+
+### Added
+- **An expected accessibility tree corpus.** 59 pages: the 34 fixtures the
+  gates already used, plus the 25 pages independent reviewers wrote while
+  finding the 1.9.0 text-loss defects, which now live in
+  `crates/flashbrowse-core/tests/fixtures/review/`. Each page has a recorded
+  tree per engine and per grammar under
+  `crates/flashbrowse-core/tests/expected_trees/`. The test renders the page
+  once and both grammars from that read, replaces the throwaway server port
+  with a token, and compares the whole tree, so a dropped node, a renamed
+  node, a lost action id, a re-nested block and a reworded line each fail with
+  the page, the grammar and the first line that differs. Chrome and Firefox
+  have their own expectations: they do not expose the same wrappers, and an
+  expectation loose enough to serve both would hide an engine-specific drop.
+- **Recording an expectation is deliberate.** The test fails when a page has no
+  recorded tree, so a new fixture cannot enter unrecorded. Recording needs
+  `FLASHBROWSE_UPDATE_EXPECTED=1`; any other value is refused rather than read
+  as "on". It rewrites the same files, so a regeneration shows up as a diff of
+  the pages that changed.
+
 ## [1.9.1] - 2026-12-13
 
 A patch release. One product fix, a Firefox tab launch that retries once when
