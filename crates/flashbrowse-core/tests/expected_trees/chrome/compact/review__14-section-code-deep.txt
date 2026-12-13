@@ -1,0 +1,13 @@
+# fb2 | http://127.0.0.1:PORT/review/14-section-code-deep.html | Section code deep
+ rg Specifying table cell relations
+  h2 Specifying table cell relations
+  t Example:
+  t table
+  t tr
+  t th
+  t scope
+  t col
+  t relations
+ dg Delete 3 files
+  li files
+  li Delete

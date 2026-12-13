@@ -1,0 +1,12 @@
+Title: Substrings
+URL: http://127.0.0.1:PORT/review/08-substring.html
+---
+  Region: Notifications
+    Text: Not
+  Group: Information
+    Text: Info
+  Dialog: Total 1200 items
+    Text: 120
+  Heading 3: Concatenate cat
+  [164] Link: "Mastercard Master"
+  Listitem: Price $1999 $199

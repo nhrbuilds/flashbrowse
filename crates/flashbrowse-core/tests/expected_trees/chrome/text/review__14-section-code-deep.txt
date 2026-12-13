@@ -1,0 +1,15 @@
+Title: Section code deep
+URL: http://127.0.0.1:PORT/review/14-section-code-deep.html
+---
+  Region: Specifying table cell relations
+    Heading 2: Specifying table cell relations
+    Text: Example:
+    Text: table
+    Text: tr
+    Text: th
+    Text: scope
+    Text: col
+    Text: relations
+  Dialog: Delete 3 files
+    Listitem: files
+    Listitem: Delete

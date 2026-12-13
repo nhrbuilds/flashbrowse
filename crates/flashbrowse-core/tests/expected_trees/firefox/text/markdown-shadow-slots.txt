@@ -1,0 +1,10 @@
+Title: flashbrowse markdown - shadow slots
+URL: http://127.0.0.1:PORT/markdown-shadow-slots.html
+---
+  Heading 1: Slotted heading text
+  Text: Slotted paragraph text
+  Heading 1: Slotted heading text
+  Text: Slotted paragraph text
+  [121] Link: "Slotted link text"
+    [122] Clickable: "Slotted link text"
+  [123] Clickable: "Slotted link text"

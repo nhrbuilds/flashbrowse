@@ -1,0 +1,13 @@
+# fb2 | http://127.0.0.1:PORT/multi-form.html | flashbrowse capability - multi-form
+ h1 Profile form
+ t First Name
+ tx #131 First Name
+ t Last Name
+ tx #132 Last Name
+ t Email
+ tx #133 Email
+ t City
+ tx #134 City
+ t Role
+ tx #135 Role
+ b #136 Submit form

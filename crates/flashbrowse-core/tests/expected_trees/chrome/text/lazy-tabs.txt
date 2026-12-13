@@ -1,0 +1,6 @@
+Title: lazy tabs
+URL: http://127.0.0.1:PORT/lazy-tabs.html
+---
+  [56] Tab: "One" (selected)
+  [57] Tab: "Two"
+  Text: Panel one visible

@@ -1,0 +1,10 @@
+Title: Nested repeat
+URL: http://127.0.0.1:PORT/review/01-nested-repeat.html
+---
+  Text: Shipping is free
+  Text: Shipping is free
+  Listitem: Fruit Fruit Apple
+    Listitem: Fruit
+    Listitem: Apple
+  Text: Deep same
+  Text: Deep same

@@ -1,0 +1,12 @@
+# fb2 | http://127.0.0.1:PORT/review/12-word-coincidence.html | Word coincidence
+ t Markup for a table with a caption
+ t table
+ t caption
+ t tr
+ dg Confirm payment of 120 dollars
+  t Amount
+  t 120
+  t dollars
+  b #166 Pay
+ li for account Settings
+  a #167 Settings

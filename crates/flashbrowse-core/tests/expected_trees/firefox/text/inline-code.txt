@@ -1,0 +1,10 @@
+Title: flashbrowse fixture - inline code in prose
+URL: http://127.0.0.1:PORT/inline-code.html
+---
+  Heading 1: Environment variables
+  Text: Every global flag accepts an environment variable. Set FLASHBROWSE_ENGINE to firefox to drive Firefox, and FLASHBROWSE_NO_SANDBOX to start Chrome inside a container. The same switch is --no-sandbox on the command line.
+  Listitem: Point at a binary with --chrome-path or CHROME_PATH .
+  Listitem: Select a build with --chrome-variant , which takes shell or full .
+  Listitem: Keep logs parseable with --log-format json .
+  Text: The managed build lives under ~/.cache/flashbrowse/chrome and is installed once by flashbrowse setup .
+  [55] Link: "Back to the index"

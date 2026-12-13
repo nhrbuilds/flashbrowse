@@ -1,0 +1,8 @@
+# fb2 | http://127.0.0.1:PORT/table-rows.html | flashbrowse fixture - table rows with rich cells
+ h1 Releases
+ r Version | Flag | Notes
+ r 1.7.0 | --stealth-profile | Adds a Windows fingerprint profile
+ r 1.8.0 | --engine firefox | Native WebDriver BiDi sessions
+ r 1.8.2 | --resource-policy | One tree on both engines
+ r 1.9.0 | --tree-format compact | A smaller payload for the same nodes
+ a #147 Back to the index

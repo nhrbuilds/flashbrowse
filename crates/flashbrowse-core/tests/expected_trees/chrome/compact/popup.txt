@@ -1,0 +1,7 @@
+# fb2 | http://127.0.0.1:PORT/popup.html | flashbrowse capability - popup parent
+ h1 Popup tab fixture
+ t Open the popup window, copy the verification token, then return to this tab and verify it.
+ a #139 Open code popup
+ t Popup code
+ tx #140 Popup code
+ b #141 Verify code

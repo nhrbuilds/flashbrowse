@@ -1,0 +1,68 @@
+# fb2 | http://127.0.0.1:PORT/index.html | flashbrowse fixture - forms, tables, and links
+ h1 flashbrowse fixture
+ t Deterministic page used by the soak harness and by CI. It exercises headings, links, form controls, a table, and a long scroll region.
+ h2 Search
+ t Query
+ tx #46 Query
+ t Kind
+ cb #47 Kind (value="All")
+  op All (selected)
+  op Docs
+  op Issues
+ t Notes
+ tx #48 Notes
+ b #49 Submit
+ t idle
+ h2 Links
+ a #50 Documentation
+ a #51 Issue tracker
+ a #52 External example
+ a #53 About this fixture
+ h2 Table
+ r ID | Name | Status
+ r 1 | alpha | ok
+ r 2 | beta | ok
+ r 3 | gamma | pending
+ r 4 | delta | ok
+ r 5 | epsilon | failed
+ r 6 | zeta | ok
+ r 7 | eta | ok
+ r 8 | theta | pending
+ r 9 | iota | ok
+ r 10 | kappa | ok
+ h2 Long content
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ t Scroll region filler paragraph. This text exists so the page has enough height to make scrolling a meaningful action.
+ h2 Visual assets
+ t Screenshot regression: inline image and lazy below-fold image.
+ i inline fixture badge
+ i lazy marker
+ h2 Footer
+ a #54 Footer link

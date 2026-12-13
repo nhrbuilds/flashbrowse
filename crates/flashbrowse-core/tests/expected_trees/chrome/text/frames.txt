@@ -1,0 +1,9 @@
+Title: flashbrowse fidelity - frames
+URL: http://127.0.0.1:PORT/frames.html
+---
+  Heading 1: Frame fixture
+  Text: Parent text before the frame.
+  Iframe: Inner frame
+    Text: Inside frame text.
+    [38] Button: "Frame button"
+  Text: Parent text after the frame.

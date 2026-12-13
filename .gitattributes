@@ -1,0 +1,5 @@
+# The expected trees are compared byte for byte after a line-ending fold, so
+# they are stored and checked out with LF on every platform. A Windows checkout
+# that rewrote them to CRLF would fail the corpus for a reason that has nothing
+# to do with the tree.
+crates/flashbrowse-core/tests/expected_trees/** text eol=lf

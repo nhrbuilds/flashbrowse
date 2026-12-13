@@ -1,0 +1,9 @@
+# fb2 | http://127.0.0.1:PORT/spatial.html | flashbrowse fidelity - spatial
+ h1 Spatial fixture
+ t Chart summary: revenue up 12 percent.
+ t Red zone
+ t Green zone
+ t Zoom
+ sl #143 Zoom (value="50")
+ dr #144 Drag me
+ t Legend: red is bad, green is good.

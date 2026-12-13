@@ -1,0 +1,10 @@
+# fb2 | http://127.0.0.1:PORT/review/13-section-code.html | Section code
+ rg Specifying table cell relations
+  h2 Specifying table cell relations
+  t Example:
+  t table
+  t tr
+  t th
+  t scope
+  t col
+  t relations

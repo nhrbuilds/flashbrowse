@@ -1,0 +1,61 @@
+Title: flashbrowse fidelity - table
+URL: http://127.0.0.1:PORT/table.html
+---
+  Heading 1: Table fixture
+  Text: Filter
+  [146] Searchbox: "Filter"
+  Row: ID | Name | Status
+  Row: 1 | item-01 | ok
+  Row: 2 | item-02 | pending
+  Row: 3 | item-03 | failed
+  Row: 4 | item-04 | ok
+  Row: 5 | item-05 | pending
+  Row: 6 | item-06 | failed
+  Row: 7 | item-07 | ok
+  Row: 8 | item-08 | pending
+  Row: 9 | item-09 | failed
+  Row: 10 | item-10 | ok
+  Row: Merged cell | note
+  Row: 11 | item-11 | pending
+  Row: 12 | item-12 | failed
+  Row: 13 | item-13 | ok
+  Row: 14 | item-14 | pending
+  Row: 15 | item-15 | failed
+  Row: 16 | item-16 | ok
+  Row: 17 | item-17 | pending
+  Row: 18 | item-18 | failed
+  Row: 19 | item-19 | ok
+  Row: 20 | item-20 | pending
+  Row: 21 | item-21 | failed
+  Row: 22 | item-22 | ok
+  Row: 23 | item-23 | pending
+  Row: 24 | item-24 | failed
+  Row: 25 | item-25 | ok
+  Row: 26 | item-26 | pending
+  Row: 27 | item-27 | failed
+  Row: 28 | item-28 | ok
+  Row: 29 | item-29 | pending
+  Row: 30 | item-30 | failed
+  Row: 31 | item-31 | ok
+  Row: 32 | item-32 | pending
+  Row: 33 | item-33 | failed
+  Row: 34 | item-34 | ok
+  Row: 35 | item-35 | pending
+  Row: 36 | item-36 | failed
+  Row: 37 | item-37 | ok
+  Row: 38 | item-38 | pending
+  Row: 39 | item-39 | failed
+  Row: 40 | item-40 | ok
+  Row: 41 | item-41 | pending
+  Row: 42 | item-42 | failed
+  Row: 43 | item-43 | ok
+  Row: 44 | item-44 | pending
+  Row: 45 | item-45 | failed
+  Row: 46 | item-46 | ok
+  Row: 47 | item-47 | pending
+  Row: 48 | item-48 | failed
+  Row: 49 | item-49 | ok
+  Row: 50 | item-50 | pending
+  Navigation
+    [147] Link: "Previous page"
+    [148] Link: "Next page"

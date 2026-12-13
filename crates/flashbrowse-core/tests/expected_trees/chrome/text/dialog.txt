@@ -1,0 +1,5 @@
+Title: flashbrowse capability - dialog
+URL: http://127.0.0.1:PORT/dialog.html
+---
+  Heading 1: Native dialog fixture
+  [27] Button: "Enter code"

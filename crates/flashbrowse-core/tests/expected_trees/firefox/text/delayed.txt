@@ -1,0 +1,8 @@
+Title: flashbrowse capability - delayed hydration
+URL: http://127.0.0.1:PORT/delayed.html
+---
+  Heading 1: Delayed hydration fixture
+  Text: Widgets ready
+  [25] Button: "Confirm delayed action"
+  Text: Shadow hydrated
+  [26] Button: "Activate shadow widget"

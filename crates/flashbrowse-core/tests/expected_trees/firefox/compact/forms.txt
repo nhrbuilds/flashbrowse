@@ -1,0 +1,22 @@
+# fb2 | http://127.0.0.1:PORT/forms.html | flashbrowse fidelity - forms
+ h1 Form fixture
+ t Name
+ tx #28 Name (value="Ada")
+ t Country
+ cb #29 Country (value="Japan")
+  op France
+  op Japan (selected)
+ ck #30 Subscribe (checked)
+ g Plan
+  ?legend Plan
+  rd #31 Free
+  rd #32 Pro (checked)
+ t Notes
+ tx #33 Notes (value="Initial note text")
+ b #34 Save
+ b #35 Disabled action (disabled)
+ b #36 Close dialog
+  t X
+ dt #37 Advanced options (expanded)
+ t Advanced body text.
+ t Visible closing paragraph.

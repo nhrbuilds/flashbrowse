@@ -1,0 +1,10 @@
+Title: flashbrowse fixture - table rows with rich cells
+URL: http://127.0.0.1:PORT/table-rows.html
+---
+  Heading 1: Releases
+  Row: Version | Flag | Notes
+  Row: 1.7.0 | --stealth-profile | Adds a Windows fingerprint profile
+  Row: 1.8.0 | --engine firefox | Native WebDriver BiDi sessions
+  Row: 1.8.2 | --resource-policy | One tree on both engines
+  Row: 1.9.0 | --tree-format compact | A smaller payload for the same nodes
+  [145] Link: "Back to the index"

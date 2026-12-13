@@ -1,0 +1,12 @@
+Title: Section code
+URL: http://127.0.0.1:PORT/review/13-section-code.html
+---
+  Region: Specifying table cell relations
+    Heading 2: Specifying table cell relations
+    Text: Example:
+    Text: table
+    Text: tr
+    Text: th
+    Text: scope
+    Text: col
+    Text: relations

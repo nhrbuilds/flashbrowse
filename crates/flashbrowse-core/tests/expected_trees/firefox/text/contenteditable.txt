@@ -1,0 +1,6 @@
+Title: contenteditable
+URL: http://127.0.0.1:PORT/contenteditable.html
+---
+  Heading 1: RTE
+  Text: seed text
+  [24] Button: "Read"

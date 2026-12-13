@@ -1,0 +1,13 @@
+Title: flashbrowse fixture - buttons with nested labels
+URL: http://127.0.0.1:PORT/icon-button.html
+---
+  Heading 1: Toolbar
+  Toolbar: Search tools
+    [40] Button: "Search or jump to, type / to search"
+    [41] Button: "Open the main menu"
+      Text: Menu
+    [42] Button: "Show notifications"
+      Text: Bell
+  [43] Button: "Save draft"
+  [44] Button: "Publish"
+  [45] Link: "Back to the index"

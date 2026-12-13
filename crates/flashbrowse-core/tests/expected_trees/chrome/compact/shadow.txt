@@ -1,0 +1,6 @@
+# fb2 | http://127.0.0.1:PORT/shadow.html | flashbrowse fidelity - shadow DOM
+ h1 Shadow fixture
+ t Light DOM paragraph before the host.
+ t Shadow paragraph text.
+ b #142 Shadow button
+ t Light DOM paragraph after the host.

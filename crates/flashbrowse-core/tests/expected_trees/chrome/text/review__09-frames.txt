@@ -1,0 +1,9 @@
+Title: Frames page
+URL: http://127.0.0.1:PORT/review/09-frames.html
+---
+  Text: Outer text
+  Iframe: Payment details form
+    Text: Payment
+    Text: details
+    [163] Button: "Pay"
+  Text: Outer text

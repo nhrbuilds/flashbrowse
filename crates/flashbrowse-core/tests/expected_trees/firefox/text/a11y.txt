@@ -1,0 +1,16 @@
+Title: flashbrowse fidelity - accessibility names
+URL: http://127.0.0.1:PORT/a11y.html
+---
+  Heading 1: Accessibility fixture
+  [1] Button: "Close dialog"
+  [2] Link: "Home page"
+  [3] Link: "Read more"
+  [4] Link: "Read more"
+  [5] Link: "Read more"
+  [6] Link: "Read more"
+  [7] Link: "Read more"
+  [8] Button: "Bold"
+  [9] Link: "Title only link"
+  [10] Tab: "Overview" (selected)
+  [11] Tab: "Details"
+  [12] Button: "(unlabeled)"

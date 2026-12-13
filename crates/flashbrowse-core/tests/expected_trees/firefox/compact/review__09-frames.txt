@@ -1,0 +1,7 @@
+# fb2 | http://127.0.0.1:PORT/review/09-frames.html | Frames page
+ t Outer text
+ fr Payment details form
+  t Payment
+  t details
+  b #165 Pay
+ t Outer text

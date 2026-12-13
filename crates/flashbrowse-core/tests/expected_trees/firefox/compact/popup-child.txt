@@ -1,0 +1,3 @@
+# fb2 | http://127.0.0.1:PORT/popup-child.html | flashbrowse capability - popup child
+ h1 Popup child
+ t Verification token: TAB-TOKEN-91

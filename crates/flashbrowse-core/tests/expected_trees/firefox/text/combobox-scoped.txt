@@ -1,0 +1,5 @@
+Title: Scoped combobox
+URL: http://127.0.0.1:PORT/combobox-scoped.html
+---
+  [15] Menuitem: "France"
+  [16] Combobox: "Choose a country"

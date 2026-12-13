@@ -1,0 +1,14 @@
+Title: Word coincidence
+URL: http://127.0.0.1:PORT/review/12-word-coincidence.html
+---
+  Text: Markup for a table with a caption
+  Text: table
+  Text: caption
+  Text: tr
+  Dialog: Confirm payment of 120 dollars
+    Text: Amount
+    Text: 120
+    Text: dollars
+    [168] Button: "Pay"
+  Listitem: for account Settings
+    [169] Link: "Settings"

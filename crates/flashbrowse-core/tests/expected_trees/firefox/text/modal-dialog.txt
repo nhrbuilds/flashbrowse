@@ -1,0 +1,4 @@
+Title: modal
+URL: http://127.0.0.1:PORT/modal-dialog.html
+---
+  [132] Button: "Open dialog"

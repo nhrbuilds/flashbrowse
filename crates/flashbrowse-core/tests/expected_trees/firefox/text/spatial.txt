@@ -1,0 +1,11 @@
+Title: flashbrowse fidelity - spatial
+URL: http://127.0.0.1:PORT/spatial.html
+---
+  Heading 1: Spatial fixture
+  Text: Chart summary: revenue up 12 percent.
+  Text: Red zone
+  Text: Green zone
+  Text: Zoom
+  [145] Slider: "Zoom" (value="50")
+  [146] Draggable: "Drag me"
+  Text: Legend: red is bad, green is good.

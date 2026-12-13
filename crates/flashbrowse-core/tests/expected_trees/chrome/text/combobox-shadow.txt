@@ -1,0 +1,4 @@
+Title: Shadow combobox
+URL: http://127.0.0.1:PORT/combobox-shadow.html
+---
+  [17] Combobox: "Pick a fruit" (value="Pick a fruit")

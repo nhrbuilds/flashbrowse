@@ -1,0 +1,5 @@
+Title: flashbrowse capability - popup child
+URL: http://127.0.0.1:PORT/popup-child.html
+---
+  Heading 1: Popup child
+  Text: Verification token: TAB-TOKEN-91

@@ -1,0 +1,9 @@
+Title: flashbrowse capability - popup parent
+URL: http://127.0.0.1:PORT/popup.html
+---
+  Heading 1: Popup tab fixture
+  Text: Open the popup window, copy the verification token, then return to this tab and verify it.
+  [139] Link: "Open code popup"
+  Text: Popup code
+  [140] Textbox: "Popup code"
+  [141] Button: "Verify code"

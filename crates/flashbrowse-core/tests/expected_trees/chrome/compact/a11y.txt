@@ -1,0 +1,14 @@
+# fb2 | http://127.0.0.1:PORT/a11y.html | flashbrowse fidelity - accessibility names
+ h1 Accessibility fixture
+ b #1 Close dialog
+ a #2 Home page
+ a #3 Read more
+ a #4 Read more
+ a #5 Read more
+ a #6 Read more
+ a #7 Read more
+ b #8 Bold
+ a #9 Title only link
+ tab #10 Overview (selected)
+ tab #11 Details
+ b #12 (unlabeled)

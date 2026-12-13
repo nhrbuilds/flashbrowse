@@ -1,0 +1,7 @@
+# fb2 | http://127.0.0.1:PORT/frames.html | flashbrowse fidelity - frames
+ h1 Frame fixture
+ t Parent text before the frame.
+ fr Inner frame
+  t Inside frame text.
+  b #38 Frame button
+ t Parent text after the frame.

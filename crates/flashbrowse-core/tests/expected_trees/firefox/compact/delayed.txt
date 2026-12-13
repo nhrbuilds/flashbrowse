@@ -1,0 +1,6 @@
+# fb2 | http://127.0.0.1:PORT/delayed.html | flashbrowse capability - delayed hydration
+ h1 Delayed hydration fixture
+ t Widgets ready
+ b #25 Confirm delayed action
+ t Shadow hydrated
+ b #26 Activate shadow widget

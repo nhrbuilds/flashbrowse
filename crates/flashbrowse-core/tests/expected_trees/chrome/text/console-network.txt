@@ -1,0 +1,14 @@
+Title: flashbrowse capability - console and network
+URL: http://127.0.0.1:PORT/console-network.html
+---
+  Heading 1: Diagnostics fixture
+  Text: Click Run diagnostics to emit a console error token and a failing network request.
+  [19] Button: "Run diagnostics"
+  Heading 2: Console verification
+  Text: Console token
+  [20] Textbox: "Console token"
+  [21] Button: "Submit console token"
+  Heading 2: Network verification
+  Text: Failed endpoint
+  [22] Textbox: "Failed endpoint"
+  [23] Button: "Submit failed endpoint"
