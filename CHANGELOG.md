@@ -4,6 +4,24 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A navigation the browser dropped no longer stalls the session.** Chrome can
+  start with its network service crashing and restarting (Windows CI run
+  49980293653 logged it at every launch, before flashbrowse's first command),
+  and a navigation issued while the service is still restarting returns a
+  loader id and then does nothing: no request reaches the server, no lifecycle
+  event arrives for that loader, and the settle spent its whole deadline on
+  `about:blank`. A launch now proves the network service serves a request
+  before the first real navigation, by navigating a throwaway target to a
+  loopback server the probe starts itself, retrying inside a bounded budget and
+  relaunching a browser flashbrowse launched at most once. An attached browser
+  is never probed, navigated or relaunched. The settle also stops waiting out
+  its whole deadline for a navigation that demonstrably never reached the
+  network and re-issues it once, and that re-issue no longer deadlocks on the
+  render lock the first attempt already holds. A settle failure now reports how
+  many requests the browser reported since the navigation was sent.
+
 ## [1.12.0] - 2026-12-16
 
 A correctness and performance release for the native browser controller, with

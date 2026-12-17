@@ -170,12 +170,18 @@ struct ChromeTab {
 
 impl ChromeTab {
     async fn launch(extra_args: Vec<String>) -> Result<Self, String> {
+        // The build the step asks for, not the launcher's default order. With
+        // `chrome_variant: None` this measured the managed headless shell on
+        // the Windows leg while the failing step ran the full Chrome, so the
+        // matrix's verdict was about a different browser.
         let (process, client) = launcher::launch_connected_chrome(LaunchOptions {
             extra_args,
+            chrome_variant: launcher::ChromeVariant::from_env(),
             ..LaunchOptions::default()
         })
         .await
         .map_err(|error| format!("launch: {error}"))?;
+        println!("[diag] browser binary: {}", process.chrome_path().display());
         let client = Arc::new(client);
         target::set_discover_targets(&client, true)
             .await

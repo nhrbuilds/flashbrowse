@@ -299,6 +299,44 @@ setInterval(function () { document.getElementById('h').textContent = String(Math
     server.stop();
 }
 
+/// A browser whose network service cannot serve a request is refused at
+/// launch, with the probe's own words, instead of stalling the first open.
+///
+/// Fault injection: every request is forced through a dead proxy, so CDP
+/// answers but no request can reach the probe's own loopback server. Chrome
+/// bypasses a proxy for loopback by default; `<-loopback>` removes that
+/// bypass, which is what makes the fault deterministic.
+#[tokio::test]
+async fn a_browser_that_cannot_reach_the_network_fails_the_launch() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let config = SessionConfig {
+        extra_args: vec![
+            "--proxy-server=127.0.0.1:1".to_string(),
+            "--proxy-bypass-list=<-loopback>".to_string(),
+        ],
+        ..SessionConfig::default()
+    };
+    let started = Instant::now();
+    let error = match BrowserSession::launch(config).await {
+        Ok(_) => panic!("a browser that cannot serve a request must not be handed out"),
+        Err(error) => error,
+    };
+    let text = error.to_string();
+    assert!(
+        text.contains("network service did not serve a request"),
+        "the failure must be the network probe, not a later settle: {text}"
+    );
+    // The probe answers a definite error at once and the launch is retried
+    // exactly once, so this must not take anything like a settle deadline.
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "a refused probe must fail fast, took {:?}",
+        started.elapsed()
+    );
+}
+
 /// A navigation the server received is never re-issued.
 ///
 /// The re-issue is only for a navigation that provably never left the

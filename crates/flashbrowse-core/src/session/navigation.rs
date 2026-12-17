@@ -55,14 +55,13 @@ impl CdpSession {
         self.open_with_raw_snapshot_attempt(url, true).await
     }
 
-    /// One attempt at opening `url`.
+    /// One attempt at opening `url`, under the faithful-render lock.
     ///
     /// `allow_reissue` permits exactly one re-issue of the navigation when the
-    /// first one demonstrably never left the browser: the deadline expired
-    /// with no commit, no lifecycle event for our loader, and no network
-    /// request since the navigation was sent. Re-issuing then is idempotent
-    /// (nothing was sent), not a blind retry: a request or a lifecycle event
-    /// cancels it.
+    /// first one demonstrably never left the browser: no commit, no lifecycle
+    /// event for our loader, and no network request since the navigation was
+    /// sent. Re-issuing then is idempotent (nothing was sent), not a blind
+    /// retry: a request or a lifecycle event cancels it.
     async fn open_with_raw_snapshot_attempt(
         &mut self,
         url: &str,
@@ -79,6 +78,26 @@ impl CdpSession {
         // is left half-loaded.
         crate::url_norm::check_file_url(url, self.allow_file)?;
         let _capture_lock = self.lock_faithful_render().await?;
+        self.open_with_raw_snapshot_locked(url, allow_reissue).await
+    }
+
+    /// The attempt itself, with the faithful-render lock already held.
+    ///
+    /// The re-issue below runs inside the attempt that decided to re-issue,
+    /// so it must not take that lock a second time: the guard the first
+    /// attempt holds would deadlock it, and the session would hang instead of
+    /// re-issuing the navigation.
+    async fn open_with_raw_snapshot_locked(
+        &mut self,
+        url: &str,
+        allow_reissue: bool,
+    ) -> Result<
+        (
+            String,
+            Vec<flashbrowse_cdp::protocol::accessibility::AXNode>,
+        ),
+        CoreError,
+    > {
         let t_open = std::time::Instant::now();
         let shadow_enabled = settle_shadow_enabled();
         // The identity of the document the page is showing now. A navigation
@@ -307,6 +326,23 @@ impl CdpSession {
                     // new document existed must not count as stillness.
                     last_change = tokio::time::Instant::now();
                 }
+            }
+            // A navigation that never reached the network has no side
+            // effects, so a browser whose network service crashed and is
+            // restarting must not burn the whole deadline first: once the
+            // commit window has passed with no commit, no lifecycle event for
+            // our loader and no request at all, break and let the shared
+            // branch below re-issue it once.
+            if tokio::time::Instant::now() >= commit_fallback
+                && should_reissue(
+                    allow_reissue,
+                    saw_new_document,
+                    last_lifecycle.as_deref(),
+                    self.net.requests().saturating_sub(requests_before),
+                )
+            {
+                exit_reason = "no network activity";
+                break;
             }
             if !nav_committed {
                 if tokio::time::Instant::now() >= commit_fallback {
@@ -608,7 +644,9 @@ impl CdpSession {
                 break;
             }
         }
-        if legacy_snapshot.is_none() && exit_reason == "deadline" {
+        if legacy_snapshot.is_none()
+            && (exit_reason == "deadline" || exit_reason == "no network activity")
+        {
             self.last_settle = Some(crate::observability::SettleBreakdown {
                 nav_ms,
                 poll_ms,
@@ -632,14 +670,14 @@ impl CdpSession {
                 mutation_would_delay_candidate,
             });
             self.invalidate_tree();
+            let requests_since_navigate = self.net.requests().saturating_sub(requests_before);
             let evidence = format!(
-                "{} (committed: {saw_new_document}, observed: {observed_href}, loader: {nav_loader:?}, last_lifecycle: {last_lifecycle:?}, foreign_lifecycle: {foreign_lifecycle} (last: {last_foreign_lifecycle:?}), exit: {exit_reason}, predicate: {}, readyState: {last_ready_state}, ax_complete: {ax_complete}, tree_unchanged: {last_tree_same}, pending_frames: {}, iterations: {iterations}, ax_fetches: {ax_fetches}, poll_errors: {poll_errors}, raw nodes: {raw_ax_nodes}, semantic nodes: {})",
+                "{} (committed: {saw_new_document}, observed: {observed_href}, loader: {nav_loader:?}, last_lifecycle: {last_lifecycle:?}, foreign_lifecycle: {foreign_lifecycle} (last: {last_foreign_lifecycle:?}), exit: {exit_reason}, predicate: {}, readyState: {last_ready_state}, ax_complete: {ax_complete}, tree_unchanged: {last_tree_same}, pending_frames: {}, iterations: {iterations}, ax_fetches: {ax_fetches}, poll_errors: {poll_errors}, requests since navigate: {requests_since_navigate}, raw nodes: {raw_ax_nodes}, semantic nodes: {})",
                 self.url,
                 settle_predicate(saw_new_document, ax_complete, raw_ax_nodes as u64, last_tree_same),
                 frame_sessions.len(),
                 nodes.len()
             );
-            let requests_since_navigate = self.net.requests().saturating_sub(requests_before);
             if should_reissue(
                 allow_reissue,
                 saw_new_document,
@@ -652,7 +690,7 @@ impl CdpSession {
                     loader = ?nav_loader,
                     "the navigation never reached the network or the browser; re-issuing it once"
                 );
-                let outcome = Box::pin(self.open_with_raw_snapshot_attempt(url, false)).await;
+                let outcome = Box::pin(self.open_with_raw_snapshot_locked(url, false)).await;
                 return outcome.map_err(|error| match error {
                     CoreError::NavigationFailed(message) => CoreError::NavigationFailed(format!(
                         "{message}\nthe attempt before the re-issue: {evidence}"

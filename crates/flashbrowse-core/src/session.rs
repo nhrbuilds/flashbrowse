@@ -1891,3 +1891,7 @@ fn sha256_hex(input: &[u8]) -> String {
 #[cfg(test)]
 #[path = "session/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session/network_fault_tests.rs"]
+mod network_fault_tests;

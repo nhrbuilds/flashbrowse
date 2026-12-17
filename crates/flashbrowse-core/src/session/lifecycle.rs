@@ -25,13 +25,286 @@ async fn enable_frame_auto_attach(
     Ok(())
 }
 
+/// Marker of a probe failure, the only launch error that is retried.
+const NETWORK_PROBE_FAILED: &str = "the network service did not serve a request";
+
+/// One probe navigation's observation window. A loopback request a serving
+/// network service really issues arrives in milliseconds, so anything slower
+/// is the browser waiting on a service that is not answering.
+const PROBE_ATTEMPT_WINDOW: Duration = Duration::from_millis(1500);
+
+/// The whole budget for one browser's probe, retries included. Two browsers
+/// (the first and its one relaunch) stay inside `STARTUP_TIMEOUT`.
+const PROBE_BUDGET: Duration = Duration::from_secs(15);
+
+/// The pause between two probe navigations.
+const PROBE_RETRY_PAUSE: Duration = Duration::from_millis(200);
+
+/// How long the probe waits for its throwaway target to really be gone.
+const PROBE_TEARDOWN_BUDGET: Duration = Duration::from_secs(5);
+
+/// Prove the network service is serving before the first real navigation.
+///
+/// Chrome can start with its network service crashing and restarting. Windows
+/// CI run 49980293653 logged "Network service crashed or was terminated,
+/// restarting service" at every launch, before Flashbrowse's first command. A
+/// navigation issued while the service restarts comes back with a loader id
+/// and then does nothing: no request reaches the server, no lifecycle event
+/// arrives for that loader and the settle spends its whole deadline on
+/// `about:blank`.
+///
+/// So this navigates a throwaway target to a loopback server the probe starts
+/// itself and requires that server to observe the request. A `data:` URL
+/// would prove nothing (it needs no network), and a navigation that merely
+/// returned is not evidence either: the failure being ruled out returns
+/// normally. The navigation is retried inside the budget, which is what
+/// absorbs a service that is still restarting, and the probe target is closed
+/// and confirmed gone before this returns, so the caller's tab keeps its
+/// document, its history and its place in the target list.
+async fn verify_network_service(
+    client: &Arc<CdpClient>,
+    session_id: &str,
+    target_id: &str,
+) -> Result<(), CoreError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|error| {
+            CoreError::NavigationFailed(format!(
+                "the network probe could not listen on a loopback port: {error}"
+            ))
+        })?;
+    let address = listener.local_addr().map_err(|error| {
+        CoreError::NavigationFailed(format!(
+            "the network probe could not read its loopback address: {error}"
+        ))
+    })?;
+    let served = Arc::new(AtomicU64::new(0));
+    let served_worker = Arc::clone(&served);
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let served = Arc::clone(&served_worker);
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 1024];
+                // A socket that connects and sends nothing is a preconnect,
+                // not a request: it must not count and must not hang the
+                // listener.
+                let read =
+                    tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buffer))
+                        .await;
+                let Ok(Ok(count)) = read else {
+                    return;
+                };
+                if count == 0 {
+                    return;
+                }
+                served.fetch_add(1, Ordering::SeqCst);
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            });
+        }
+    });
+    // Subscribe before creating the target: a broadcast channel only delivers
+    // what is emitted after the subscription.
+    let mut destroyed = client
+        .events()
+        .subscribe_envelopes("Target.targetDestroyed");
+    let result = match target::create_target(client, "about:blank").await {
+        Ok(probe) => {
+            let outcome = probe_until_served(client, &probe.target_id, &address, &served).await;
+            let _ = target::close_target(client, &probe.target_id).await;
+            wait_for_probe_target_gone(client, &mut destroyed, &probe.target_id).await;
+            outcome
+        }
+        Err(error) => Err(CoreError::NavigationFailed(format!(
+            "{NETWORK_PROBE_FAILED}: could not create the probe target: {error} (target {target_id}, session {session_id})"
+        ))),
+    };
+    server.abort();
+    result
+}
+
+/// Navigate the probe target until the loopback server observes a request.
+///
+/// Every attempt is a fresh navigation, because a navigation the browser
+/// dropped is not resumed by itself. A definite error from the browser (a
+/// proxy that refuses, a host that does not resolve) is answered at once:
+/// the service is talking, it just cannot serve, and waiting would only make
+/// the launch slower to fail.
+async fn probe_until_served(
+    client: &Arc<CdpClient>,
+    probe_target_id: &str,
+    address: &std::net::SocketAddr,
+    served: &Arc<std::sync::atomic::AtomicU64>,
+) -> Result<(), CoreError> {
+    use std::sync::atomic::Ordering;
+
+    let attached = target::attach_to_target(client, probe_target_id)
+        .await
+        .map_err(|error| {
+            CoreError::NavigationFailed(format!(
+                "{NETWORK_PROBE_FAILED}: could not attach to the probe target {probe_target_id}: {error}"
+            ))
+        })?;
+    let url = format!("http://{address}/probe");
+    let started = std::time::Instant::now();
+    let budget_deadline = started.checked_add(PROBE_BUDGET).unwrap_or(started);
+    let mut attempts = 0u32;
+    loop {
+        attempts = attempts.saturating_add(1);
+        let before = served.load(Ordering::SeqCst);
+        let navigation = client
+            .send_with_timeout(
+                Some(&attached.session_id),
+                "Page.navigate",
+                serde_json::json!({ "url": url }),
+                PROBE_ATTEMPT_WINDOW,
+            )
+            .await;
+        match navigation {
+            Ok(value) => {
+                if let Some(reason) = value
+                    .get("errorText")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                {
+                    // The page cancelling its own navigation is not a verdict
+                    // on the network service; anything else is.
+                    if reason != "net::ERR_ABORTED" {
+                        return Err(CoreError::NavigationFailed(format!(
+                            "{NETWORK_PROBE_FAILED}: the probe navigation to {url} failed: {reason} (attempt {attempts}, {:?} after the first attempt)",
+                            started.elapsed()
+                        )));
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: "flashbrowse_core::session",
+                    %error,
+                    attempt = attempts,
+                    "the probe navigation was not answered; the network service is not serving yet"
+                );
+            }
+        }
+        let now = std::time::Instant::now();
+        let window_deadline = now.checked_add(PROBE_ATTEMPT_WINDOW).unwrap_or(now);
+        loop {
+            if served.load(Ordering::SeqCst) > before {
+                return Ok(());
+            }
+            let now = std::time::Instant::now();
+            if now >= window_deadline || now >= budget_deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if std::time::Instant::now() >= budget_deadline {
+            return Err(CoreError::NavigationFailed(format!(
+                "{NETWORK_PROBE_FAILED}: no request reached the probe server at {url} within {PROBE_BUDGET:?} ({attempts} attempts)"
+            )));
+        }
+        tokio::time::sleep(PROBE_RETRY_PAUSE).await;
+    }
+}
+
+/// Wait until the probe target is really gone.
+///
+/// The event is what the page-target tracker consumes, and the listing is
+/// what a caller would see: a tab that is still listed when launch returns is
+/// state the caller inherits (`browser_tabs` counted it).
+async fn wait_for_probe_target_gone(
+    client: &Arc<CdpClient>,
+    destroyed: &mut tokio::sync::broadcast::Receiver<flashbrowse_cdp::EventEnvelope>,
+    probe_target_id: &str,
+) {
+    let started = std::time::Instant::now();
+    let deadline = started
+        .checked_add(PROBE_TEARDOWN_BUDGET)
+        .unwrap_or(started);
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, destroyed.recv()).await {
+            Ok(Ok(envelope))
+                if envelope.params.get("targetId").and_then(Value::as_str)
+                    == Some(probe_target_id) =>
+            {
+                break;
+            }
+            Ok(Ok(_)) => continue,
+            Ok(Err(_)) | Err(_) => break,
+        }
+    }
+    loop {
+        match target::get_targets(client).await {
+            Ok(listing) => {
+                if !listing
+                    .target_infos
+                    .iter()
+                    .any(|info| info.target_id == probe_target_id)
+                {
+                    return;
+                }
+            }
+            // An unreadable listing is not a reason to hold the launch back.
+            Err(_) => return,
+        }
+        if std::time::Instant::now() >= deadline {
+            tracing::warn!(
+                target: "flashbrowse_core::session",
+                probe_target_id,
+                "the network probe target was still listed after the teardown budget"
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 impl CdpSession {
     /// Launch Chromium, attach, apply stealth + network filtering.
     pub async fn launch(config: SessionConfig) -> Result<Self, CoreError> {
         flashbrowse_cdp::runtime::run(Self::launch_inner(config)).await?
     }
 
+    /// Launch once, and once more if the browser's network service did not
+    /// answer a probe.
+    ///
+    /// A browser Flashbrowse launched is ours to replace; an attached one is
+    /// not, so a probe failure there is reported as it is. Only a probe
+    /// failure is retried: every other launch error is returned unchanged.
     async fn launch_inner(config: SessionConfig) -> Result<Self, CoreError> {
+        let owns_browser = config.cdp_url.is_none();
+        let mut attempt: u32 = 0;
+        loop {
+            match Self::launch_once(config.clone()).await {
+                Ok(session) => return Ok(session),
+                Err(CoreError::NavigationFailed(message))
+                    if owns_browser
+                        && attempt == 0
+                        && message.starts_with(NETWORK_PROBE_FAILED) =>
+                {
+                    tracing::warn!(
+                        target: "flashbrowse_core::session",
+                        %message,
+                        "the browser's network service did not serve a request; relaunching once"
+                    );
+                    attempt = attempt.saturating_add(1);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    async fn launch_once(config: SessionConfig) -> Result<Self, CoreError> {
         config.validate_engine()?;
         if let Some(endpoint) = config.cdp_url.as_deref() {
             let ws_url = flashbrowse_cdp::protocol::browser::resolve_websocket_url_with_tls(
@@ -113,6 +386,9 @@ impl CdpSession {
                     t.target_id
                 ))
             })?;
+        // The browser answered, which proves the target can execute, not that
+        // its network service can serve. See `verify_network_service`.
+        verify_network_service(&client, &session_id, &t.target_id).await?;
         let download_dir = download_directory(&config);
         std::fs::create_dir_all(&download_dir).map_err(|error| {
             CoreError::NavigationFailed(format!("cannot create download directory: {error}"))
