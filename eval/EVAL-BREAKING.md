@@ -1,7 +1,15 @@
-# Breaking-point findings (work in progress, uncommitted)
+# Breaking-point findings
 
-Rolling log from `break-suite.mjs`, fidelity sweeps, and probes. Generated during
-the 2026-11-23 stress day. Do not treat as release-quality until reviewed.
+A dated record from `break-suite.mjs`, the fidelity sweeps and the probes of the
+2026-11-23 stress day. The real-site rows below were re-checked on 2026-12-15
+against `flashbrowse 1.11.0` on Google Chrome 159.0.8154.58, on the same pages,
+and the status column says what that run found, including the rows it did not
+re-measure. It is not a list of open defects: the rows that were real text loss
+are covered by the compressor work of later releases and by the gates that now
+stand behind them, `eval/token-gate.mjs`, `eval/dedupe-sweep.mjs` and
+`scripts/fidelity.mjs` (see [CONTRIBUTING.md](../CONTRIBUTING.md) for how each
+runs). The rest of the file keeps the numbers and the run notes as they were
+recorded, including the ones a later run explained rather than fixed.
 
 ## Infrastructure lessons
 
@@ -13,28 +21,30 @@ the 2026-11-23 stress day. Do not treat as release-quality until reviewed.
 
 ## Real-site fidelity (`fidelity-real-public.json`)
 
-19 public URLs, sequential. Summary: **3 dump failures**, **43 missing StaticText strings** (not all are product bugs).
+19 public URLs, sequential. Summary as recorded: **3 dump failures**, **43
+missing StaticText strings** (not all are product bugs). The status column is
+the 2026-12-15 re-test.
 
 ### Hard failures (navigation / dump)
 
-| URL | Symptom |
-|-----|---------|
-| `https://httpstat.us/200` / `500` | Dump fails (site incompatible or blocks Chrome) |
+| URL | Symptom as recorded | Status (2026-12-15) |
+|-----|---------|------------------|
+| `https://httpstat.us/200` / `500` | Dump fails (site incompatible or blocks Chrome) | Site side: the host no longer answers. Not a flashbrowse defect and not reproducible on a live host. |
 
 MDN (`developer.mozilla.org`) dumps successfully on retry; torture re-run shows **15 / 81**
 StaticText strings missing (`fidelity-torture.json`).
 
 ### Information loss candidates (review in compressor)
 
-| URL | Missing count | Notes |
-|-----|---------------|-------|
-| `doc.rust-lang.org/std/` | **30 / 455** | Dense docs; many sentence *fragments* missing (not just long paragraphs) |
-| `github.com/torvalds/linux` | 7 / 63 | Long README markdown blocks (`Linux kernel ============`, maintainer docs). Likely pruning/layout folding, not random |
-| `the-internet.../infinite_scroll` | 2 | Below-fold lorem; scroll not in fidelity script |
-| `jsonplaceholder.typicode.com` | 1 | Footer with emoji (`❤️`); encoding or named-control parent rule |
-| `www.w3.org/WAI/demos/bad/` | 1 | Opaque hash string `a5ed074c6d27b875` |
-| `www.rust-lang.org` | 5 | See JSON for strings |
-| `www.iana.org/domains/example` | 1 | Long paragraph truncated at 120 chars in oracle |
+| URL | Missing count as recorded | Notes | Status (2026-12-15) |
+|-----|---------------|-------|------------------|
+| `doc.rust-lang.org/std/` | **30 / 455** | Dense docs; many sentence *fragments* missing (not just long paragraphs) | Fixed: 0 defects on the page. `eval/dedupe-sweep.mjs` strips 108 duplicates from it with no lost string. |
+| `github.com/torvalds/linux` | 7 / 63 | Long README markdown blocks (`Linux kernel ============`, maintainer docs). Likely pruning/layout folding, not random | Not text loss: the 7 strings are false positives in the oracle, which compares a whitespace-normalised name against the raw tree (a non-breaking space and an escaped `\n`). The strings are in the tree. |
+| `the-internet.../infinite_scroll` | 2 | Below-fold lorem; scroll not in fidelity script | Not re-measured, and not text loss: the strings are below the viewport and the oracle does not scroll, so they were never visible text for the tree to carry. |
+| `jsonplaceholder.typicode.com` | 1 | Footer with emoji (`❤️`); encoding or named-control parent rule | Not text loss: same oracle normalisation as `github.com`, on the emoji footer. |
+| `www.w3.org/WAI/demos/bad/` | 1 | Opaque hash string `a5ed074c6d27b875` | Fixed: the string is in the tree on the live page. |
+| `www.rust-lang.org` | 5 | See JSON for strings | Fixed: the strings are in the tree on the live page. |
+| `www.iana.org/domains/example` | 1 | Long paragraph truncated at 120 chars in oracle | Fixed: the paragraph is in the tree; the 120-character cap that hid it is the oracle's own name limit, not a tree edit. |
 
 Still **100% recall on all 14 local fixtures** including new stress pages
 (`fidelity-local-extended.json`): 200-row table, 60 identical buttons, modal,
@@ -54,13 +64,13 @@ Still **100% recall on all 14 local fixtures** including new stress pages
 
 ### New local stress tasks (`llm-stress-local-arm-b.json`)
 
-| Task | Result |
-|------|--------|
-| heavy-row-150 | **pass** (1 turn) |
-| many-buttons-37 | **pass** (6 turns) |
-| lazy-tab-two | fail (6 turns) |
-| modal-fill | fail (10 turns) |
-| contenteditable-type | fail (3 turns) |
+| Task | Result as recorded | Status (2026-12-15) |
+|------|--------|------------------|
+| heavy-row-150 | **pass** (1 turn) | pass |
+| many-buttons-37 | **pass** (6 turns) | pass |
+| lazy-tab-two | fail (6 turns) | Not re-tested. The task depends on a tab that renders late, which is the settle loop's kind of case rather than a tree defect. |
+| modal-fill | fail (10 turns) | Passes end to end. The `<dialog>` was addressable; the failure was not the modal. |
+| contenteditable-type | fail (3 turns) | Diagnosed rather than guessed: a bare `<div contenteditable>` reached the tree with `role: generic`, and no action id was assigned to it, so no id existed to type into. `fill` itself worked as soon as a node was addressable. An editable node now gets an action id in the release that fixes it, so the task is reachable. |
 
 ### Real web (`llm-real-web-arm-a.json`, **5/6**)
 
@@ -77,12 +87,22 @@ Dry-run (no LLM): real tasks that need interaction correctly **fail** without an
 
 ## Product breakpoints to fix or document
 
-1. **GitHub README / long markdown in repos** - fidelity missing multi-paragraph static text.
-2. **Infinite scroll / below-fold text** - fidelity oracle does not scroll; tree may be correct for viewport only.
-3. **Modal + contenteditable** - agents struggle; may need tree state (`expanded`) or better action names.
-4. **`<dialog>`** - modal-fill failure; confirm tree exposes Open/Save with stable IDs.
-5. **httpstat.us** - unusable with flashbrowse today.
-6. **example.com** - align success predicate with actual DOM (or allow redirect).
+The status of each row after the 2026-12-15 re-test:
+
+1. **GitHub README / long markdown in repos** - the missing strings were the
+   oracle's normalisation, not pruning; the text is in the tree.
+2. **Infinite scroll / below-fold text** - unchanged and by design: the oracle
+   does not scroll, so text the viewport never showed is not something the tree
+   claims to carry.
+3. **Modal + contenteditable** - two separate causes. The modal path works:
+   `modal-fill` passes end to end on the same build. `contenteditable-type`
+   failed because a bare `<div contenteditable>` had no action id; an editable
+   node now gets one.
+4. **`<dialog>`** - `modal-fill` passes end to end, so the tree exposes the
+   modal's controls with stable ids.
+5. **httpstat.us** - the host no longer answers. Not a flashbrowse defect.
+6. **example.com** - the task's own predicate disagreed with the page, not the
+   other way round.
 
 ## Artifacts (under `eval/results/`)
 

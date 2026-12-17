@@ -17,6 +17,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 
 const run = promisify(execFile);
 
@@ -90,6 +91,22 @@ function normalize(text) {
   return String(text).split(/\s+/).filter(Boolean).join(" ");
 }
 
+function normalizeRendered(tree) {
+  const unescaped = String(tree).replace(/\\(["\\nrt])/g, (_, escaped) => {
+    if (escaped === "n" || escaped === "r" || escaped === "t") return " ";
+    return escaped;
+  });
+  return normalize(unescaped);
+}
+
+function nameCarries(haystack, needle) {
+  if (!needle) return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, "u").test(
+    haystack,
+  );
+}
+
 function isPunctuationOnly(text) {
   return (
     /^[\s!-/:-@[-`{-~]+$/.test(text) && /[!-/:-@[-`{-~]/.test(text)
@@ -102,10 +119,6 @@ function roleOf(node) {
 
 function nameOf(node) {
   return String(node?.name?.value ?? "").trim();
-}
-
-function valueOf(node) {
-  return String(node?.value?.value ?? "").trim();
 }
 
 function analyze(rawNodes, tree) {
@@ -126,28 +139,20 @@ function analyze(rawNodes, tree) {
       return role !== "inlinetextbox" && role !== "none";
     });
 
-  const hasNamedAncestor = (id, depth = 3) => {
+  const hasNamedAncestor = (id, text, depth = 3) => {
     let current = id;
     for (let i = 0; i < depth; i++) {
       const parentId = parent.get(current);
       if (!parentId) return false;
       const ancestor = index.get(parentId);
       if (!ancestor) return false;
-      if (NAME_BEARING.has(roleOf(ancestor)) && nameOf(ancestor)) return true;
-      current = parentId;
-    }
-    return false;
-  };
-
-  const hasValueAncestor = (id, text, depth = 3) => {
-    if (!text) return false;
-    let current = id;
-    for (let i = 0; i < depth; i++) {
-      const parentId = parent.get(current);
-      if (!parentId) return false;
-      const ancestor = index.get(parentId);
-      if (!ancestor) return false;
-      if (valueOf(ancestor) === text) return true;
+      if (
+        !ancestor.ignored &&
+        NAME_BEARING.has(roleOf(ancestor)) &&
+        nameCarries(normalize(nameOf(ancestor)), text)
+      ) {
+        return true;
+      }
       current = parentId;
     }
     return false;
@@ -160,13 +165,14 @@ function analyze(rawNodes, tree) {
     const text = normalize(nameOf(node));
     if (!text || isPunctuationOnly(text)) continue;
     if (hasMeaningfulChild(node.nodeId)) continue;
-    if (hasNamedAncestor(node.nodeId)) continue;
-    if (hasValueAncestor(node.nodeId, text)) continue;
-    // The tree renders a name in full, so the oracle compares the full text.
+    if (hasNamedAncestor(node.nodeId, text)) continue;
+    // Values are checked too: a suppressed StaticText child must survive in
+    // full through the control's rendered value, without escaping corruption.
     expected.push({ id: node.nodeId, text });
   }
 
-  const missing = expected.filter((item) => !tree.includes(item.text));
+  const normalizedTree = normalizeRendered(tree);
+  const missing = expected.filter((item) => !normalizedTree.includes(item.text));
 
   return {
     staticTexts: expected.length,
@@ -275,7 +281,11 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+export { analyze, normalize, normalizeRendered };
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

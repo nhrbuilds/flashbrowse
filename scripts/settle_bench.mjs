@@ -6,9 +6,9 @@
  * fixtures, one page at a time and one tool call at a time. For every open it
  * records:
  *   - wall-clock latency of the MCP call
- *   - SHA-256 of the returned tree (the determinism evidence: two strategies
- *     that accept the same page must return byte-identical trees)
- *   - tree character count and estimated tokens
+ *   - SHA-256 of the returned tree with session-scoped action IDs normalized
+ *     (the determinism evidence: intentional ID block growth is not page churn)
+ *   - tree character count and estimated tokens, measured before normalization
  *   - the settle breakdown the core writes into metrics.jsonl
  *
  * The server runs with an isolated `XDG_CACHE_HOME` and a fresh metrics file,
@@ -48,6 +48,7 @@ import {
 import { extname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { stabilitySha } from "./stability.mjs";
 
 function parseArgs(argv) {
   const runTag = `${Date.now()}-${process.pid}`;
@@ -420,7 +421,7 @@ for (const page of pages) {
       error,
       chars: tree.length,
       tokens: Math.ceil(tree.length / 4),
-      sha: tree ? sha(tree) : null,
+      sha: tree ? stabilitySha(tree) : null,
     };
     runs.push(run);
     openOrder.push({ page: page.name, ...run });
