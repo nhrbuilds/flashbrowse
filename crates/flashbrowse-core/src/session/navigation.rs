@@ -52,6 +52,28 @@ impl CdpSession {
         ),
         CoreError,
     > {
+        self.open_with_raw_snapshot_attempt(url, true).await
+    }
+
+    /// One attempt at opening `url`.
+    ///
+    /// `allow_reissue` permits exactly one re-issue of the navigation when the
+    /// first one demonstrably never left the browser: the deadline expired
+    /// with no commit, no lifecycle event for our loader, and no network
+    /// request since the navigation was sent. Re-issuing then is idempotent
+    /// (nothing was sent), not a blind retry: a request or a lifecycle event
+    /// cancels it.
+    async fn open_with_raw_snapshot_attempt(
+        &mut self,
+        url: &str,
+        allow_reissue: bool,
+    ) -> Result<
+        (
+            String,
+            Vec<flashbrowse_cdp::protocol::accessibility::AXNode>,
+        ),
+        CoreError,
+    > {
         // A local file is refused unless the caller opted in. The refusal
         // happens before the navigation, so nothing is opened and nothing
         // is left half-loaded.
@@ -75,8 +97,17 @@ impl CdpSession {
         // commit event for THIS navigation arrives, the DOM, the readyState
         // and the AX tree all still belong to the previous page, so observing
         // them would look like a page that changed the instant it loaded.
-        let mut lifecycle_rx = self.client.events().subscribe("Page.lifecycleEvent");
+        // Envelopes, not raw params: a lifecycle event is only this
+        // navigation's if it comes from this session and names this loader.
+        // Cross-site frames are separate targets with their own sessions, and
+        // the emitter forwards every session's events to every subscriber, so
+        // an unfiltered stream mixes several navigations together.
+        let mut lifecycle_rx = self
+            .client
+            .events()
+            .subscribe_envelopes("Page.lifecycleEvent");
         let t_nav = std::time::Instant::now();
+        let requests_before = self.net.requests();
         let nav = page::navigate(&self.client, &self.session_id, url).await?;
         // A navigation that failed at the network layer reports the reason
         // here. Reporting it now is what keeps an offline session from
@@ -193,12 +224,16 @@ impl CdpSession {
         // call timeout we already allow elsewhere (15s).
         let deadline = {
             let now = tokio::time::Instant::now();
-            now.checked_add(Duration::from_millis(15000)).unwrap_or(now)
+            now.checked_add(self.timeouts.open).unwrap_or(now)
         };
         // Poll more often without shortening the evidence window. Every
         // acceptance still requires a stable AX fingerprint and full quiet
         // interval.
         let tick_ms: u64 = 100;
+        // The quiet window the last poll asked for, so the nap below can
+        // stop when the window is about to elapse instead of overshooting
+        // it by up to a whole tick.
+        let mut quiet_hint_ms = QUIET_MS_STATIC;
         let prefetch_lead_ms: u64 = 150;
         let mut last_change = tokio::time::Instant::now();
         let mut prev_dom = (0u64, 0u64);
@@ -208,6 +243,22 @@ impl CdpSession {
         // Same-document navigations carry no `loaderId`; the current document
         // is the right one from the start.
         let mut nav_committed = nav_loader.is_none();
+        // The document the session was showing before this navigation. Until
+        // the URL moves away from it nothing has committed, so the loop is
+        // still polling the previous page rather than the requested one.
+        let before_href = before_identity.url.clone().unwrap_or_default();
+        let mut observed_href = before_href.clone();
+        let mut saw_new_document = before_href.is_empty();
+        // Evidence for the failure message. A settle that expires has to say
+        // which phase it was in (fixture, commit, AX), because "did not reach
+        // a stable tree" alone cannot tell a slow server from a frame that
+        // never became ready.
+        let mut poll_errors = 0u64;
+        let mut last_ready_state = String::new();
+        let mut last_tree_same = false;
+        let mut last_lifecycle: Option<String> = None;
+        let mut last_foreign_lifecycle: Option<String> = None;
+        let mut foreign_lifecycle = 0u64;
         // Defensive fallback: a page whose commit event never arrives must not
         // hang the settle. After this, the loop trusts its own readyState and
         // DOM checks as before.
@@ -239,12 +290,18 @@ impl CdpSession {
             // Wait for this navigation's document to commit before observing
             // anything. Any event with the matching loaderId means the new
             // document is now the one being polled.
-            while let Ok(ev) = lifecycle_rx.try_recv() {
-                let matches = match nav_loader.as_deref() {
-                    Some(loader) => ev.get("loaderId").and_then(|v| v.as_str()) == Some(loader),
-                    None => true,
-                };
-                if matches && !nav_committed {
+            while let Ok(env) = lifecycle_rx.try_recv() {
+                let ev = &env.params;
+                let name = ev.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                let loader = ev.get("loaderId").and_then(|v| v.as_str());
+                let own_session = env.session_id.as_deref() == Some(self.session_id.as_str());
+                if !crate::session::lifecycle_belongs(own_session, loader, nav_loader.as_deref()) {
+                    foreign_lifecycle = foreign_lifecycle.saturating_add(1);
+                    last_foreign_lifecycle = Some(format!("{name} {loader:?}"));
+                    continue;
+                }
+                last_lifecycle = Some(format!("{name} {loader:?}"));
+                if !nav_committed {
                     nav_committed = true;
                     // The quiet window starts at commit: time spent before the
                     // new document existed must not count as stillness.
@@ -269,9 +326,13 @@ impl CdpSession {
             // tick before the first observation. Fetching immediately after
             // commit samples a pre-population tree, which then reads as a
             // change at the end of the quiet window and costs a second full
-            // window. The tick is what keeps the settle at one window.
+            // window. Once a tree is in hand the tick is only a ceiling: the
+            // nap is what is left of the quiet window, so the confirming
+            // fetch lands when the window elapses instead of a tick later.
+            // Neither the window nor the acceptance test changes.
             let t_sleep = std::time::Instant::now();
-            tokio::time::sleep(Duration::from_millis(tick_ms)).await;
+            let nap_ms = settle_nap_ms(raw_ax_nodes, quiet_hint_ms, last_change.elapsed(), tick_ms);
+            tokio::time::sleep(Duration::from_millis(nap_ms)).await;
             sleep_ms = sleep_ms.saturating_add(t_sleep.elapsed().as_millis() as u64);
 
             // (1) cheap change detection: is the document still moving?
@@ -292,8 +353,23 @@ impl CdpSession {
             } else {
                 format!("{SETTLE_DOM_STATS_JS} + '|false'")
             };
-            if let Ok(cheap) =
-                runtime::evaluate(&self.client, &self.session_id, &cheap_expression).await
+            // The document this poll is about, appended once for every branch
+            // so the failure can say whether the requested document ever
+            // became the one being observed.
+            let cheap_expression = format!("{cheap_expression} + '|' + location.href");
+            let cheap =
+                match runtime::evaluate(&self.client, &self.session_id, &cheap_expression).await {
+                    Ok(cheap) => cheap,
+                    Err(error) => {
+                        poll_errors = poll_errors.saturating_add(1);
+                        tracing::debug!(
+                            target: "flashbrowse_core::session",
+                            %error,
+                            "the settle poll failed"
+                        );
+                        continue;
+                    }
+                };
             {
                 if let Some(Value::String(s)) = cheap.result.value.as_ref() {
                     let mut it = s.split('|');
@@ -311,6 +387,15 @@ impl CdpSession {
                             .next()
                             .and_then(|v| v.parse::<f64>().ok())
                             .map(|ms| ms.max(0.0) as u64);
+                        while it.next().is_some() {}
+                    }
+                    if let Some(href) = it.next() {
+                        if !href.is_empty() && href != observed_href {
+                            observed_href = href.to_string();
+                            if !saw_new_document && observed_href != before_href {
+                                saw_new_document = true;
+                            }
+                        }
                     }
                 }
             }
@@ -318,6 +403,7 @@ impl CdpSession {
             // "loading" = the document is still streaming; "interactive" = the
             // DOM is parsed but subresources (JS bundles!) are still coming;
             // "complete" = the browser considers the page fully loaded.
+            last_ready_state = ready_state.clone();
             let page_complete = ready_state.eq_ignore_ascii_case("complete");
             let parsed = !ready_state.eq_ignore_ascii_case("loading");
             if !parsed {
@@ -360,6 +446,7 @@ impl CdpSession {
                 last_change.elapsed() >= Duration::from_millis(legacy_quiet_ms);
             let candidate_quiet_enough =
                 last_change.elapsed() >= Duration::from_millis(candidate_quiet_ms);
+            quiet_hint_ms = legacy_quiet_ms.max(candidate_quiet_ms);
 
             // (2) the AX tree must not be obviously empty while the DOM
             // already has content.
@@ -503,6 +590,7 @@ impl CdpSession {
                 mutation_would_delay_candidate =
                     mutation_quiet_ms.map(|quiet| quiet < candidate_quiet_ms);
             }
+            last_tree_same = same;
             if !same {
                 // The tree still moves - restart the quiet window.
                 last_change = tokio::time::Instant::now();
@@ -544,10 +632,37 @@ impl CdpSession {
                 mutation_would_delay_candidate,
             });
             self.invalidate_tree();
-            return Err(CoreError::NavigationFailed(format!(
-                "page did not reach a stable accessibility tree within 15 seconds: {}",
-                self.url
-            )));
+            let evidence = format!(
+                "{} (committed: {saw_new_document}, observed: {observed_href}, loader: {nav_loader:?}, last_lifecycle: {last_lifecycle:?}, foreign_lifecycle: {foreign_lifecycle} (last: {last_foreign_lifecycle:?}), exit: {exit_reason}, predicate: {}, readyState: {last_ready_state}, ax_complete: {ax_complete}, tree_unchanged: {last_tree_same}, pending_frames: {}, iterations: {iterations}, ax_fetches: {ax_fetches}, poll_errors: {poll_errors}, raw nodes: {raw_ax_nodes}, semantic nodes: {})",
+                self.url,
+                settle_predicate(saw_new_document, ax_complete, raw_ax_nodes as u64, last_tree_same),
+                frame_sessions.len(),
+                nodes.len()
+            );
+            let requests_since_navigate = self.net.requests().saturating_sub(requests_before);
+            if should_reissue(
+                allow_reissue,
+                saw_new_document,
+                last_lifecycle.as_deref(),
+                requests_since_navigate,
+            ) {
+                tracing::warn!(
+                    target: "flashbrowse_core::session",
+                    url,
+                    loader = ?nav_loader,
+                    "the navigation never reached the network or the browser; re-issuing it once"
+                );
+                let outcome = Box::pin(self.open_with_raw_snapshot_attempt(url, false)).await;
+                return outcome.map_err(|error| match error {
+                    CoreError::NavigationFailed(message) => CoreError::NavigationFailed(format!(
+                        "{message}\nthe attempt before the re-issue: {evidence}"
+                    )),
+                    other => other,
+                });
+            }
+            return Err(CoreError::NavigationFailed(
+                crate::session::settle_timeout_message(self.timeouts, &evidence),
+            ));
         }
         let accepted_raw_nodes;
         if let Some(snapshot) = legacy_snapshot {
@@ -655,6 +770,7 @@ impl CdpSession {
             &mut self.document_keyer,
             self.driver.as_ref(),
             &self.url,
+            crate::tree::highest_local_id(&nodes),
         )
         .await?;
         shift_tree_into_block(
@@ -907,5 +1023,90 @@ impl CdpSession {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+}
+
+/// Whether a settle that expired may re-issue its navigation once.
+///
+/// Only when nothing was sent: no new document committed, no lifecycle event
+/// for our loader arrived, and the session's network tracker saw no request
+/// since the navigation was issued. In that case the browser dropped the
+/// navigation before it did anything, so sending it again is idempotent. A
+/// request or a lifecycle event means the navigation is live and a second one
+/// would race it, so it is never re-issued then.
+pub(crate) fn should_reissue(
+    allow_reissue: bool,
+    saw_new_document: bool,
+    last_lifecycle: Option<&str>,
+    requests_since_navigate: u64,
+) -> bool {
+    allow_reissue && !saw_new_document && last_lifecycle.is_none() && requests_since_navigate == 0
+}
+
+/// How long the settle loop naps before it looks again.
+///
+/// Before the first tree a full tick gives the document, and Chromium's
+/// accessibility tree, time to populate. After that the tick is only a
+/// ceiling: the window is the evidence the loop needs, so the nap is what is
+/// left of it, and the confirming fetch lands when the window elapses
+/// instead of a whole tick later. The nap is never zero, so a loop that is
+/// already past its window still yields to the runtime.
+fn settle_nap_ms(raw_ax_nodes: usize, quiet_hint_ms: u64, elapsed: Duration, tick_ms: u64) -> u64 {
+    if raw_ax_nodes == 0 {
+        return tick_ms;
+    }
+    let remaining =
+        quiet_hint_ms.saturating_sub(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+    remaining.clamp(1, tick_ms)
+}
+
+#[cfg(test)]
+mod settle_nap_tests {
+    use super::{settle_nap_ms, should_reissue};
+    use std::time::Duration;
+
+    #[test]
+    fn before_the_first_tree_the_nap_is_a_full_tick() {
+        assert_eq!(settle_nap_ms(0, 1200, Duration::from_millis(0), 100), 100);
+    }
+
+    #[test]
+    fn inside_the_window_the_nap_is_a_tick() {
+        assert_eq!(
+            settle_nap_ms(40, 1200, Duration::from_millis(300), 100),
+            100
+        );
+    }
+
+    #[test]
+    fn near_the_end_of_the_window_only_the_remainder_is_spent() {
+        // The old loop always spent a whole tick here, which is where the
+        // 100 to 150 ms of overshoot per open came from.
+        assert_eq!(
+            settle_nap_ms(40, 1200, Duration::from_millis(1150), 100),
+            50
+        );
+    }
+
+    #[test]
+    fn a_window_that_has_alapsed_still_yields() {
+        assert_eq!(settle_nap_ms(40, 250, Duration::from_millis(250), 100), 1);
+        assert_eq!(settle_nap_ms(40, 250, Duration::from_millis(900), 100), 1);
+    }
+
+    /// The re-issue is only for a navigation that provably never left the
+    /// browser, and only once.
+    #[test]
+    fn a_dropped_navigation_is_reissued_once_and_nothing_else_is() {
+        // Dropped: no commit, no lifecycle event, no request.
+        assert!(should_reissue(true, false, None, 0));
+        // A request was sent: the navigation is live, never re-issue.
+        assert!(!should_reissue(true, false, None, 1));
+        // A lifecycle event arrived: the browser is working on it.
+        assert!(!should_reissue(true, false, Some("init Some(\"L1\")"), 0));
+        // The document committed.
+        assert!(!should_reissue(true, true, None, 0));
+        // Already re-issued once.
+        assert!(!should_reissue(false, false, None, 0));
     }
 }

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use flashbrowse_cdp::protocol::{dom, runtime};
+use flashbrowse_cdp::protocol::dom;
 
 use crate::tree::formatter::{render_nested_with_options, render_with_options};
 use crate::tree::snapshot::{GeometryMap, NodeBox, SnapshotMeta, SnapshotOptions};
@@ -90,6 +90,14 @@ impl CdpSession {
     }
 
     /// Measure one actionable node.
+    ///
+    /// The box is the axis-aligned box of all four corners of the border
+    /// quad. Two corners would be enough for an upright element, but a
+    /// parent's `transform: scale` or `rotate` turns the quad, and the two
+    /// corners then describe a box that is not where the element is drawn.
+    /// Chrome's quad is already in the coordinates of the page, transformed
+    /// like the drawing, so min/max over the corners is the box the page
+    /// shows.
     async fn geometry_for(
         &self,
         action_id: u32,
@@ -98,22 +106,25 @@ impl CdpSession {
     ) -> Option<(u32, NodeBox)> {
         let backend = *map.get(&action_id)?;
         let (dom_sid, owner, out_of_process) = self.frame_for_action(action_id);
-        // A CSS transform is not part of the box model: a rotated element
-        // keeps its untransformed quad, so a box taken from it is not where
-        // the element is, and a click at that box misses. The page's own rect
-        // accounts for the transform.
-        if let Some(node_box) = self.transformed_box(&dom_sid, owner, backend).await {
-            return Some((action_id, node_box));
-        }
         let response = dom::get_box_model(&self.client, &dom_sid, backend)
             .await
             .ok()?;
-        let quad = response.model.border.as_slice();
-        let [x1, y1, x2, .., y4] = quad else {
+        let quad = if response.model.border.len() >= 8 {
+            &response.model.border
+        } else {
+            &response.model.content
+        };
+        let [x1, y1, x2, y2, x3, y3, x4, y4, ..] = quad.as_slice() else {
             return None;
         };
-        let width = x2 - x1;
-        let height = y4 - y1;
+        let xs = [*x1, *x2, *x3, *x4];
+        let ys = [*y1, *y2, *y3, *y4];
+        let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
+        let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let min_y = ys.into_iter().fold(f64::INFINITY, f64::min);
+        let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let width = max_x - min_x;
+        let height = max_y - min_y;
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return None;
         }
@@ -127,48 +138,12 @@ impl CdpSession {
         Some((
             action_id,
             NodeBox {
-                x: x1 + ox,
-                y: y1 + oy,
+                x: min_x + ox,
+                y: min_y + oy,
                 width,
                 height,
             },
         ))
-    }
-
-    /// The box of an element that carries a CSS transform, or `None` when it
-    /// carries none.
-    ///
-    /// `getBoundingClientRect` reports the axis-aligned box of the element as
-    /// it is drawn, which is what a coordinate click needs. The rect is in
-    /// the coordinates of the frame the element lives in, so the offset of
-    /// that frame is added.
-    async fn transformed_box(
-        &self,
-        dom_sid: &str,
-        owner: Option<i64>,
-        backend: i64,
-    ) -> Option<NodeBox> {
-        let resolved = dom::resolve_node(&self.client, dom_sid, backend)
-            .await
-            .ok()?;
-        let object_id = resolved.object.object_id?;
-        let script = "function() { const view = this.ownerDocument && this.ownerDocument.defaultView; const style = view ? view.getComputedStyle(this) : null; if (!style || !style.transform || style.transform === 'none') return null; const r = this.getBoundingClientRect(); return JSON.stringify([r.left, r.top, r.width, r.height]); }";
-        let response =
-            runtime::call_function_on(&self.client, dom_sid, &object_id, script, Vec::new())
-                .await
-                .ok()?;
-        let text = response.result.value.as_ref()?.as_str()?;
-        let rect: [f64; 4] = serde_json::from_str(text).ok()?;
-        if !(rect[2] > 0.0 && rect[3] > 0.0) {
-            return None;
-        }
-        let (ox, oy) = self.frame_offset(owner).await;
-        Some(NodeBox {
-            x: rect[0] + ox,
-            y: rect[1] + oy,
-            width: rect[2],
-            height: rect[3],
-        })
     }
 }
 
@@ -185,33 +160,42 @@ impl BidiSession {
         let total = ids.len();
         let capped = total.min(crate::tree::snapshot::MAX_GEOMETRY_BOXES);
         let mut missing = total.saturating_sub(capped);
+        ids.truncate(capped);
+        let mut backends: Vec<i64> = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            match map.get(&id) {
+                Some(&backend) => backends.push(backend),
+                None => missing = missing.saturating_add(1),
+            }
+        }
+        // One round trip per browsing context instead of one per element:
+        // a page with 500 actionable nodes paid 500 sequential calls.
+        let rects = self.driver.resolve_backend_rects_batch(&backends).await;
         let mut out = GeometryMap::new();
-        for &id in ids.iter().take(capped) {
+        for &id in &ids {
             let Some(&backend) = map.get(&id) else {
-                missing = missing.saturating_add(1);
                 continue;
             };
-            match self
-                .driver
-                .resolve_backend_rect_without_scrolling(backend)
-                .await
-            {
-                Ok((_center_x, _center_y, left, top, width, height)) => {
-                    if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
-                        out.insert(
-                            id,
-                            NodeBox {
-                                x: left,
-                                y: top,
-                                width,
-                                height,
-                            },
-                        );
-                    } else {
-                        missing = missing.saturating_add(1);
-                    }
+            match rects.get(&backend) {
+                Some(&(left, top, width, height))
+                    if left.is_finite()
+                        && top.is_finite()
+                        && width.is_finite()
+                        && height.is_finite()
+                        && width > 0.0
+                        && height > 0.0 =>
+                {
+                    out.insert(
+                        id,
+                        NodeBox {
+                            x: left,
+                            y: top,
+                            width,
+                            height,
+                        },
+                    );
                 }
-                Err(_) => {
+                _ => {
                     missing = missing.saturating_add(1);
                 }
             }
@@ -262,7 +246,7 @@ impl BidiSession {
         } else {
             (None, 0)
         };
-        render_snapshot_text(
+        let (mut text, mut meta) = render_snapshot_text(
             &self.title,
             &self.url,
             nodes,
@@ -270,7 +254,18 @@ impl BidiSession {
             geometry.as_ref(),
             missing,
             nested,
-        )
+        );
+        // Content the in-page walk could not read is part of what this render
+        // left out, so the meta counts it and the text says it. Chromium reads
+        // its whole tree, so these counts are always zero there.
+        let (omitted, omitted_text) = self.depth_omitted;
+        if omitted > 0 || omitted_text > 0 {
+            meta.truncated = true;
+            meta.omitted_nodes = meta.omitted_nodes.saturating_add(omitted);
+            meta.omitted_text_nodes = meta.omitted_text_nodes.saturating_add(omitted_text);
+            text.push_str(&crate::session::bidi::depth_note(self.depth_omitted));
+        }
+        (text, meta)
     }
 }
 

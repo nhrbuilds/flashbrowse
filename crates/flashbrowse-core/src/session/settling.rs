@@ -11,6 +11,10 @@ pub(super) struct NetActivity {
     /// Timestamp (ms) when the current batch of requests started - tells a
     /// slow API call (must wait) from a hung socket (must not stall).
     started_at_ms: Arc<AtomicU64>,
+    /// Monotonic count of requests this session ever started. It is not reset
+    /// with the batch, so a caller takes a baseline before a navigation and
+    /// asks whether anything arrived since.
+    requests: Arc<AtomicU64>,
 }
 
 /// A request in flight for longer than this is considered hung (e.g. a
@@ -23,6 +27,7 @@ impl NetActivity {
             inflight: Arc::new(AtomicUsize::new(0)),
             last_activity_ms: Arc::new(AtomicU64::new(0)),
             started_at_ms: Arc::new(AtomicU64::new(0)),
+            requests: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -36,10 +41,16 @@ impl NetActivity {
     }
 
     fn start(&self) {
+        self.requests.fetch_add(1, Ordering::Relaxed);
         if self.inflight.fetch_add(1, Ordering::Relaxed) == 0 {
             self.started_at_ms.store(now_ms(), Ordering::Relaxed);
         }
         self.touch();
+    }
+
+    /// How many requests this session started since it launched.
+    pub(super) fn requests(&self) -> u64 {
+        self.requests.load(Ordering::Relaxed)
     }
 
     fn finish(&self) {

@@ -197,7 +197,11 @@ pub const ELEMENT_STATE_JS: &str = r#"function(a) {
   try {
     const cs = getComputedStyle(el);
     pointerEventsNone = cs.pointerEvents === 'none';
-    notRendered = cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0';
+    // `opacity: 0` is not in here: it keeps the box and the hit testing, and
+    // a zero-opacity input is how a custom checkbox or radio is built. The
+    // browser still delivers clicks to it, so refusing it refused a valid
+    // control. `elementFromPoint` below is the authoritative answer.
+    notRendered = cs.display === 'none' || cs.visibility === 'hidden';
     const rect = el.getBoundingClientRect();
     zeroSize = rect.width <= 0 || rect.height <= 0;
     offScreen = rect.bottom <= 0 || rect.right <= 0 || rect.top >= window.innerHeight || rect.left >= window.innerWidth;

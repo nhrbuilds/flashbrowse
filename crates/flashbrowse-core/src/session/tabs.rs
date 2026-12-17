@@ -135,6 +135,34 @@ impl CdpSession {
         take_popup_from_tracker(&self.popups, opener_id, existing)
     }
 
+    /// The page targets this session has seen, from target events.
+    ///
+    /// This is the pre-action tab snapshot for popup detection: a clone of
+    /// the tracker instead of a `Target.getTargets` round trip. An empty
+    /// set means the session has seen no events for the tabs it inherited
+    /// (a fresh attach), and the caller seeds it from one listing.
+    pub fn known_page_targets(&self) -> std::collections::HashSet<String> {
+        self.page_targets
+            .lock()
+            .map(|list| list.iter().map(|t| t.target_id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Merge a tab listing into the page target tracker.
+    pub fn seed_page_targets(&mut self, tabs: Vec<target::TargetInfo>) {
+        seed_page_targets(&self.page_targets, tabs);
+    }
+
+    /// The newest page target of `opener_id` the pre-action snapshot did
+    /// not have, from the target event tracker (never consuming it).
+    pub fn newest_known_popup_for(
+        &self,
+        opener_id: &str,
+        existing: &std::collections::HashSet<String>,
+    ) -> Option<target::TargetInfo> {
+        newest_known_popup(&self.page_targets, opener_id, existing)
+    }
+
     pub async fn select_tab(
         &mut self,
         target_id: &str,

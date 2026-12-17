@@ -478,3 +478,55 @@ mod popup_tracker_tests {
         assert!(take_popup_from_tracker(&tracker, "opener2", &existing).is_some());
     }
 }
+
+/// A scale lengthens every deadline and nothing else, so the only thing a
+/// slow host changes is how long the same evidence is waited for.
+#[test]
+fn timeout_scale_only_ever_lengthens_a_deadline() {
+    use super::Timeouts;
+    let production = Timeouts::PRODUCTION;
+    assert_eq!(production.open, std::time::Duration::from_secs(15));
+    assert_eq!(Timeouts::scaled(1), production);
+    assert_eq!(Timeouts::scaled(0), production);
+    let scaled = Timeouts::scaled(4);
+    assert_eq!(scaled.open, production.open.saturating_mul(4));
+    assert_eq!(scaled.call, production.call.saturating_mul(4));
+    assert_eq!(scaled.connect, production.connect.saturating_mul(4));
+    assert!(scaled.open > production.open);
+    assert!(scaled.call > production.call);
+    assert!(scaled.connect > production.connect);
+    assert_eq!(scaled.transport().call, scaled.call);
+    assert_eq!(scaled.transport().connect, scaled.connect);
+}
+
+/// The settle error names the deadline that expired, so a scaled run never
+/// reports the production wait it did not perform.
+#[test]
+fn settle_timeout_message_reports_the_deadline_that_expired() {
+    use super::{settle_timeout_message, Timeouts};
+    assert_eq!(
+        settle_timeout_message(Timeouts::PRODUCTION, "https://example.com"),
+        "page did not reach a stable accessibility tree within 15 seconds: https://example.com"
+    );
+    assert_eq!(
+        settle_timeout_message(Timeouts::scaled(4), "https://example.com"),
+        "page did not reach a stable accessibility tree within 60 seconds: https://example.com"
+    );
+}
+
+/// A lifecycle event from another session or another loader is not this
+/// navigation's, and the settle must ignore it.
+#[test]
+fn a_foreign_lifecycle_event_is_not_accepted() {
+    use super::lifecycle_belongs;
+    let ours = Some("LOADER-A");
+    // The navigation's own event.
+    assert!(lifecycle_belongs(true, ours, ours));
+    // A cross-site frame's session shares the stream, with its own loader.
+    assert!(!lifecycle_belongs(false, Some("LOADER-B"), ours));
+    // Same session, another loader: a different navigation.
+    assert!(!lifecycle_belongs(true, Some("LOADER-B"), ours));
+    // A same-document navigation has no loader, so the session decides.
+    assert!(lifecycle_belongs(true, Some("ANY"), None));
+    assert!(!lifecycle_belongs(false, Some("ANY"), None));
+}

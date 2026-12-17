@@ -290,16 +290,18 @@ impl BidiSession {
         ids.sort_unstable();
         let omitted = ids.len().saturating_sub(crate::marks::MAX_MARK_BOXES);
         ids.truncate(crate::marks::MAX_MARK_BOXES);
+        let backends: Vec<i64> = ids
+            .iter()
+            .filter_map(|id| self.action_map.get(id).copied())
+            .collect();
+        // One round trip per browsing context for the whole set of boxes.
+        let rects = self.driver.resolve_backend_rects_batch(&backends).await;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(backend) = self.action_map.get(&id).copied() else {
                 continue;
             };
-            let Ok((_, _, left, top, width, height)) = self
-                .driver
-                .resolve_backend_rect_without_scrolling(backend)
-                .await
-            else {
+            let Some(&(left, top, width, height)) = rects.get(&backend) else {
                 continue;
             };
             if !width.is_finite() || !height.is_finite() || width < 0.5 || height < 0.5 {

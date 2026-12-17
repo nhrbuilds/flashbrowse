@@ -19,6 +19,44 @@ use crate::CoreError;
 
 const BIDI_AX_SCRIPT: &str = include_str!("bidi_ax.js");
 
+/// Rectangle of a frame owner, in its parent frame's coordinates.
+///
+/// The border and padding are added because the child document starts inside
+/// them.
+const FRAME_OFFSET_JS: &str = r#"function(el) {
+  if (!el || !el.isConnected) return { ok: false };
+  const r = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
+  const left = r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
+  const top = r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
+  return { ok: r.width > 0 && r.height > 0, left, top };
+}"#;
+
+/// The same, with the frame owner scrolled into view first.
+const FRAME_OFFSET_SCROLLED_JS: &str = r#"function(el) {
+  if (!el || !el.isConnected) return { ok: false };
+  try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }); } catch (_) {}
+  const r = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
+  const left = r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
+  const top = r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
+  return { ok: r.width > 0 && r.height > 0, left, top };
+}"#;
+
+/// Rectangles of many elements of one document, as `[left, top, width,
+/// height]` in that document's coordinates and `null` for one that is gone.
+///
+/// A `getBoundingClientRect` per element is one page-side call for the whole
+/// list instead of one round trip for each.
+const BATCH_RECTS_JS: &str = r#"function(els) {
+  if (!els) return [];
+  return els.map((el) => {
+    if (!el || !el.isConnected) return null;
+    const r = el.getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height];
+  });
+}"#;
+
 /// The accessibility script, with an optional CSS selector.
 ///
 /// The selector makes the walk report every element that matches it, so a
@@ -478,24 +516,9 @@ impl BiDiDriver {
                 &self.client,
                 &owner.parent_context,
                 if scroll {
-                    r#"function(el) {
-                      if (!el || !el.isConnected) return { ok: false };
-                      try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }); } catch (_) {}
-                      const r = el.getBoundingClientRect();
-                      const cs = getComputedStyle(el);
-                      const left = r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
-                      const top = r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
-                      return { ok: r.width > 0 && r.height > 0, left, top };
-                    }"#
+                    FRAME_OFFSET_SCROLLED_JS
                 } else {
-                    r#"function(el) {
-                      if (!el || !el.isConnected) return { ok: false };
-                      const r = el.getBoundingClientRect();
-                      const cs = getComputedStyle(el);
-                      const left = r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
-                      const top = r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
-                      return { ok: r.width > 0 && r.height > 0, left, top };
-                    }"#
+                    FRAME_OFFSET_JS
                 },
                 vec![serde_json::json!({ "sharedId": owner.shared_id })],
                 false,
@@ -573,6 +596,105 @@ impl BiDiDriver {
         let size: ViewportSize = serde_json::from_value(value)?;
         Ok((size.width, size.height))
     }
+
+    /// The offset every element of a context inherits from the frames it
+    /// lives in: the border box of each frame owner, added up to the top.
+    ///
+    /// One element of the context pays for the walk, and every element of
+    /// the same context reuses the answer: an element's position inside its
+    /// own frame does not change the frames around it.
+    async fn frame_chain_offset(&self, context_id: &str) -> Result<(f64, f64), CoreError> {
+        let (mut left, mut top) = (0.0, 0.0);
+        let mut current_context = context_id.to_string();
+        while let Some(owner) = self.frame_owner(&current_context)? {
+            let frame_rect = script::call_function(
+                &self.client,
+                &owner.parent_context,
+                FRAME_OFFSET_JS,
+                vec![serde_json::json!({ "sharedId": owner.shared_id })],
+                false,
+            )
+            .await?;
+            let offset: RectResult = serde_json::from_value(frame_rect.value)?;
+            if !offset.ok {
+                return Err(CoreError::NoBoxModel(0));
+            }
+            left += offset.left;
+            top += offset.top;
+            current_context = owner.parent_context;
+        }
+        Ok((left, top))
+    }
+
+    /// Measure many elements at once, with one round trip per browsing
+    /// context instead of one per element.
+    ///
+    /// The rectangles describe the page as it is right now: nothing is
+    /// scrolled into view. A backend id whose element is gone, hidden or has
+    /// a zero-sized box is absent from the result, the same way
+    /// [`Self::resolve_backend_rect_without_scrolling`] reports it.
+    pub async fn resolve_backend_rects_batch(
+        &self,
+        backend_ids: &[i64],
+    ) -> HashMap<i64, (f64, f64, f64, f64)> {
+        let mut out = HashMap::new();
+        if backend_ids.is_empty() {
+            return out;
+        }
+        let mut by_context: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+        for &backend_id in backend_ids {
+            let Ok(target) = self.action_target(backend_id) else {
+                continue;
+            };
+            by_context
+                .entry(target.context_id)
+                .or_default()
+                .push((backend_id, target.shared_id));
+        }
+        for (context_id, entries) in by_context {
+            let elements: Vec<Value> = entries
+                .iter()
+                .map(|(_, shared_id)| serde_json::json!({ "sharedId": shared_id }))
+                .collect();
+            let argument = serde_json::json!({ "type": "array", "value": elements });
+            let Ok(result) = script::call_function(
+                &self.client,
+                &context_id,
+                BATCH_RECTS_JS,
+                vec![argument],
+                false,
+            )
+            .await
+            else {
+                continue;
+            };
+            let Ok(rows) = serde_json::from_value::<Vec<Option<[f64; 4]>>>(result.value) else {
+                continue;
+            };
+            // A frame chain that cannot be measured leaves every element of
+            // the context without a trustworthy position, so none is
+            // reported: a box in the wrong coordinate space is worse than a
+            // missing one.
+            let Ok((offset_left, offset_top)) = self.frame_chain_offset(&context_id).await else {
+                continue;
+            };
+            for ((backend_id, _), row) in entries.iter().zip(rows) {
+                let Some(rect) = row else {
+                    continue;
+                };
+                out.insert(
+                    *backend_id,
+                    (
+                        rect[0] + offset_left,
+                        rect[1] + offset_top,
+                        rect[2],
+                        rect[3],
+                    ),
+                );
+            }
+        }
+        out
+    }
 }
 
 #[async_trait]
@@ -597,6 +719,10 @@ impl BrowserDriver for BiDiDriver {
         let ctx = self.current_context()?;
         let res = script::evaluate(&self.client, &ctx, expression, true).await?;
         Ok(res.value)
+    }
+
+    async fn last_omitted_nodes(&self) -> (usize, usize) {
+        BiDiDriver::last_omitted_nodes(self)
     }
 
     async fn get_full_ax_tree(&self) -> Result<Vec<AXNode>, CoreError> {
@@ -931,18 +1057,19 @@ impl BrowserDriver for BiDiDriver {
             frame_node.child_ids.extend(child_ids.iter().cloned());
         }
 
-        // The selector matches of the top context: the count covers every
-        // element of the document that matches, the backend ids cover the
-        // ones that are also actionable.
+        // The selector matches of every context the tree carries: a selector
+        // is a query over the page, and an element inside a frame is part of
+        // the page. Reading only the top context made `target(selector)`
+        // answer "no element matches" for an element an iframe showed, and
+        // hid a cross-frame ambiguity that Chrome reports.
         let mut selector_matches = SelectorMatches::default();
         if pending_selector.is_some() {
-            if let Some(top) = visible_snapshots
-                .iter()
-                .find(|snapshot| snapshot.parent_context.is_none())
-            {
-                selector_matches.count = top.selector_match_count;
-                for local in &top.selector_matched_backend_ids {
-                    if let Some((global_id, _)) = top.target_ids.get(local) {
+            for snapshot in &visible_snapshots {
+                selector_matches.count = selector_matches
+                    .count
+                    .saturating_add(snapshot.selector_match_count);
+                for local in &snapshot.selector_matched_backend_ids {
+                    if let Some((global_id, _)) = snapshot.target_ids.get(local) {
                         selector_matches.backend_ids.push(*global_id);
                     }
                 }
@@ -1000,5 +1127,61 @@ impl BrowserDriver for BiDiDriver {
         let data =
             browsing_context::capture_screenshot(&self.client, &ctx, origin, box_clip).await?;
         Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod bidi_ax_script_tests {
+    use super::BIDI_AX_SCRIPT;
+
+    /// The script with its line endings folded. The assertions below quote
+    /// whole lines, and a checkout that wrote CRLF must not fail them: the
+    /// script's text is what is under test, not the checkout's newlines.
+    fn script_text() -> String {
+        BIDI_AX_SCRIPT.replace("\r\n", "\n")
+    }
+
+    /// The script substitutes the selector placeholder and nothing else.
+    #[test]
+    fn selector_placeholder_is_the_only_substitution() {
+        let script = super::bidi_ax_script(Some("#go"));
+        assert!(script.contains("#go"));
+        assert!(!script.contains("__FLASHBROWSE_SELECTOR__"));
+        let plain = super::bidi_ax_script(None);
+        assert!(plain.contains("const SELECTOR = null;"));
+    }
+
+    /// The depth limit the tree reports has to be the one the walk enforces,
+    /// and a cut at that limit has to count the text it removed. The note the
+    /// session prints is built from these two counters, so a counter that is
+    /// never incremented would make the tree state zero and read as complete.
+    #[test]
+    fn the_depth_limit_counts_both_nodes_and_text() {
+        assert!(
+            script_text().contains("const MAX_AX_DEPTH = 100;"),
+            "the depth limit moved; the omission note must state the real one"
+        );
+        assert!(
+            script_text().contains("omittedTextNodes += counted.textCarriers;"),
+            "a depth-limit cut must count the text it removed"
+        );
+        assert!(
+            script_text().contains("omittedNodes: omittedNodes"),
+            "the walk must report what it left out"
+        );
+    }
+
+    /// Tag names are matched in their namespace form. An SVG element's
+    /// `tagName` is lowercase, so a skip set of uppercase names let
+    /// `<svg><style>` print its CSS rules as page text.
+    #[test]
+    fn skip_tags_match_svg_namespace_names() {
+        let script = script_text();
+        assert!(script.contains(r#"const tagOf = (el) => (el && el.localName) || "";"#));
+        assert!(script.contains(
+            r#"const SKIP_TAGS = new Set([
+    "script", "style", "noscript", "template", "head", "meta", "link", "base",
+  ]);"#
+        ));
     }
 }

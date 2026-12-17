@@ -235,7 +235,14 @@ async fn stress_parallel_sessions_x5() {
     for (s, _len) in sessions {
         s.shutdown().await;
     }
-    assert!(elapsed.as_secs() < 30, "parallel 5 too slow: {elapsed:?}");
+    // The claim this test makes is that five sessions can be launched and
+    // opened at once, not that a shared runner is fast: the same five launches
+    // take seconds on a warm Linux box and tens of seconds on a two core
+    // runner, where the five browsers contend for the same cores. The cap is a
+    // hang guard, generous enough that no plausible runner hits it and tight
+    // enough that a session that never opens fails this test instead of the
+    // job's timeout.
+    assert!(elapsed.as_secs() < 180, "parallel 5 too slow: {elapsed:?}");
 }
 
 /// Real pages used by the token test, with content that only the real page

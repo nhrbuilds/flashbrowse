@@ -11,9 +11,31 @@ const SELECT_ALL_CHORD: &str = "Meta+a";
 #[cfg(not(target_os = "macos"))]
 const SELECT_ALL_CHORD: &str = "Control+a";
 
+/// What the tree says about the content the in-page walk did not read
+/// because the page nests deeper than it reads.
+///
+/// Chromium returns its whole accessibility tree in one call, so this note
+/// only ever appears on a page read through the Firefox DOM walk. A tree
+/// that is missing content says how much: the caller must never be handed a
+/// partial tree that reads as complete.
+pub(in crate::session) fn depth_note(omitted: (usize, usize)) -> String {
+    let (nodes, text_nodes) = omitted;
+    if nodes == 0 && text_nodes == 0 {
+        return String::new();
+    }
+    format!(
+        "\n[flashbrowse: {nodes} node(s) are not in this tree: the page nests deeper than the Firefox accessibility walk reads, and {text_nodes} of them carry visible text]\n"
+    )
+}
+
 impl BidiSession {
     pub(in crate::session) async fn raw_ax_nodes(&self) -> Result<Vec<AXNode>, CoreError> {
         self.driver.get_full_ax_tree().await
+    }
+
+    /// Remember what the walk just left out, so a re-render can report it.
+    pub(super) fn record_depth_omission(&mut self) {
+        self.depth_omitted = self.driver.last_omitted_nodes();
     }
 
     pub(in crate::session) async fn evaluate(&self, expression: &str) -> Result<Value, CoreError> {
@@ -31,31 +53,48 @@ impl BidiSession {
         let raw = match self.driver.get_full_ax_tree().await {
             Ok(raw) => raw,
             Err(error) => {
+                self.depth_omitted = (0, 0);
                 self.invalidate_tree();
                 return Err(error);
             }
         };
+        self.record_depth_omission();
         let (mut nodes, mut map) = compress(&raw);
         // Every document has its own block of action IDs, so an ID from an
         // earlier document cannot resolve to an element of this one.
-        let (_, offset) = document_block(
+        let block = document_block(
             &mut self.action_space,
             &mut self.document_keyer,
             &self.driver,
             &self.url,
+            crate::tree::highest_local_id(&nodes),
         )
-        .await?;
-        shift_tree_into_block(
+        .await;
+        let (_, offset) = match block {
+            Ok(block) => block,
+            Err(error) => {
+                // The action map of the previous document is still installed,
+                // and its ids now name elements this tree does not have.
+                self.invalidate_tree();
+                return Err(error);
+            }
+        };
+        if let Err(error) = shift_tree_into_block(
             &mut self.action_space,
             offset,
             &mut nodes,
             &mut map,
             &mut HashMap::new(),
-        )?;
+        ) {
+            self.invalidate_tree();
+            return Err(error);
+        }
         let rendered = render_nested(&self.title, &self.url, &nodes);
         self.action_labels = build_action_labels(&nodes);
         self.last_nodes = nodes;
         self.action_map = map;
+        let mut rendered = rendered;
+        rendered.push_str(&depth_note(self.depth_omitted));
         self.last_tree = rendered.clone();
         Ok(rendered)
     }
@@ -658,5 +697,36 @@ impl BidiSession {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod depth_note_tests {
+    use super::depth_note;
+
+    /// A complete tree says nothing extra.
+    #[test]
+    fn a_complete_tree_has_no_note() {
+        assert_eq!(depth_note((0, 0)), "");
+    }
+
+    /// A truncated tree states both counts, so a caller can tell how much of
+    /// the page is missing and how much of it was visible text.
+    #[test]
+    fn a_truncated_tree_states_what_it_left_out() {
+        let note = depth_note((7, 3));
+        assert!(note.contains("7 node(s) are not in this tree"), "{note}");
+        assert!(note.contains("3 of them carry visible text"), "{note}");
+        assert!(note.starts_with("\n[flashbrowse:"), "{note}");
+        assert!(note.ends_with("]\n"), "{note}");
+    }
+
+    /// A page whose cut only removed wrappers still says so: the count of
+    /// omitted nodes is not zero even when no text was lost.
+    #[test]
+    fn a_cut_without_visible_text_is_still_reported() {
+        let note = depth_note((4, 0));
+        assert!(note.contains("4 node(s) are not in this tree"), "{note}");
+        assert!(note.contains("0 of them carry visible text"), "{note}");
     }
 }

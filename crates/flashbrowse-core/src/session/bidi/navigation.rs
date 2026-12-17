@@ -89,8 +89,19 @@ impl BidiSession {
 
         self.net.reset();
         let t_nav = std::time::Instant::now();
-        let nav = match browsing_context::navigate(&self.client, &self.context_id, url, "complete")
-            .await
+        // The navigate budget is the 30s `NAVIGATE_TIMEOUT`, but a loaded
+        // runner needs the deadline the existing scale path already moves
+        // (`FLASHBROWSE_TEST_TIMEOUT_SCALE`): `max` keeps production at 30s
+        // and lets a test host raise it without changing what is accepted.
+        let navigate_budget = browsing_context::NAVIGATE_TIMEOUT.max(self.timeouts.open);
+        let nav = match browsing_context::navigate_with_timeout(
+            &self.client,
+            &self.context_id,
+            url,
+            "complete",
+            navigate_budget,
+        )
+        .await
         {
             Ok(n) => n,
             Err(err) => {
@@ -134,7 +145,7 @@ impl BidiSession {
         const QUIET_MS_SMALL_TREE: u64 = 1200;
         let deadline = {
             let now = tokio::time::Instant::now();
-            now.checked_add(Duration::from_millis(15000)).unwrap_or(now)
+            now.checked_add(self.timeouts.open).unwrap_or(now)
         };
         let tick_ms: u64 = 100;
         let mut last_change = tokio::time::Instant::now();
@@ -294,10 +305,9 @@ impl BidiSession {
                 mutation_would_delay_candidate: None,
             });
             self.invalidate_tree();
-            return Err(CoreError::NavigationFailed(format!(
-                "page did not reach a stable accessibility tree within 15 seconds: {}",
-                self.url
-            )));
+            return Err(CoreError::NavigationFailed(
+                crate::session::settle_timeout_message(self.timeouts, &self.url),
+            ));
         }
 
         if nodes.is_empty() && !crate::session::is_about_blank(url) {
@@ -347,6 +357,7 @@ impl BidiSession {
             &mut self.document_keyer,
             &self.driver,
             &self.url,
+            crate::tree::highest_local_id(&nodes),
         )
         .await?;
         shift_tree_into_block(
@@ -357,7 +368,11 @@ impl BidiSession {
             &mut HashMap::new(),
         )?;
         let t_render = std::time::Instant::now();
+        self.record_depth_omission();
         let mut rendered = render_nested(&self.title, &self.url, &nodes);
+        // The walk reports what its depth limit left out, so the tree says so
+        // instead of reading as complete.
+        rendered.push_str(&depth_note(self.depth_omitted));
         if nodes.is_empty() {
             // The document is empty on purpose. The tree says so, so an
             // agent does not read the empty tree as a broken extraction.

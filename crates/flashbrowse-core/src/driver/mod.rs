@@ -41,13 +41,43 @@ pub(crate) const MAX_CHILD_FRAMES: usize = 32;
 ///
 /// The count is every element of the document that matches the selector,
 /// including the ones the walk prunes as hidden. The backend ids are the
-/// matches that are also actionable.
+/// matches that are also actionable, each with the session it was found in.
 #[derive(Debug, Clone, Default)]
 pub struct SelectorMatches {
     /// How many elements match the selector.
     pub count: usize,
     /// The backend ids of the matching elements that are actionable.
     pub backend_ids: Vec<i64>,
+    /// The session each backend id of `backend_ids` was found in, by index.
+    ///
+    /// A backend node id is only unique inside its own CDP session: an
+    /// out-of-process frame numbers its nodes in its own space, so the same
+    /// number can name a different element of the main frame. Empty for a
+    /// driver whose ids are unique across the whole session (Firefox), where
+    /// the session carries no information.
+    pub sessions: Vec<Option<String>>,
+}
+
+impl SelectorMatches {
+    /// Record a match and the session it was found in.
+    pub fn push_match(&mut self, session_id: Option<&str>, backend_node_id: i64) {
+        self.backend_ids.push(backend_node_id);
+        self.sessions.push(session_id.map(str::to_string));
+    }
+
+    /// Every recorded match with the session it was found in.
+    pub fn with_sessions(&self) -> impl Iterator<Item = (Option<&str>, i64)> + '_ {
+        self.backend_ids
+            .iter()
+            .enumerate()
+            .map(move |(index, backend)| {
+                let session = self
+                    .sessions
+                    .get(index)
+                    .and_then(|session| session.as_deref());
+                (session, *backend)
+            })
+    }
 }
 
 /// CDP session and parent `<iframe>` owner handle for a child frame.
@@ -186,7 +216,10 @@ impl BrowserDriver for CdpDriver {
     }
 
     async fn last_omitted_nodes(&self) -> (usize, usize) {
-        CdpDriver::last_omitted_nodes(self).await
+        // Chromium reads its whole accessibility tree in one call, so there
+        // is no depth limit to state. (Delegating to a same-named method here
+        // would call this very function again.)
+        (0, 0)
     }
     async fn capture_screenshot(&self, full_page: bool) -> Result<String, CoreError> {
         CdpDriver::capture_screenshot(self, full_page).await

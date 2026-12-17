@@ -8,7 +8,7 @@ use flashbrowse_cdp::protocol::target::TargetInfo;
 
 use crate::session::targeting::{
     choose_locator, first_verified, node_for_action, resolve_role_name, resolve_selector_matches,
-    LocatorInfo, ResolvedTarget, Target,
+    section_node, LocatorInfo, ResolvedTarget, Target,
 };
 use crate::tree::search::{search_tree, SearchOptions, SearchResults};
 
@@ -36,12 +36,14 @@ impl EngineSession {
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
                 target_identity: None,
+                section_identity: None,
             }),
             BrowserEngine::Firefox => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(BidiSession::launch(config).await?)),
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
                 target_identity: None,
+                section_identity: None,
             }),
         }
     }
@@ -71,6 +73,7 @@ impl EngineSession {
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
                 target_identity: None,
+                section_identity: None,
             }),
             BrowserEngine::Firefox => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(
@@ -80,6 +83,7 @@ impl EngineSession {
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
                 target_identity: None,
+                section_identity: None,
             }),
         }
     }
@@ -98,6 +102,7 @@ impl EngineSession {
             snapshot_options: SnapshotOptions::default(),
             snapshot_meta: SnapshotMeta::default(),
             target_identity: None,
+            section_identity: None,
         })
     }
 
@@ -113,12 +118,14 @@ impl EngineSession {
                 snapshot_options: self.snapshot_options,
                 snapshot_meta: SnapshotMeta::default(),
                 target_identity: None,
+                section_identity: None,
             }),
             SessionBackend::Bidi(s) => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(s.create_isolated_context(config).await?)),
                 snapshot_options: self.snapshot_options,
                 snapshot_meta: SnapshotMeta::default(),
                 target_identity: None,
+                section_identity: None,
             }),
         }
     }
@@ -197,6 +204,11 @@ impl EngineSession {
         }
     }
 
+    /// Whether a one-based structural section handle exists in this tree.
+    pub fn section_exists(&self, section: u32) -> bool {
+        section_node(self.last_nodes(), section).is_some()
+    }
+
     /// Resolve a target to exactly one element of the current tree.
     ///
     /// A selector and a role and a name are resolved against a fresh tree,
@@ -242,7 +254,14 @@ impl EngineSession {
             }
             Target::RoleName { role, name, exact } => {
                 self.rebuild_tree().await?;
-                let resolved = resolve_role_name(self.last_nodes(), role, name, *exact);
+                let resolved = resolve_role_name(
+                    self.last_nodes(),
+                    role,
+                    name,
+                    *exact,
+                    self.action_sessions(),
+                    self.main_session_id(),
+                );
                 match resolved {
                     Ok(resolved) => Ok(resolved),
                     Err(error) => {
@@ -277,8 +296,14 @@ impl EngineSession {
         }
         if let Some(node) = node_for_action(self.last_nodes(), action_id) {
             let pair = format!("role={}[name={:?}]", node.role, node.name);
-            if let Ok(resolved) = resolve_role_name(self.last_nodes(), &node.role, &node.name, true)
-            {
+            if let Ok(resolved) = resolve_role_name(
+                self.last_nodes(),
+                &node.role,
+                &node.name,
+                true,
+                self.action_sessions(),
+                self.main_session_id(),
+            ) {
                 if resolved.action_id == action_id {
                     return Ok(LocatorInfo {
                         locator: pair,
@@ -386,6 +411,21 @@ impl EngineSession {
         self.snapshot_meta
     }
 
+    fn default_snapshot_meta(&self) -> SnapshotMeta {
+        match &self.backend {
+            SessionBackend::Cdp(_) => SnapshotMeta::default(),
+            SessionBackend::Bidi(s) => {
+                let (omitted_nodes, omitted_text_nodes) = s.depth_omitted;
+                SnapshotMeta {
+                    truncated: omitted_nodes > 0 || omitted_text_nodes > 0,
+                    omitted_nodes,
+                    omitted_text_nodes,
+                    ..SnapshotMeta::default()
+                }
+            }
+        }
+    }
+
     /// Render a tree that the caller compressed itself, with the snapshot
     /// options. Used by the CLI dump path, which compresses its own nodes.
     pub async fn render_nodes_with_options(
@@ -424,6 +464,14 @@ impl EngineSession {
             }
             None => None,
         };
+        self.section_identity = match self.snapshot_options.section {
+            Some(handle) => section_node(self.last_nodes(), handle).map(|node| SectionIdentity {
+                handle,
+                role: node.role.clone(),
+                name: node.name.clone(),
+            }),
+            None => None,
+        };
     }
 
     /// Apply the snapshot options to a tree that came back from an operation
@@ -439,7 +487,7 @@ impl EngineSession {
         let identity = self.target_identity.take();
         let options = self.snapshot_options;
         if options.is_default() {
-            self.snapshot_meta = SnapshotMeta::default();
+            self.snapshot_meta = self.default_snapshot_meta();
             return Ok(tree);
         }
         let (text, meta) = match &self.backend {
@@ -453,6 +501,67 @@ impl EngineSession {
             }
         };
         self.snapshot_meta = meta;
+        let section_identity = self.section_identity.take();
+        if let Some(handle) = options.section {
+            // A handle names the same region only for as long as the tree
+            // keeps its shape. A page that gained or lost a landmark renames
+            // it, and a section the action removed is gone. Either way the
+            // caller asked for a region of the page the action produced, so
+            // the honest answer is the whole page and the fact stated, not a
+            // success with no tree in it.
+            let now = section_node(self.last_nodes(), handle);
+            let recycled = match (&section_identity, now) {
+                (Some(before), Some(node)) => node.role != before.role || node.name != before.name,
+                _ => false,
+            };
+            if meta.target_missing || recycled {
+                let unscoped = SnapshotOptions {
+                    target: None,
+                    section: None,
+                    ..options
+                };
+                let (full, full_meta) = match &self.backend {
+                    SessionBackend::Cdp(s) => {
+                        s.render_snapshot(&s.last_nodes, &s.action_map, &unscoped, true)
+                            .await
+                    }
+                    SessionBackend::Bidi(s) => {
+                        s.render_snapshot(&s.last_nodes, &s.action_map, &unscoped, true)
+                            .await
+                    }
+                };
+                self.snapshot_meta = full_meta;
+                let note = match (meta.target_missing, &section_identity) {
+                    (true, _) => format!(
+                        "\n\n[flashbrowse: the action changed the page and section s{handle} is \
+                         no longer in the tree, so nothing is scoped. The action itself ran to \
+                         completion. The tree above is the whole page.]"
+                    ),
+                    (false, Some(before)) => format!(
+                        "\n\n[flashbrowse: section s{handle} named {} \"{}\" before this action and \
+                         names something else now. Handles are positional, so nothing is scoped. \
+                         The action itself ran to completion. The tree above is the whole page.]",
+                        before.role, before.name
+                    ),
+                    (false, None) => format!(
+                        "\n\n[flashbrowse: section s{handle} was not in the tree before this \
+                         action, so nothing is scoped. The action itself ran to completion. The \
+                         tree above is the whole page.]"
+                    ),
+                };
+                let text = format!("{full}{note}");
+                match &mut self.backend {
+                    SessionBackend::Cdp(s) => s.last_tree = text.clone(),
+                    SessionBackend::Bidi(s) => s.last_tree = text.clone(),
+                }
+                return Ok(text);
+            }
+            match &mut self.backend {
+                SessionBackend::Cdp(s) => s.last_tree = text.clone(),
+                SessionBackend::Bidi(s) => s.last_tree = text.clone(),
+            }
+            return Ok(text);
+        }
         let Some(target) = options.target else {
             match &mut self.backend {
                 SessionBackend::Cdp(s) => s.last_tree = text.clone(),
@@ -524,7 +633,7 @@ impl EngineSession {
     async fn finish_tree(&mut self, tree: String) -> Result<String, CoreError> {
         let options = self.snapshot_options;
         if options.is_default() {
-            self.snapshot_meta = SnapshotMeta::default();
+            self.snapshot_meta = self.default_snapshot_meta();
             return Ok(tree);
         }
         let (text, meta) = match &self.backend {
@@ -544,6 +653,11 @@ impl EngineSession {
         if meta.target_missing {
             if let Some(target) = options.target {
                 return Err(CoreError::ActionNotFound(target));
+            }
+            if let Some(section) = options.section {
+                return Err(CoreError::TargetNotFound {
+                    query: format!("s{section}"),
+                });
             }
         }
         match &mut self.backend {
@@ -770,6 +884,58 @@ impl EngineSession {
             SessionBackend::Bidi(s) => s.rebuild_tree().await,
         }?;
         self.finish_tree(tree).await
+    }
+
+    /// The identity of the document the session is on, as a session file can
+    /// store it.
+    ///
+    /// A later process compares the document it attaches to against this
+    /// hint: the same identity is a document that already had its settle
+    /// window, a different one (a popup, a new tab, a reload) waits in full.
+    pub async fn document_identity_hint(&self) -> super::DocumentIdentityHint {
+        let identity = match &self.backend {
+            SessionBackend::Cdp(s) => {
+                navigation_identity::DocumentIdentity::read(s.driver.as_ref()).await
+            }
+            SessionBackend::Bidi(s) => navigation_identity::DocumentIdentity::read(&s.driver).await,
+        };
+        super::DocumentIdentityHint {
+            time_origin: identity.time_origin,
+            url: identity.url,
+        }
+    }
+
+    /// The page targets this session has seen, from target events.
+    ///
+    /// The pre-action tab snapshot for popup detection: a clone of the
+    /// tracker instead of a `Target.getTargets` round trip. An empty set
+    /// means the session has seen no events for the tabs it inherited, and
+    /// the caller seeds the tracker from one listing.
+    pub fn known_page_targets(&self) -> std::collections::HashSet<String> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.known_page_targets(),
+            SessionBackend::Bidi(_) => std::collections::HashSet::new(),
+        }
+    }
+
+    /// Merge a tab listing into the page target tracker.
+    pub fn seed_page_targets(&mut self, tabs: Vec<TargetInfo>) {
+        if let SessionBackend::Cdp(s) = &mut self.backend {
+            s.seed_page_targets(tabs);
+        }
+    }
+
+    /// The newest page target of `opener_id` the pre-action snapshot did
+    /// not have, from the target event tracker (never consuming it).
+    pub fn newest_known_popup_for(
+        &self,
+        opener_id: &str,
+        existing: &std::collections::HashSet<String>,
+    ) -> Option<TargetInfo> {
+        match &self.backend {
+            SessionBackend::Cdp(s) => s.newest_known_popup_for(opener_id, existing),
+            SessionBackend::Bidi(_) => None,
+        }
     }
 
     /// The action ID space of the session, as it has to survive a process

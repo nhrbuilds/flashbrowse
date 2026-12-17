@@ -82,6 +82,24 @@ pub struct LocatorCandidate {
     pub same_element: bool,
 }
 
+/// Every child frame of a frame tree, at every depth.
+///
+/// The tree of a document names its direct children, and each child names
+/// its own, so a frame inside a frame is only reachable by walking down.
+fn descendant_frames(
+    root: &flashbrowse_cdp::protocol::page::FrameTree,
+) -> Vec<flashbrowse_cdp::protocol::page::FrameInfo> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&flashbrowse_cdp::protocol::page::FrameTree> = vec![root];
+    while let Some(node) = stack.pop() {
+        for child in &node.child_frames {
+            out.push(child.frame.clone());
+            stack.push(child);
+        }
+    }
+    out
+}
+
 /// The frame an action lives in, when it is not the main one.
 fn frame_of(
     frames: Option<&HashMap<u32, FrameSession>>,
@@ -99,11 +117,40 @@ fn frame_of(
         })
 }
 
-/// The action id of a backend node id, when the tree has one.
-pub fn action_id_for_backend(map: &ActionMap, backend_node_id: i64) -> Option<u32> {
+/// The action id a selector match belongs to.
+///
+/// The backend node id alone is not enough: it is unique inside one CDP
+/// session, so the same number can name an element of the main frame and an
+/// unrelated element of an out-of-process frame. The session the match was
+/// found in has to agree with the session the action lives in, or the match
+/// is not the action and the answer is "not actionable" rather than a click
+/// on the wrong element.
+fn action_id_for_match(
+    map: &ActionMap,
+    frames: Option<&HashMap<u32, FrameSession>>,
+    main_session: &str,
+    session_id: Option<&str>,
+    backend_node_id: i64,
+) -> Option<u32> {
     map.iter()
-        .find(|(_, value)| **value == backend_node_id)
+        .find(|(action_id, backend)| {
+            **backend == backend_node_id
+                && session_id.is_none_or(|session| {
+                    let owner = frames
+                        .and_then(|frames| frames.get(action_id))
+                        .map(|frame| frame.session_id.as_str())
+                        .unwrap_or(main_session);
+                    owner == session
+                })
+        })
         .map(|(id, _)| *id)
+}
+
+/// The node a section handle starts at, if the handle is in the tree.
+pub fn section_node(nodes: &[SemanticNode], handle: u32) -> Option<&SemanticNode> {
+    crate::tree::outline::section_indices(nodes)
+        .get(handle.saturating_sub(1) as usize)
+        .and_then(|index| nodes.get(*index))
 }
 
 /// The node of an action id.
@@ -137,11 +184,17 @@ pub fn role_name_candidates<'a>(
 }
 
 /// Resolve a role and a name to exactly one node.
+///
+/// `frames` and `main_session` name the frame the resolved element lives in,
+/// when it is not the main one, so a caller can tell an element of a
+/// cross-site frame from an element of the page.
 pub fn resolve_role_name(
     nodes: &[SemanticNode],
     role: &str,
     name: &str,
     exact: bool,
+    frames: Option<&HashMap<u32, FrameSession>>,
+    main_session: &str,
 ) -> Result<ResolvedTarget, CoreError> {
     let query = format!("role {role:?} named {name:?}");
     let candidates = role_name_candidates(nodes, role, name, exact);
@@ -158,7 +211,7 @@ pub fn resolve_role_name(
                 action_id,
                 role: node.role.clone(),
                 name: node.name.clone(),
-                frame: None,
+                frame: frame_of(frames, action_id, main_session),
             })
         }
         _ => Err(CoreError::AmbiguousTarget {
@@ -201,10 +254,12 @@ pub fn resolve_selector_matches(
     match matches.count {
         0 => Err(CoreError::TargetNotFound { query }),
         1 => {
-            let Some(&backend) = matches.backend_ids.first() else {
+            let Some((session, backend)) = matches.with_sessions().next() else {
                 return Err(CoreError::TargetNotActionable { query });
             };
-            let Some(action_id) = action_id_for_backend(action_map, backend) else {
+            let Some(action_id) =
+                action_id_for_match(action_map, frames, main_session, session, backend)
+            else {
                 return Err(CoreError::TargetNotActionable { query });
             };
             let node = node_for_action(nodes, action_id);
@@ -218,8 +273,10 @@ pub fn resolve_selector_matches(
         }
         _ => {
             let mut described: Vec<String> = Vec::new();
-            for backend in &matches.backend_ids {
-                let Some(action_id) = action_id_for_backend(action_map, *backend) else {
+            for (session, backend) in matches.with_sessions() {
+                let Some(action_id) =
+                    action_id_for_match(action_map, frames, main_session, session, backend)
+                else {
                     described.push("an element that is not in the action tree".to_string());
                     continue;
                 };
@@ -282,7 +339,10 @@ pub fn first_verified(candidates: &[LocatorCandidate]) -> Option<&LocatorCandida
 /// The in-page function that collects and verifies locator candidates.
 ///
 /// The element is marked with a temporary attribute, so the check is
-/// against the element itself and not against a look-alike.
+/// against the element itself and not against a look-alike. Candidates are
+/// counted against the root the element actually lives in: a document query
+/// cannot see inside a shadow root, so an element of a shadow tree would
+/// never verify there.
 pub const LOCATOR_CANDIDATES_JS: &str = r##"function(el) {
   // Chrome calls the function with the element as "this", Firefox with the
   // element as the first argument.
@@ -299,6 +359,7 @@ pub const LOCATOR_CANDIDATES_JS: &str = r##"function(el) {
     if (value === null || value === "") return null;
     return "[" + name + "=\"" + escapeAttribute(value) + "\"]";
   };
+  const root = (el.getRootNode && el.getRootNode()) || document;
   const candidates = [];
   if (el.id) candidates.push("#" + escapeValue(el.id));
   for (const name of ["data-testid", "data-test", "data-test-id", "aria-label"]) {
@@ -334,7 +395,7 @@ pub const LOCATOR_CANDIDATES_JS: &str = r##"function(el) {
     let count = 0;
     let same = false;
     try {
-      const found = document.querySelectorAll(candidate);
+      const found = root.querySelectorAll(candidate);
       count = found.length;
       for (const element of found) {
         if (element.getAttribute(marker) === "1") { same = true; break; }
@@ -417,8 +478,7 @@ impl CdpSession {
         &self,
         selector: &str,
     ) -> Result<crate::driver::SelectorMatches, CoreError> {
-        let mut count = 0usize;
-        let mut backend_ids = Vec::new();
+        let mut matches = crate::driver::SelectorMatches::default();
         // Every frame of the last tree is searched, including the frames that
         // carry no action id: a frame inside another frame is read but cannot
         // be acted on, and a selector that matches only inside it must not be
@@ -430,63 +490,67 @@ impl CdpSession {
             }
         }
         for session_id in sessions {
-            if let Ok(root) =
-                flashbrowse_cdp::protocol::dom::get_document(&self.client, &session_id).await
-            {
-                self.matches_under(
-                    &session_id,
-                    root.root.node_id,
-                    selector,
-                    &mut count,
-                    &mut backend_ids,
-                )
+            self.matches_in_session(&session_id, selector, &mut matches)
                 .await;
-            }
-            // The frames inside this document that share its process have no
-            // session of their own, and a query on the parent document does
-            // not cross into them: a selector that matches only inside such a
-            // frame used to be answered with "no element matches the
-            // selector". A frame in another process has no content document
-            // here, so it is skipped and searched in its own session.
-            let Ok(tree) =
-                flashbrowse_cdp::protocol::page::get_frame_tree(&self.client, &session_id).await
+        }
+        Ok(matches)
+    }
+
+    /// Every element of one session that matches the selector, including the
+    /// frames that share the document's process.
+    async fn matches_in_session(
+        &self,
+        session_id: &str,
+        selector: &str,
+        out: &mut crate::driver::SelectorMatches,
+    ) {
+        if let Ok(root) =
+            flashbrowse_cdp::protocol::dom::get_document(&self.client, session_id).await
+        {
+            self.matches_under(session_id, root.root.node_id, selector, out)
+                .await;
+        }
+        // The frames inside this document that share its process have no
+        // session of their own, and a query on the parent document does not
+        // cross into them: a selector that matches only inside such a frame
+        // used to be answered with "no element matches the selector". A frame
+        // in another process has no content document here, so it is skipped
+        // and searched in its own session.
+        //
+        // The frame tree names the frames at every depth, so a frame inside a
+        // frame of this process is searched too: the walk used to stop at the
+        // children of the main frame.
+        let Ok(tree) =
+            flashbrowse_cdp::protocol::page::get_frame_tree(&self.client, session_id).await
+        else {
+            return;
+        };
+        for child in descendant_frames(&tree.frame_tree) {
+            let Ok(owner) = flashbrowse_cdp::protocol::dom::get_frame_owner(
+                &self.client,
+                session_id,
+                &child.id,
+            )
+            .await
             else {
                 continue;
             };
-            for child in &tree.frame_tree.child_frames {
-                let Ok(owner) = flashbrowse_cdp::protocol::dom::get_frame_owner(
+            let Some(owner_backend) = owner.backend_node_id else {
+                continue;
+            };
+            let Ok(Some(document)) =
+                flashbrowse_cdp::protocol::dom::describe_frame_owner_content_document(
                     &self.client,
-                    &session_id,
-                    &child.frame.id,
+                    session_id,
+                    owner_backend,
                 )
                 .await
-                else {
-                    continue;
-                };
-                let Some(owner_backend) = owner.backend_node_id else {
-                    continue;
-                };
-                let Ok(Some(document)) =
-                    flashbrowse_cdp::protocol::dom::describe_frame_owner_content_document(
-                        &self.client,
-                        &session_id,
-                        owner_backend,
-                    )
-                    .await
-                else {
-                    continue;
-                };
-                self.matches_under(
-                    &session_id,
-                    document,
-                    selector,
-                    &mut count,
-                    &mut backend_ids,
-                )
+            else {
+                continue;
+            };
+            self.matches_under(session_id, document, selector, out)
                 .await;
-            }
         }
-        Ok(crate::driver::SelectorMatches { count, backend_ids })
     }
 
     /// Every element under a node of a session that matches a selector.
@@ -495,8 +559,7 @@ impl CdpSession {
         session_id: &str,
         node_id: i64,
         selector: &str,
-        count: &mut usize,
-        backend_ids: &mut Vec<i64>,
+        out: &mut crate::driver::SelectorMatches,
     ) {
         let Ok(found) = flashbrowse_cdp::protocol::dom::query_selector_all(
             &self.client,
@@ -509,7 +572,7 @@ impl CdpSession {
             return;
         };
         for node_id in found.node_ids {
-            *count = count.saturating_add(1);
+            out.count = out.count.saturating_add(1);
             let Ok(described) =
                 flashbrowse_cdp::protocol::dom::describe_node(&self.client, session_id, node_id)
                     .await
@@ -517,7 +580,10 @@ impl CdpSession {
                 continue;
             };
             if let Some(backend) = described.node.backend_node_id {
-                backend_ids.push(backend);
+                // The session is carried with the backend id: the same
+                // number names a different element in another session, so
+                // the pair is what identifies the match.
+                out.push_match(Some(session_id), backend);
             }
         }
     }
@@ -589,5 +655,126 @@ impl BidiSession {
             .call_backend_function(backend, LOCATOR_CANDIDATES_JS, Vec::new())
             .await?;
         Ok(parse_locator_candidates(&result.value))
+    }
+}
+
+#[cfg(test)]
+mod selector_match_tests {
+    use super::resolve_selector_matches;
+    use crate::driver::{FrameSession, SelectorMatches};
+    use crate::tree::SemanticNode;
+    use crate::CoreError;
+    use std::collections::HashMap;
+
+    fn node(action_id: u32, role: &str, name: &str) -> SemanticNode {
+        SemanticNode {
+            action_id: Some(action_id),
+            inline_refs: Vec::new(),
+            role: role.to_string(),
+            name: name.to_string(),
+            extras: vec![],
+            level: None,
+            node_id: action_id.to_string(),
+            depth: 0,
+        }
+    }
+
+    fn frame(session: &str) -> FrameSession {
+        FrameSession {
+            session_id: session.to_string(),
+            owner_backend: Some(7),
+            out_of_process: true,
+        }
+    }
+
+    /// The main frame and the cross-site frame both number a node 42. They
+    /// are different elements: the number is only unique inside its own
+    /// session, so the session decides which action a match names.
+    fn two_frames_with_one_backend_id() -> (
+        HashMap<u32, i64>,
+        HashMap<u32, FrameSession>,
+        Vec<SemanticNode>,
+    ) {
+        let mut map: HashMap<u32, i64> = HashMap::new();
+        map.insert(1, 42);
+        map.insert(2, 42);
+        let mut frames: HashMap<u32, FrameSession> = HashMap::new();
+        frames.insert(2, frame("oopif"));
+        let nodes = vec![
+            node(1, "link", "Main frame link"),
+            node(2, "button", "Frame button"),
+        ];
+        (map, frames, nodes)
+    }
+
+    #[test]
+    fn a_frame_match_names_the_action_of_its_own_frame() {
+        let (map, frames, nodes) = two_frames_with_one_backend_id();
+        let mut matches = SelectorMatches {
+            count: 1,
+            ..SelectorMatches::default()
+        };
+        matches.push_match(Some("oopif"), 42);
+        let resolved =
+            resolve_selector_matches(&matches, &map, &nodes, Some(&frames), "main", "#in")
+                .expect("the frame match resolves");
+        assert_eq!(
+            resolved.action_id, 2,
+            "the match belongs to the frame that reported it, not to the main frame action that happens to carry the same number"
+        );
+        assert_eq!(resolved.name, "Frame button");
+        assert_eq!(resolved.frame.as_deref(), Some("oopif"));
+    }
+
+    #[test]
+    fn a_match_whose_session_has_no_action_is_not_actionable() {
+        let (map, frames, nodes) = two_frames_with_one_backend_id();
+        let mut matches = SelectorMatches {
+            count: 1,
+            ..SelectorMatches::default()
+        };
+        // The number exists, but only in the main frame: a frame match with
+        // this number is a different element, and clicking the main frame
+        // action instead would act on the wrong element.
+        matches.push_match(Some("oopif"), 99);
+        let error = resolve_selector_matches(&matches, &map, &nodes, Some(&frames), "main", "#x")
+            .expect_err("a frame match with no action of its own");
+        assert!(
+            matches!(error, CoreError::TargetNotActionable { .. }),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn a_match_without_a_session_is_matched_by_its_backend_id() {
+        // Firefox ids are unique across the session, so its matches carry no
+        // session and resolve exactly as before.
+        let mut map: HashMap<u32, i64> = HashMap::new();
+        map.insert(5, 77);
+        let nodes = vec![node(5, "button", "Only")];
+        let mut matches = SelectorMatches {
+            count: 1,
+            ..SelectorMatches::default()
+        };
+        matches.push_match(None, 77);
+        let resolved = resolve_selector_matches(&matches, &map, &nodes, None, "main", "#only")
+            .expect("the match resolves");
+        assert_eq!(resolved.action_id, 5);
+        assert!(resolved.frame.is_none());
+    }
+
+    #[test]
+    fn a_main_frame_match_does_not_borrow_a_frame_action() {
+        let (map, frames, nodes) = two_frames_with_one_backend_id();
+        let mut matches = SelectorMatches {
+            count: 1,
+            ..SelectorMatches::default()
+        };
+        matches.push_match(Some("main"), 42);
+        let resolved =
+            resolve_selector_matches(&matches, &map, &nodes, Some(&frames), "main", "#m")
+                .expect("the main frame match resolves");
+        assert_eq!(resolved.action_id, 1);
+        assert!(resolved.frame.is_none());
     }
 }

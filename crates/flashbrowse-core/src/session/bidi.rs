@@ -49,6 +49,8 @@ mod select;
 mod storage_ops;
 mod tabs;
 
+pub(in crate::session) use actions::depth_note;
+
 const MAX_LOG_ENTRIES: usize = 200;
 
 struct BidiContextCleanup {
@@ -298,6 +300,8 @@ fn spawn_bidi_supervised(
 }
 
 pub(super) struct BidiSession {
+    /// The navigation and call deadlines this session carries.
+    pub(super) timeouts: crate::session::Timeouts,
     pub(super) firefox: Option<FirefoxProcess>,
     pub(super) ws_url: String,
     pub(super) client: Arc<BidiClient>,
@@ -333,6 +337,10 @@ pub(super) struct BidiSession {
     /// Compressed nodes of the last tree, kept so a snapshot can be rendered
     /// again with the geometry and depth options.
     pub(super) last_nodes: Vec<SemanticNode>,
+    /// What the in-page walk left out of the last tree because the page
+    /// nests deeper than it reads: nodes it did not read, and how many of
+    /// them carry visible text.
+    pub(super) depth_omitted: (usize, usize),
     pub(super) last_settle: Option<crate::observability::SettleBreakdown>,
     pub(super) dialog_state: Arc<Mutex<DialogState>>,
     pub(super) downloads: DownloadTracker,

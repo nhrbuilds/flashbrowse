@@ -98,6 +98,35 @@ impl DocumentIdentity {
             _ => false,
         }
     }
+
+    /// True when this identity is the one a persisted hint describes.
+    ///
+    /// A hint without a time origin proves nothing (a record that could not
+    /// read the document), so it never matches and the caller waits in full.
+    pub(crate) fn is_same_as_hint(&self, hint: &super::DocumentIdentityHint) -> bool {
+        if hint.time_origin.is_none() {
+            return false;
+        }
+        self.is_same_document(&Self {
+            time_origin: hint.time_origin.clone(),
+            url: hint.url.clone(),
+        })
+    }
+}
+
+/// Whether attaching again lands on the document a persisted identity describes.
+///
+/// The identity of the attached document is read from the page, one
+/// evaluation. A read that fails cannot prove anything, so the caller waits
+/// in full; a mismatch (a popup, a new tab, a reload) waits in full too.
+pub(crate) async fn attach_lands_on_settled_document(
+    driver: &dyn crate::driver::BrowserDriver,
+    hint: Option<&super::DocumentIdentityHint>,
+) -> bool {
+    let Some(hint) = hint else {
+        return false;
+    };
+    DocumentIdentity::read(driver).await.is_same_as_hint(hint)
 }
 
 /// True when two URLs address the same document.

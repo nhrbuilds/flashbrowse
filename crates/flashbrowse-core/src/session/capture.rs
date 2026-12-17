@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::StreamExt;
 
 /// Largest viewport width or height the capture path accepts.
 ///
@@ -519,74 +520,104 @@ impl CdpSession {
     ///
     /// Nothing is scrolled into view: a mark must describe where an element is
     /// in the captured picture, not where it would be after scrolling.
+    ///
+    /// The boxes are read a few at a time. A page with hundreds of actions
+    /// used to pay one round trip after another for the whole list, and a
+    /// loopback round trip is still about half a millisecond.
     async fn collect_mark_boxes(&self) -> Result<(Vec<crate::marks::MarkBox>, usize), CoreError> {
+        const MARK_BOX_CONCURRENCY: usize = 8;
         let (page_x, page_y) = self.visual_viewport_offset().await?;
         let mut ids: Vec<u32> = self.action_map.keys().copied().collect();
         ids.sort_unstable();
         let omitted = ids.len().saturating_sub(crate::marks::MAX_MARK_BOXES);
         ids.truncate(crate::marks::MAX_MARK_BOXES);
-        let mut owner_offsets: HashMap<i64, (f64, f64)> = HashMap::new();
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            let Some(backend) = self.action_map.get(&id).copied() else {
-                continue;
-            };
-            let (dom_sid, owner, out_of_process) = self.frame_for_action(id);
-            let Ok(resp) = dom::get_box_model(&self.client, &dom_sid, backend).await else {
-                // A node that lost its box (detached, display:none, or in a
-                // frame that went away) simply gets no mark.
-                continue;
-            };
-            let quad = if resp.model.border.len() >= 8 {
-                &resp.model.border
-            } else {
-                &resp.model.content
-            };
-            let [x1, y1, x2, y2, x3, y3, x4, y4, ..] = quad.as_slice() else {
-                continue;
-            };
-            let (ox, oy) = if out_of_process {
-                match owner {
-                    Some(owner_backend) => match owner_offsets.get(&owner_backend) {
-                        Some(offset) => *offset,
-                        None => {
-                            let offset = self.frame_offset(Some(owner_backend)).await;
-                            owner_offsets.insert(owner_backend, offset);
-                            offset
-                        }
-                    },
-                    None => (0.0, 0.0),
+        // The offsets of the out-of-process frames are measured once each,
+        // before the boxes: a shared cache behind a concurrent loop would
+        // need a lock to save a round trip that is already paid once.
+        let offsets = self.mark_owner_offsets(&ids).await;
+        let boxes: Vec<Option<crate::marks::MarkBox>> = futures_util::stream::iter(ids)
+            .map(|id| {
+                let offsets = &offsets;
+                async move {
+                    let backend = self.action_map.get(&id).copied()?;
+                    let (dom_sid, owner, out_of_process) = self.frame_for_action(id);
+                    let resp = dom::get_box_model(&self.client, &dom_sid, backend)
+                        .await
+                        .ok()?;
+                    let quad = if resp.model.border.len() >= 8 {
+                        &resp.model.border
+                    } else {
+                        &resp.model.content
+                    };
+                    let [x1, y1, x2, y2, x3, y3, x4, y4, ..] = quad.as_slice() else {
+                        return None;
+                    };
+                    // A node that lost its box (detached, display:none, or in
+                    // a frame that went away) simply gets no mark.
+                    let (ox, oy) = if out_of_process {
+                        owner
+                            .and_then(|owner_backend| offsets.get(&owner_backend).copied())
+                            .unwrap_or((0.0, 0.0))
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let xs = [*x1, *x2, *x3, *x4];
+                    let ys = [*y1, *y2, *y3, *y4];
+                    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min) + ox + page_x;
+                    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max) + ox + page_x;
+                    let min_y = ys.into_iter().fold(f64::INFINITY, f64::min) + oy + page_y;
+                    let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max) + oy + page_y;
+                    let width = max_x - min_x;
+                    let height = max_y - min_y;
+                    if !width.is_finite() || !height.is_finite() || width < 0.5 || height < 0.5 {
+                        return None;
+                    }
+                    let (role, name) = self
+                        .action_labels
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| (String::from("element"), String::new()));
+                    Some(crate::marks::MarkBox {
+                        action_id: id,
+                        role,
+                        name,
+                        x: min_x,
+                        y: min_y,
+                        width,
+                        height,
+                    })
                 }
-            } else {
-                (0.0, 0.0)
+            })
+            .buffered(MARK_BOX_CONCURRENCY)
+            .collect()
+            .await;
+        // `buffered` keeps the order of the ids, so the marks stay in action
+        // id order without a second sort.
+        Ok((boxes.into_iter().flatten().collect(), omitted))
+    }
+
+    /// The offsets of the out-of-process frames among the measured actions.
+    async fn mark_owner_offsets(&self, ids: &[u32]) -> HashMap<i64, (f64, f64)> {
+        let mut owners: Vec<i64> = Vec::new();
+        for &id in ids {
+            let Some(frame) = self.action_sessions.get(&id) else {
+                continue;
             };
-            let xs = [*x1, *x2, *x3, *x4];
-            let ys = [*y1, *y2, *y3, *y4];
-            let min_x = xs.into_iter().fold(f64::INFINITY, f64::min) + ox + page_x;
-            let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max) + ox + page_x;
-            let min_y = ys.into_iter().fold(f64::INFINITY, f64::min) + oy + page_y;
-            let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max) + oy + page_y;
-            let width = max_x - min_x;
-            let height = max_y - min_y;
-            if !width.is_finite() || !height.is_finite() || width < 0.5 || height < 0.5 {
+            if !frame.out_of_process {
                 continue;
             }
-            let (role, name) = self
-                .action_labels
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| (String::from("element"), String::new()));
-            out.push(crate::marks::MarkBox {
-                action_id: id,
-                role,
-                name,
-                x: min_x,
-                y: min_y,
-                width,
-                height,
-            });
+            let Some(owner) = frame.owner_backend else {
+                continue;
+            };
+            if !owners.contains(&owner) {
+                owners.push(owner);
+            }
         }
-        Ok((out, omitted))
+        let mut offsets = HashMap::new();
+        for owner in owners {
+            offsets.insert(owner, self.frame_offset(Some(owner)).await);
+        }
+        offsets
     }
 
     /// Resolve once pending font loads settle and report the final

@@ -22,6 +22,8 @@ pub enum Mode {
     Serve,
     /// Accept the request and never answer.
     Hang,
+    /// Answer normally, but only after this many milliseconds.
+    Delay(u64),
     /// Send headers that promise more body than is delivered, then close.
     Truncated,
 }
@@ -60,11 +62,12 @@ impl FaultServer {
                 while !stop_flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            hits.fetch_add(1, Ordering::Relaxed);
                             let html = html.clone();
                             let stop_flag = Arc::clone(&stop_flag);
-                            let handle =
-                                std::thread::spawn(move || handle(stream, mode, &html, &stop_flag));
+                            let hits = Arc::clone(&hits);
+                            let handle = std::thread::spawn(move || {
+                                handle(stream, mode, &html, &stop_flag, &hits)
+                            });
                             if let Ok(mut guard) = workers.lock() {
                                 guard.push(handle);
                             }
@@ -98,10 +101,14 @@ impl FaultServer {
         format!("http://127.0.0.1:{}/", self.port)
     }
 
-    /// How many connections the server accepted.
+    /// How many requests the server received.
     ///
     /// A fault test that never reached the server proves nothing, so the tests
-    /// assert on this.
+    /// assert on this. Connections that carry no request are not counted:
+    /// Chrome preconnects, and such a socket can later serve a navigation from
+    /// the pool, so counting accepts makes "did this open reach the server?"
+    /// depend on socket reuse timing (it failed 8 of 10 pinned runs of
+    /// `the_same_url_twice_is_not_stale` before this).
     pub fn hits(&self) -> usize {
         self.hits.load(Ordering::Relaxed)
     }
@@ -128,7 +135,32 @@ impl Drop for FaultServer {
     }
 }
 
-fn handle(mut stream: std::net::TcpStream, mode: Mode, html: &str, stop: &AtomicBool) {
+/// Every normal response carries `Cache-Control: no-store`.
+///
+/// A cacheable fixture lets a test pass for a reason unrelated to the code:
+/// the same URL opened twice may never reach the server, so a hit count
+/// cannot tell a real second navigation from a replayed cache entry.
+///
+/// Print one line of the fixture trace when `FLASHBROWSE_FIXTURE_TRACE=1`.
+///
+/// The trace answers what happened at the fixture: whether the socket was
+/// accepted, which request line and headers arrived, and whether the write
+/// succeeded. A settle failure that is really a fixture problem is otherwise
+/// indistinguishable from a browser one. It is off by default and carries no
+/// sensitive data (method, path, header count, byte count).
+fn trace(message: std::fmt::Arguments<'_>) {
+    if std::env::var("FLASHBROWSE_FIXTURE_TRACE").as_deref() == Ok("1") {
+        eprintln!("[fixture] {message}");
+    }
+}
+
+fn handle(
+    mut stream: std::net::TcpStream,
+    mode: Mode,
+    html: &str,
+    stop: &AtomicBool,
+    hits: &AtomicUsize,
+) {
     // The accepted socket has to be put back into blocking mode. On macOS
     // and the other BSD systems accept() inherits O_NONBLOCK from the
     // listening socket, while Linux hands back a blocking one (Rust issue
@@ -150,6 +182,12 @@ fn handle(mut stream: std::net::TcpStream, mode: Mode, html: &str, stop: &Atomic
             line.clear();
         }
     }
+    trace(format_args!(
+        "connection accepted, request seen: {saw_request}"
+    ));
+    if saw_request {
+        hits.fetch_add(1, Ordering::Relaxed);
+    }
     if !saw_request {
         // A socket that never sent a request must not be answered. Chrome
         // preconnects, so this happens on every run, and a response written
@@ -160,15 +198,41 @@ fn handle(mut stream: std::net::TcpStream, mode: Mode, html: &str, stop: &Atomic
         return;
     }
     match mode {
+        Mode::Delay(millis) => {
+            trace(format_args!("delaying the response by {millis}ms"));
+            std::thread::sleep(Duration::from_millis(millis));
+            let body = html.as_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let write = stream
+                .write_all(head.as_bytes())
+                .and_then(|()| stream.write_all(body))
+                .and_then(|()| stream.flush());
+            trace(format_args!(
+                "delayed response written ({} header bytes + {} body bytes), result ok: {}",
+                head.len(),
+                body.len(),
+                write.is_ok()
+            ));
+        }
         Mode::Serve => {
             let body = html.as_bytes();
             let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(body);
-            let _ = stream.flush();
+            let write = stream
+                .write_all(head.as_bytes())
+                .and_then(|()| stream.write_all(body))
+                .and_then(|()| stream.flush());
+            trace(format_args!(
+                "response written ({} header bytes + {} body bytes), result ok: {}",
+                head.len(),
+                body.len(),
+                write.is_ok()
+            ));
             let _ = stream.shutdown(Shutdown::Write);
         }
         Mode::Truncated => {
@@ -181,6 +245,9 @@ fn handle(mut stream: std::net::TcpStream, mode: Mode, html: &str, stop: &Atomic
             let _ = stream.shutdown(Shutdown::Write);
         }
         Mode::Hang => {
+            trace(format_args!(
+                "holding the connection open without answering"
+            ));
             // Hold the connection open without answering until the test stops
             // the server, so the browser keeps waiting.
             while !stop.load(Ordering::Relaxed) {

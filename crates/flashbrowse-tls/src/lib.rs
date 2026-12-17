@@ -154,32 +154,43 @@ pub fn redact_url(url: &str) -> String {
 }
 
 /// `true` when a query parameter name looks like it carries a credential.
+///
+/// Signed endpoints name the secret by vendor convention rather than by the
+/// word "secret": `X-Amz-Signature`, `X-Amz-Credential`, `X-Goog-Signature`.
+/// Matching the whole normalised name against a fixed list missed all of
+/// them, so a presigned endpoint was neither redacted nor refused. The
+/// fragments cover the conventions; the exact names cover the short ones
+/// that would otherwise over-redact ordinary query parameters.
 fn is_secret_key(key: &str) -> bool {
     let normalized: String = key
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase();
-    matches!(
-        normalized.as_str(),
-        "token"
-            | "accesstoken"
-            | "key"
-            | "apikey"
-            | "secret"
-            | "password"
-            | "passwd"
-            | "auth"
-            | "authorization"
-            | "signature"
-            | "sig"
-            | "session"
-            | "sessionid"
-            | "sid"
-            | "jwt"
-            | "credential"
-            | "credentials"
-    )
+    const FRAGMENTS: [&str; 6] = [
+        "token",
+        "secret",
+        "password",
+        "signature",
+        "credential",
+        "apikey",
+    ];
+    FRAGMENTS
+        .iter()
+        .any(|fragment| normalized.contains(fragment))
+        || matches!(
+            normalized.as_str(),
+            "key"
+                | "auth"
+                | "authorization"
+                | "sig"
+                | "sigv4"
+                | "sid"
+                | "passwd"
+                | "session"
+                | "sessionid"
+                | "jwt"
+        )
 }
 
 /// `true` when the endpoint carries a credential.
@@ -501,6 +512,11 @@ mod tests {
             "jwt",
             "credential",
             "credentials",
+            "X-Amz-Signature",
+            "X-Amz-Credential",
+            "X-Goog-Signature",
+            "sigv4",
+            "csrf_token",
         ] {
             let url = format!("wss://example.com/session?{key}=value");
             assert!(
@@ -520,6 +536,24 @@ mod tests {
         let url = "https://example.com/page?page=2&lang=en";
         assert!(!super::has_credentials(url));
         assert_eq!(super::redact_url(url), url);
+    }
+
+    #[test]
+    fn a_presigned_endpoint_is_refused_and_redacted() {
+        // AWS names the secret by convention, so the value of a presigned
+        // endpoint used to be neither recognised nor redacted.
+        let url = "wss://example.com/session?X-Amz-Signature=abcdef123456&X-Amz-Credential=AKIAEXAMPLE&X-Amz-Expires=900";
+        assert!(
+            super::has_credentials(url),
+            "a presigned endpoint carries a credential"
+        );
+        let redacted = super::redact_url(url);
+        assert!(!redacted.contains("abcdef123456"), "{redacted}");
+        assert!(!redacted.contains("AKIAEXAMPLE"), "{redacted}");
+        assert!(
+            redacted.contains("X-Amz-Expires=900"),
+            "the parameters that are not the credential stay readable: {redacted}"
+        );
     }
 
     #[test]

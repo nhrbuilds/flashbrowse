@@ -47,6 +47,10 @@ const PAGE: &str = r#"<!doctype html><html><head><title>Round 4 Actions</title><
   <button id="covered" aria-label="Covered Button" style="position:absolute;left:0;top:0;width:120px;height:40px">Covered Button</button>
   <div style="position:absolute;left:0;top:0;width:120px;height:40px;background:#eee;z-index:9"></div>
 </div>
+<div style="position:relative;width:200px;height:40px">
+  <input id="customCheck" type="checkbox" aria-label="Custom Check" style="position:absolute;left:0;top:0;width:20px;height:20px;opacity:0">
+  <span aria-hidden="true" style="position:absolute;left:0;top:0;width:20px;height:20px;border:1px solid #333;pointer-events:none"></span>
+</div>
 <button id="liveButton" aria-label="Live Button" onclick="document.getElementById('clicked').textContent='clicked'">Live Button</button>
 <p id="clicked"></p>
 <label>Good Field
@@ -454,6 +458,39 @@ async fn the_error_names_the_action_the_action_id_and_the_reason() {
         }
         other => panic!("the error must be an ActionRefused, got {other:?}"),
     }
+    session.shutdown().await;
+}
+
+/// A zero-opacity control still takes a click.
+///
+/// A custom checkbox keeps the native input at `opacity: 0` at full size and
+/// draws its visual elsewhere, which is the mainstream pattern. The element
+/// keeps its box and its hit testing, so a click reaches it exactly as it
+/// reaches an opaque one. Treating the opacity as "not rendered" refused a
+/// whole class of real form controls with an error that said the opposite of
+/// what the page showed.
+#[tokio::test]
+async fn a_click_on_a_zero_opacity_control_checks_it() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let (_fixture, mut session, tree) = open_fixture().await;
+    let id = action_id(&tree, "Custom Check");
+
+    session
+        .click(id)
+        .await
+        .expect("a zero-opacity checkbox is rendered and takes the click");
+    let checked = session
+        .evaluate("String(document.getElementById('customCheck').checked)")
+        .await
+        .expect("evaluate");
+    assert_eq!(
+        checked.as_str().unwrap_or_default(),
+        "true",
+        "the click must have flipped the checkbox"
+    );
+
     session.shutdown().await;
 }
 

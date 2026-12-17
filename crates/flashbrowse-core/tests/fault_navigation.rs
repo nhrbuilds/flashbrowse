@@ -170,3 +170,158 @@ async fn a_server_that_stops_does_not_poison_later_navigations() {
 
     session.shutdown().await;
 }
+
+/// A document that arrives late still settles.
+///
+/// The deadline is for the settle, not for the server: a response delayed by
+/// two seconds is slow, not broken, and must not be reported as a failure or
+/// accepted before its content is there.
+#[tokio::test]
+async fn a_delayed_document_still_settles() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let server = FaultServer::start(Mode::Delay(2000), SERVE_HTML);
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+
+    let started = Instant::now();
+    let tree = session
+        .open(&server.url())
+        .await
+        .expect("a delayed document must still open");
+    assert!(
+        started.elapsed() >= Duration::from_millis(2000),
+        "the open returned before the server answered"
+    );
+    assert!(
+        tree.contains("Fault served"),
+        "the delayed document must be in the tree: {tree}"
+    );
+    assert!(
+        server.hits() >= 1,
+        "the browser must have reached the server"
+    );
+
+    session.shutdown().await;
+    server.stop();
+}
+
+/// Opening the same URL twice is a new navigation, not a stale acceptance.
+///
+/// The second open must reach the server again and render the same document:
+/// a settle that accepted the previous tree would not have contacted anyone,
+/// and one that accepted a half-arrived document would not match.
+#[tokio::test]
+async fn the_same_url_twice_is_not_stale() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let server = FaultServer::start(Mode::Serve, SERVE_HTML);
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+
+    let first = session.open(&server.url()).await.expect("first open");
+    let hits_after_first = server.hits();
+    let second = session.open(&server.url()).await.expect("second open");
+    assert!(
+        server.hits() > hits_after_first,
+        "the second open must reach the server ({hits_after_first} hits before it)"
+    );
+    // Action ids are session-scoped and advance with every document, so the
+    // two trees are compared without them: the content must be identical.
+    fn without_action_ids(tree: &str) -> String {
+        tree.lines()
+            .map(|line| match line.trim_start().strip_prefix('[') {
+                Some(rest) => match rest.split_once(']') {
+                    Some((_, tail)) => format!("{}{}", " ".repeat(line.len() - rest.len()), tail),
+                    None => line.to_string(),
+                },
+                None => line.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    assert_eq!(
+        without_action_ids(&first),
+        without_action_ids(&second),
+        "the same document renders the same tree"
+    );
+
+    session.shutdown().await;
+    server.stop();
+}
+
+/// A settle that expires says which phase it was in.
+///
+/// The page answers at once and then never stops changing, so the failure is
+/// genuinely the settle deadline (a server that never answers fails earlier,
+/// at `Page.navigate`). The message is the only artifact a Windows-only
+/// failure leaves behind, so it must name the requested document, whether it
+/// committed, the predicate still false, and the counters.
+#[tokio::test]
+async fn an_expired_settle_reports_its_phase() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    // The message is the evidence, so the trace is on for this test: it says
+    // the fixture answered and the settle, not the fixture, expired.
+    std::env::set_var("FLASHBROWSE_FIXTURE_TRACE", "1");
+    let endless_change = "<!doctype html><html><body><h1 id='h'>Never quiet</h1><script>\
+setInterval(function () { document.getElementById('h').textContent = String(Math.random()); }, 50);\
+</script></body></html>";
+    let server = FaultServer::start(Mode::Serve, endless_change);
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+
+    let error = session
+        .open(&server.url())
+        .await
+        .expect_err("a page that never stops changing cannot settle");
+    let message = error.to_string();
+    for needle in [
+        "did not reach a stable accessibility tree",
+        "committed:",
+        "predicate:",
+        "poll_errors:",
+        "pending_frames:",
+    ] {
+        assert!(
+            message.contains(needle),
+            "the failure must carry {needle:?}: {message}"
+        );
+    }
+
+    session.shutdown().await;
+    server.stop();
+}
+
+/// A navigation the server received is never re-issued.
+///
+/// The re-issue is only for a navigation that provably never left the
+/// browser. A hanging server already holds the request, so a second
+/// navigation would race the first one: the server must see exactly one.
+#[tokio::test]
+async fn a_hanging_server_is_not_reissued() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let server = FaultServer::start(Mode::Hang, SERVE_HTML);
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+    let _ = session
+        .open(&server.url())
+        .await
+        .expect_err("a hanging page cannot settle");
+    assert_eq!(
+        server.hits(),
+        1,
+        "the navigation reached the server, so it must not be sent again"
+    );
+    session.shutdown().await;
+    server.stop();
+}

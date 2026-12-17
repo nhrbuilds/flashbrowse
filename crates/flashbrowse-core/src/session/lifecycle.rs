@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::navigation_identity::attach_lands_on_settled_document;
 
 /// Ask Chrome to attach to the out-of-process frames of this page, in
 /// flatten mode, and to hand their sessions over as they appear.
@@ -56,7 +57,7 @@ impl CdpSession {
         let client = Arc::new(client);
         target::set_discover_targets(&client, true).await?;
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
-        let popups = install_popup_tracker(&client, stop_rx.clone());
+        let (popups, page_targets) = install_target_trackers(&client, stop_rx.clone());
         let t = target::create_target(&client, "about:blank").await?;
         let target_context_id = target::get_targets(&client)
             .await?
@@ -90,6 +91,28 @@ impl CdpSession {
         page_r?;
         net_r?;
         rt_r?;
+        // Evidence-based readiness: the domains being enabled only proves the
+        // commands were accepted. A trivial round trip on the same session
+        // proves the target can actually execute, and it fails here, named,
+        // instead of as a 60s settle timeout with no lifecycle events (Windows
+        // CI run 49845538200: Chrome returned a loader id for the navigation
+        // but never issued its request, and no event for it was ever
+        // delivered). The budget is the startup one: a cold renderer is slow,
+        // not broken.
+        client
+            .send_with_timeout(
+                Some(&session_id),
+                "Runtime.evaluate",
+                serde_json::json!({ "expression": "1", "returnByValue": true }),
+                flashbrowse_cdp::transport::STARTUP_TIMEOUT,
+            )
+            .await
+            .map_err(|error| {
+                CoreError::NavigationFailed(format!(
+                    "the attached target {} (session {session_id}) did not answer a trivial round trip: {error}",
+                    t.target_id
+                ))
+            })?;
         let download_dir = download_directory(&config);
         std::fs::create_dir_all(&download_dir).map_err(|error| {
             CoreError::NavigationFailed(format!("cannot create download directory: {error}"))
@@ -136,6 +159,7 @@ impl CdpSession {
             Box::new(CdpDriver::new(client.clone(), session_id.clone(), frames));
         let mut sess = Self {
             chrome: Some(chrome),
+            timeouts: config.timeouts,
             browser_ws_url,
             client,
             session_id,
@@ -160,6 +184,7 @@ impl CdpSession {
             downloads,
             download_dir,
             popups,
+            page_targets,
             console,
             network_log,
             routes,
@@ -174,6 +199,18 @@ impl CdpSession {
             http_auth_answerer: None,
             _stop_tx: stop_tx,
         };
+        // Seed the page target tracker with the tab the launch created; the
+        // target events keep it current from here on.
+        if let Ok(mut list) = sess.page_targets.lock() {
+            list.push(target::TargetInfo {
+                target_id: sess.target_id.clone(),
+                kind: "page".to_string(),
+                url: String::new(),
+                title: String::new(),
+                opener_id: None,
+                browser_context_id: sess.target_context_id.clone(),
+            });
+        }
         // The media, offline and touch overrides are per-session CDP state,
         // so they are applied on every launch and every attach.
         let media = config.media_emulation.clone();
@@ -205,7 +242,14 @@ impl CdpSession {
         config.validate_engine()?;
         warn_insecure_tls(&ws_url, config.wss_insecure);
         let started = std::time::Instant::now();
-        let client = Arc::new(CdpClient::connect_with_tls(&ws_url, &config.tls_options()).await?);
+        let client = Arc::new(
+            CdpClient::connect_with_tls_timeouts(
+                &ws_url,
+                &config.tls_options(),
+                config.timeouts.transport(),
+            )
+            .await?,
+        );
         record_attach(&ws_url, started, config.wss_insecure);
         Self::attach_with_client(client, ws_url, target_id, config).await
     }
@@ -219,10 +263,13 @@ impl CdpSession {
         config.validate_engine()?;
         target::set_discover_targets(&client, true).await?;
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
-        let popups = install_popup_tracker(&client, stop_rx.clone());
+        let (popups, page_targets) = install_target_trackers(&client, stop_rx.clone());
+        // Target events alone can describe only the attached page. Merge the
+        // full listing so an existing sibling is never mistaken for a popup.
         let (tid, target_context_id) = match target_id {
             Some(tid) => {
                 let targets = target::get_targets(&client).await?;
+                seed_page_targets(&page_targets, targets.target_infos.clone());
                 let context_id = targets
                     .target_infos
                     .iter()
@@ -240,17 +287,19 @@ impl CdpSession {
                 let target_id = target::create_target(&client, "about:blank")
                     .await?
                     .target_id;
-                let context_id = target::get_targets(&client)
-                    .await?
+                let targets = target::get_targets(&client).await?;
+                seed_page_targets(&page_targets, targets.target_infos.clone());
+                let context_id = targets
                     .target_infos
-                    .into_iter()
+                    .iter()
                     .find(|target| target.target_id == target_id)
                     .ok_or_else(|| {
                         CoreError::NavigationFailed(format!(
                             "new browser tab is no longer available: {target_id}"
                         ))
                     })?
-                    .browser_context_id;
+                    .browser_context_id
+                    .clone();
                 (target_id, context_id)
             }
         };
@@ -318,6 +367,7 @@ impl CdpSession {
             Box::new(CdpDriver::new(client.clone(), session_id.clone(), frames));
         let mut sess = Self {
             chrome: None,
+            timeouts: config.timeouts,
             browser_ws_url: ws_url,
             client,
             session_id,
@@ -342,6 +392,7 @@ impl CdpSession {
             downloads,
             download_dir,
             popups,
+            page_targets,
             console,
             network_log,
             routes,
@@ -362,13 +413,40 @@ impl CdpSession {
         let media = config.media_emulation.clone();
         sess.apply_media_emulation(&media).await?;
         // Wait for the popup document to finish loading and remain quiet long
-        // enough for post-load hydration before creating its first action map.
-        sess.wait_for_popup_settle().await?;
+        // enough for post-load hydration before creating its first action
+        // map. A re-attach that lands on the document a previous process
+        // already settled proves that from the recorded identity and skips
+        // the wait; a popup, a new tab or a reload has a new identity and
+        // waits in full.
+        let skipped = attach_lands_on_settled_document(
+            sess.driver.as_ref(),
+            config.settled_identity.as_ref(),
+        )
+        .await;
+        if !skipped {
+            sess.wait_for_popup_settle().await?;
+        }
         // Seed title/url + action_map so `act` never uses a blank map.
         // Propagate failures (H6): a blank map must not masquerade as
         // "ActionNotFound" later.
         sess.refresh_title_url().await;
         sess.rebuild_tree().await?;
+        // A navigation that committed between the identity read and the tree
+        // fetch would leave a document that never had its quiet window, and
+        // the skip would hand back a tree that is still filling in. The read
+        // costs one evaluation, and a mismatch waits in full like a fresh
+        // attach, so the skip keeps its premise instead of assuming it.
+        if skipped
+            && !attach_lands_on_settled_document(
+                sess.driver.as_ref(),
+                config.settled_identity.as_ref(),
+            )
+            .await
+        {
+            sess.wait_for_popup_settle().await?;
+            sess.refresh_title_url().await;
+            sess.rebuild_tree().await?;
+        }
         Ok(sess)
     }
 

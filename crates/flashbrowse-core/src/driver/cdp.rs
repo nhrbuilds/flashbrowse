@@ -173,47 +173,21 @@ mod frame_plan_tests {
 /// The DOM probe that finds the elements the accessibility tree does not
 /// describe on its own.
 ///
-/// A file input reads as an ordinary button in the tree, and a draggable
-/// element without a role has no entry at all, so neither can be told
-/// apart from the tree alone. The page knows what they are, so the page
-/// is asked: the probe returns the backend ids of the file inputs and of
-/// the draggable elements, and the driver marks the matching tree nodes.
-const DOM_ONLY_ELEMENTS_SCRIPT: &str = r#"(() => {
+/// A file input reads as an ordinary button in the tree, a draggable element
+/// without a role has no entry at all, and a `div` with a click handler and
+/// no role has no entry either. None of that can be told from the tree, so
+/// the page is asked: one walk of the document and of every open shadow root
+/// returns the elements of all three kinds.
+///
+/// One walk, not two: the two probes this replaces each walked every element
+/// of the page and each paid a `querySelectorAll('*')` for it, and the two
+/// walks were the largest cost of a tree fetch that was not the tree itself.
+const DOM_PROBE_SCRIPT: &str = r#"(() => {
   const fileInputs = [];
   const draggables = [];
-  const roots = [{ elements: document.querySelectorAll('*')[Symbol.iterator](), host: null }];
-  while (roots.length) {
-    const frame = roots[roots.length - 1];
-    const next = frame.host ? { value: frame.host, done: false } : frame.elements.next();
-    if (next.done) {
-      roots.pop();
-      continue;
-    }
-    const el = next.value;
-    if (!frame.host && el.shadowRoot) {
-      frame.host = el;
-      roots.push({ elements: el.shadowRoot.querySelectorAll('*')[Symbol.iterator](), host: null });
-      continue;
-    }
-    frame.host = null;
-    if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'file') {
-      fileInputs.push(el);
-    }
-    // A draggable element is a drag source only when it is really marked
-    // as one, so the attribute is the test.
-    if (el.getAttribute && el.getAttribute('draggable') === 'true') {
-      const text = (el.innerText || el.textContent || '').trim();
-      if (text && text.length <= 120) draggables.push(el);
-    }
-  }
-  if (!fileInputs.length && !draggables.length) return null;
-  return { fileInputs, draggables };
-})()"#;
-
-const CLICKABLE_NON_ARIA_SCRIPT: &str = r#"(() => {
-  const skipTags = new Set(['HTML', 'BODY', 'A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'LABEL', 'OPTION']);
   const direct = [];
   const pointer = [];
+  const skipTags = new Set(['HTML', 'BODY', 'A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'LABEL', 'OPTION']);
   const hasReactClick = (el) => {
     for (const k of Object.keys(el)) {
       if (k.startsWith('__reactProps$') && el[k] && typeof el[k].onClick === 'function') {
@@ -237,6 +211,15 @@ const CLICKABLE_NON_ARIA_SCRIPT: &str = r#"(() => {
         continue;
       }
       frame.host = null;
+      if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'file') {
+        fileInputs.push(el);
+      }
+      // A draggable element is a drag source only when it is really marked
+      // as one, so the attribute is the test.
+      if (el.getAttribute && el.getAttribute('draggable') === 'true') {
+        const text = (el.innerText || el.textContent || '').trim();
+        if (text && text.length <= 120) draggables.push(el);
+      }
       if (skipTags.has(el.tagName)) continue;
       if (el.hasAttribute('role')) continue;
       const st = getComputedStyle(el);
@@ -254,8 +237,8 @@ const CLICKABLE_NON_ARIA_SCRIPT: &str = r#"(() => {
         pointer.push(el);
       }
   }
-  if (!direct.length && !pointer.length) return null;
-  return { direct, pointer };
+  if (!fileInputs.length && !draggables.length && !direct.length && !pointer.length) return null;
+  return { fileInputs, draggables, direct, pointer };
 })()"#;
 
 async fn extract_array_element_object_ids(
@@ -328,86 +311,174 @@ async fn has_click_event_listener(
         })
 }
 
-/// The elements the accessibility tree does not describe on its own.
+/// The backend ids the page reported, by kind.
 ///
-/// A file input reads as an ordinary button, and a draggable element
-/// without a role has no entry at all, so the tree cannot tell either of
-/// them apart. The page knows what they are, so the page is asked.
+/// A file input reads as an ordinary button, a draggable element without a
+/// role has no entry at all, and a `div` with a click handler and no role
+/// has no entry either, so the tree cannot tell any of them apart. The page
+/// knows what they are, so the page is asked once and the answer is bucketed
+/// here.
 #[derive(Debug, Default)]
-struct DomOnlyElements {
+struct DomProbe {
     /// The backend ids of the file inputs.
     file_inputs: HashSet<i64>,
     /// The backend ids of the draggable elements.
     draggables: HashSet<i64>,
+    /// The backend ids of the clickable elements with no role.
+    clickables: HashSet<i64>,
+}
+
+/// Which array of the probe an element came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeKind {
+    FileInput,
+    Draggable,
+    Clickable,
 }
 
 /// Collect the backend ids of the elements only the page can describe.
-async fn collect_dom_only_elements(client: &Arc<CdpClient>, session_id: &str) -> DomOnlyElements {
-    const OBJECT_GROUP: &str = "fb-dom-only";
-    let mut out = DomOnlyElements::default();
-    let Ok(eval) = client
-        .send(
-            Some(session_id),
-            "Runtime.evaluate",
-            serde_json::json!({
-                "expression": DOM_ONLY_ELEMENTS_SCRIPT,
-                "returnByValue": false,
-                "objectGroup": OBJECT_GROUP,
-            }),
-        )
-        .await
-    else {
-        return out;
-    };
-    let Some(root_object_id) = eval
-        .get("result")
-        .and_then(|r| r.get("objectId"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    else {
-        return out;
-    };
-    let Ok(root_props) = client
-        .send(
-            Some(session_id),
-            "Runtime.getProperties",
-            serde_json::json!({
-                "objectId": root_object_id,
-                "ownProperties": true,
-            }),
-        )
-        .await
-    else {
-        return out;
-    };
-    let mut files_id: Option<String> = None;
-    let mut draggables_id: Option<String> = None;
-    for entry in root_props
-        .get("result")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let name = entry.get("name").and_then(Value::as_str);
-        let oid = entry
-            .get("value")
-            .and_then(|v| v.get("objectId"))
+///
+/// One `Runtime.evaluate` returns all four arrays, and one pass of
+/// `DOM.describeNode` turns them into backend ids. The work per element is
+/// the same as before; what is gone is the second full walk of the document.
+async fn collect_dom_probe(client: &Arc<CdpClient>, session_id: &str) -> DomProbe {
+    const OBJECT_GROUP: &str = "fb-dom-probe";
+    let mut out = DomProbe::default();
+    let probe = async {
+        let eval = client
+            .send(
+                Some(session_id),
+                "Runtime.evaluate",
+                serde_json::json!({
+                    "expression": DOM_PROBE_SCRIPT,
+                    "returnByValue": false,
+                    "objectGroup": OBJECT_GROUP,
+                }),
+            )
+            .await
+            .ok()?;
+        let root_object_id = eval
+            .get("result")
+            .and_then(|r| r.get("objectId"))
             .and_then(Value::as_str)
-            .map(str::to_string);
-        match name {
-            Some("fileInputs") => files_id = oid,
-            Some("draggables") => draggables_id = oid,
-            _ => {}
+            .map(str::to_string)?;
+        let root_props = client
+            .send(
+                Some(session_id),
+                "Runtime.getProperties",
+                serde_json::json!({
+                    "objectId": root_object_id,
+                    "ownProperties": true,
+                }),
+            )
+            .await
+            .ok()?;
+        let mut arrays: HashMap<&str, String> = HashMap::new();
+        for entry in root_props
+            .get("result")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(name) = entry.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(oid) = entry
+                .get("value")
+                .and_then(|v| v.get("objectId"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if matches!(name, "fileInputs" | "draggables" | "direct" | "pointer") {
+                arrays.insert(name, oid.to_string());
+            }
+        }
+
+        let mut objects: Vec<(ProbeKind, String)> = Vec::new();
+        if let Some(oid) = arrays.get("fileInputs") {
+            for object_id in extract_array_element_object_ids(client, session_id, oid).await {
+                objects.push((ProbeKind::FileInput, object_id));
+            }
+        }
+        if let Some(oid) = arrays.get("draggables") {
+            for object_id in extract_array_element_object_ids(client, session_id, oid).await {
+                objects.push((ProbeKind::Draggable, object_id));
+            }
+        }
+        if let Some(oid) = arrays.get("direct") {
+            for object_id in extract_array_element_object_ids(client, session_id, oid).await {
+                objects.push((ProbeKind::Clickable, object_id));
+            }
+        }
+        // A pointer-cursor element is only clickable when it really carries a
+        // click listener, so those are confirmed before they are described.
+        if let Some(oid) = arrays.get("pointer") {
+            let pointer_ids = extract_array_element_object_ids(client, session_id, oid).await;
+            let verified: Vec<bool> = stream::iter(pointer_ids.iter().cloned())
+                .map(|elem_oid| {
+                    let client = client.clone();
+                    let sid = session_id.to_string();
+                    async move { has_click_event_listener(&client, &sid, &elem_oid).await }
+                })
+                .buffer_unordered(8)
+                .collect()
+                .await;
+            for (object_id, is_clickable) in pointer_ids.into_iter().zip(verified) {
+                if is_clickable {
+                    objects.push((ProbeKind::Clickable, object_id));
+                }
+            }
+        }
+
+        let backend_ids: Vec<(ProbeKind, Option<i64>)> = stream::iter(objects)
+            .map(|(kind, object_id)| {
+                let client = client.clone();
+                let sid = session_id.to_string();
+                async move {
+                    let backend = client
+                        .send(
+                            Some(&sid),
+                            "DOM.describeNode",
+                            serde_json::json!({ "objectId": object_id }),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|res| {
+                            res.get("node")
+                                .and_then(|n| n.get("backendNodeId"))
+                                .and_then(Value::as_i64)
+                        });
+                    (kind, backend)
+                }
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+        Some(backend_ids)
+    }
+    .await;
+
+    if let Some(backend_ids) = probe {
+        for (kind, backend) in backend_ids {
+            let Some(backend) = backend else {
+                continue;
+            };
+            match kind {
+                ProbeKind::FileInput => {
+                    out.file_inputs.insert(backend);
+                }
+                ProbeKind::Draggable => {
+                    out.draggables.insert(backend);
+                }
+                ProbeKind::Clickable => {
+                    out.clickables.insert(backend);
+                }
+            }
         }
     }
-    if let Some(oid) = files_id {
-        out.file_inputs = backend_ids_of_elements(client, session_id, &oid).await;
-    }
-    if let Some(oid) = draggables_id {
-        out.draggables = backend_ids_of_elements(client, session_id, &oid).await;
-    }
-    // Release the group unconditionally: every early return inside the
-    // helper would otherwise leave V8 remote objects alive until navigation.
+    // Release the group unconditionally: every early return above would
+    // otherwise leave V8 remote objects alive until navigation.
     let _ = client
         .send(
             Some(session_id),
@@ -416,173 +487,6 @@ async fn collect_dom_only_elements(client: &Arc<CdpClient>, session_id: &str) ->
         )
         .await;
     out
-}
-
-/// The backend ids of the elements an array of DOM objects holds.
-async fn backend_ids_of_elements(
-    client: &Arc<CdpClient>,
-    session_id: &str,
-    array_object_id: &str,
-) -> HashSet<i64> {
-    let object_ids = extract_array_element_object_ids(client, session_id, array_object_id).await;
-    stream::iter(object_ids)
-        .map(|object_id| {
-            let client = client.clone();
-            let sid = session_id.to_string();
-            async move {
-                client
-                    .send(
-                        Some(&sid),
-                        "DOM.describeNode",
-                        serde_json::json!({ "objectId": object_id }),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|res| {
-                        res.get("node")
-                            .and_then(|n| n.get("backendNodeId"))
-                            .and_then(Value::as_i64)
-                    })
-            }
-        })
-        .buffer_unordered(8)
-        .filter_map(|b| async move { b })
-        .collect()
-        .await
-}
-
-async fn collect_clickable_non_aria_backends(
-    client: &Arc<CdpClient>,
-    session_id: &str,
-) -> HashSet<i64> {
-    let backends = collect_clickable_non_aria_backends_inner(client, session_id).await;
-    // Release the group unconditionally: every early return inside the inner
-    // helper would otherwise leave V8 remote objects alive until navigation.
-    let _ = client
-        .send(
-            Some(session_id),
-            "Runtime.releaseObjectGroup",
-            serde_json::json!({ "objectGroup": "fb-clickables" }),
-        )
-        .await;
-    backends
-}
-
-async fn collect_clickable_non_aria_backends_inner(
-    client: &Arc<CdpClient>,
-    session_id: &str,
-) -> HashSet<i64> {
-    const OBJECT_GROUP: &str = "fb-clickables";
-    let Ok(eval) = client
-        .send(
-            Some(session_id),
-            "Runtime.evaluate",
-            serde_json::json!({
-                "expression": CLICKABLE_NON_ARIA_SCRIPT,
-                "returnByValue": false,
-                "objectGroup": OBJECT_GROUP,
-            }),
-        )
-        .await
-    else {
-        return HashSet::new();
-    };
-    let Some(root_object_id) = eval
-        .get("result")
-        .and_then(|r| r.get("objectId"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    else {
-        return HashSet::new();
-    };
-    let Ok(root_props) = client
-        .send(
-            Some(session_id),
-            "Runtime.getProperties",
-            serde_json::json!({
-                "objectId": root_object_id,
-                "ownProperties": true,
-            }),
-        )
-        .await
-    else {
-        return HashSet::new();
-    };
-    let mut direct_arr_id: Option<String> = None;
-    let mut pointer_arr_id: Option<String> = None;
-    for entry in root_props
-        .get("result")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let name = entry.get("name").and_then(Value::as_str);
-        let oid = entry
-            .get("value")
-            .and_then(|v| v.get("objectId"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        match name {
-            Some("direct") => direct_arr_id = oid,
-            Some("pointer") => pointer_arr_id = oid,
-            _ => {}
-        }
-    }
-
-    let mut confirmed_ids = if let Some(ref oid) = direct_arr_id {
-        extract_array_element_object_ids(client, session_id, oid).await
-    } else {
-        Vec::new()
-    };
-
-    if let Some(ref oid) = pointer_arr_id {
-        let pointer_ids = extract_array_element_object_ids(client, session_id, oid).await;
-        if !pointer_ids.is_empty() {
-            let verified: Vec<String> = stream::iter(pointer_ids)
-                .map(|elem_oid| {
-                    let client = client.clone();
-                    let sid = session_id.to_string();
-                    async move {
-                        if has_click_event_listener(&client, &sid, &elem_oid).await {
-                            Some(elem_oid)
-                        } else {
-                            None
-                        }
-                    }
-                })
-                .buffer_unordered(8)
-                .filter_map(|opt| async move { opt })
-                .collect()
-                .await;
-            confirmed_ids.extend(verified);
-        }
-    }
-
-    let backends: Vec<i64> = stream::iter(confirmed_ids)
-        .map(|object_id| {
-            let client = client.clone();
-            let sid = session_id.to_string();
-            async move {
-                client
-                    .send(
-                        Some(&sid),
-                        "DOM.describeNode",
-                        serde_json::json!({ "objectId": object_id }),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|res| {
-                        res.get("node")
-                            .and_then(|n| n.get("backendNodeId"))
-                            .and_then(Value::as_i64)
-                    })
-            }
-        })
-        .buffer_unordered(8)
-        .filter_map(|b| async move { b })
-        .collect()
-        .await;
-    backends.into_iter().collect()
 }
 
 /// One child frame the walk may read.
@@ -617,8 +521,22 @@ enum FrameOutcome {
     /// The frame belongs to this page and had no content when the walk
     /// stopped waiting for it.
     Empty,
+    /// The frame's document is blank by construction, so it holds no content
+    /// of this page: there is nothing to wait for and nothing was left out.
+    Blank,
     /// The frame belongs to another page.
     NotOurs,
+}
+
+/// True when a frame's url means it holds no document of its own.
+///
+/// `about:blank` and `about:srcdoc` are the two urls a page gives a frame it
+/// created with nothing in it. A frame that has not committed yet reports
+/// `about:blank` too, and even then there is nothing to wait for: the settle
+/// accepts on an unchanged tree fingerprint, so content that arrives later
+/// keeps it waiting.
+fn blank_frame_url(url: &str) -> bool {
+    url.eq_ignore_ascii_case("about:blank") || url.eq_ignore_ascii_case("about:srcdoc")
 }
 
 /// How long a frame may be seen without content before the walk stops
@@ -742,18 +660,17 @@ impl CdpDriver {
     /// tree is not the list of frames: it leaves out every out-of-process
     /// frame, so the frames the page reported are the source of truth.
     pub async fn get_full_ax_tree_with_sessions(&self) -> Result<AxTree, CoreError> {
-        let (main_res, clickable_backends, dom_only, frame_res) = tokio::join!(
+        let (main_res, probe, frame_res) = tokio::join!(
             accessibility::get_full_ax_tree(&self.client, &self.session_id),
-            collect_clickable_non_aria_backends(&self.client, &self.session_id),
-            collect_dom_only_elements(&self.client, &self.session_id),
+            collect_dom_probe(&self.client, &self.session_id),
             page::get_frame_tree(&self.client, &self.session_id)
         );
         let mut all_nodes = main_res?.nodes;
-        if !clickable_backends.is_empty() {
+        if !probe.clickables.is_empty() {
             for node in &mut all_nodes {
                 if node
                     .backend_node_id
-                    .is_some_and(|id| clickable_backends.contains(&id))
+                    .is_some_and(|id| probe.clickables.contains(&id))
                 {
                     let props = node.properties.get_or_insert_with(Vec::new);
                     if !props.iter().any(|p| p.name == "clickable") {
@@ -788,10 +705,10 @@ impl CdpDriver {
                     });
                 }
             };
-            if dom_only.file_inputs.contains(&backend) {
+            if probe.file_inputs.contains(&backend) {
                 mark("fileInput", &mut node.properties);
             }
-            if dom_only.draggables.contains(&backend) {
+            if probe.draggables.contains(&backend) {
                 mark("draggable", &mut node.properties);
             }
         }
@@ -1033,6 +950,12 @@ impl CdpDriver {
                     frames.empty = frames.empty.saturating_add(1);
                     continue;
                 }
+                // A blank frame is content of nothing: it is neither read
+                // nor a gap, and the note says nothing about it.
+                FrameOutcome::Blank => {
+                    reported.insert(frame_id.clone());
+                    continue;
+                }
                 // The main session could not name its owner, which is what a
                 // frame inside another frame looks like from here. The second
                 // pass decides; dropping it here would leave it uncounted.
@@ -1124,6 +1047,7 @@ impl CdpDriver {
                         frames.empty = frames.empty.saturating_add(1);
                         continue;
                     }
+                    FrameOutcome::Blank => continue,
                     FrameOutcome::NotOurs => {
                         // The frame tree of a frame of this page named it, so it
                         // belongs to this page and nothing read it. Without a
@@ -1247,6 +1171,16 @@ impl CdpDriver {
         {
             let outcome = self.read_from_session(&session_id, true).await;
             return (owner_backend, self.judge(&candidate.frame_id, outcome));
+        }
+        // A frame whose document is blank by construction has nothing to
+        // load. Waiting the pending window for it kept the settle from
+        // accepting until the window lapsed, which is where the extra half
+        // second of every open of a page with an ad slot went. Content the
+        // parent writes into the frame later changes the tree fingerprint,
+        // and that is what the settle actually waits on.
+        if blank_frame_url(&candidate.url) {
+            self.clear_pending(&candidate.frame_id);
+            return (owner_backend, FrameOutcome::Blank);
         }
         let targets = target::get_targets(&self.client)
             .await

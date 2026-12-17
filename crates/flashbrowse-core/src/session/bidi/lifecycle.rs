@@ -1,5 +1,6 @@
 use super::*;
 use crate::observability_session::status_has_body;
+use crate::session::navigation_identity::attach_lands_on_settled_document;
 use crate::session::{record_attach, warn_insecure_tls, MediaEmulation};
 use url::Url;
 
@@ -142,20 +143,18 @@ impl BidiSession {
                 .await?;
                 let found = resolve_attach_context(&tree, &ctx, expected_target_url.as_deref())?;
                 (found.context.clone(), found.user_context.clone())
+            } else if is_fresh_launch {
+                // The tree read, the liveness probe and the tab create are one
+                // startup step: a browser that is still starting can discard
+                // the context it published, and the recovery belongs with the
+                // read. A fresh launch owns the browser, so a dead context is
+                // replaced.
+                browsing_context::context_for_startup(&client).await?
             } else {
-                let tree = browsing_context::get_tree_with_timeout(
-                    &client,
-                    None,
-                    Some(0),
-                    STARTUP_TIMEOUT,
-                )
-                .await?;
-                if let Some(first) = tree.into_iter().next() {
-                    (first.context, first.user_context)
-                } else {
-                    let ctx = browsing_context::create(&client, "tab", None, None).await?;
-                    (ctx, None)
-                }
+                // An attach has no target context, so the browser's first
+                // addressable context is used as it is. Nothing here may
+                // navigate it: that document belongs to whoever attached.
+                browsing_context::context_for_attach(&client).await?
             };
 
             let mut sess = Self::build_on_client(BuildClientParams {
@@ -173,9 +172,35 @@ impl BidiSession {
             .await?;
 
             if !is_fresh_launch {
-                sess.wait_for_popup_settle().await?;
+                // A re-attach that lands on the document a previous process
+                // already settled proves that from the recorded identity and
+                // skips the wait; a popup, a new tab or a reload has a new
+                // identity and waits in full.
+                let skipped = attach_lands_on_settled_document(
+                    &sess.driver,
+                    config.base.settled_identity.as_ref(),
+                )
+                .await;
+                if !skipped {
+                    sess.wait_for_popup_settle().await?;
+                }
                 sess.refresh_title_url().await;
                 sess.rebuild_tree().await?;
+                // A navigation that committed between the identity read and
+                // the tree fetch would leave a document that never had its
+                // quiet window. The skipped wait is re-proved here, and a
+                // mismatch waits in full, exactly like a fresh attach.
+                if skipped
+                    && !attach_lands_on_settled_document(
+                        &sess.driver,
+                        config.base.settled_identity.as_ref(),
+                    )
+                    .await
+                {
+                    sess.wait_for_popup_settle().await?;
+                    sess.refresh_title_url().await;
+                    sess.rebuild_tree().await?;
+                }
             }
             Ok(sess)
         }
@@ -353,6 +378,7 @@ impl BidiSession {
         let driver = BiDiDriver::new(client.clone(), context_id.clone(), intercept.clone());
 
         let sess = Self {
+            timeouts: config.timeouts,
             firefox,
             ws_url,
             client,
@@ -375,6 +401,7 @@ impl BidiSession {
             url: String::new(),
             last_tree: String::new(),
             last_nodes: Vec::new(),
+            depth_omitted: (0, 0),
             last_settle: None,
             dialog_state,
             downloads,

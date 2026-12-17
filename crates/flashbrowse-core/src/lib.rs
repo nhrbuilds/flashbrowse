@@ -52,18 +52,18 @@ pub use resource_policy::ResourcePolicy;
 pub use session::{
     is_locale_tag, is_timezone_id, probe_attach_endpoint, probe_attach_endpoints, BrowserSession,
     CheckOutcome, ColorScheme, CookieAction, CookieInfo, CookieSpec, CoreError, DetachedSession,
-    DialogInfo, DialogPolicy, EmulationOptions, EngineDetachedSession, EngineSession,
-    EngineSessionConfig, ForcedColors, GeolocationOptions, LocatorInfo, MediaEmulation,
-    PdfExportOptions, PdfOptions, ReducedMotion, ResolvedTarget, ScreenshotOptions, SessionConfig,
-    StorageAction, StorageArea, Target, TouchEmulation, ValueExpect, VerifyCheck, VerifyKind,
-    VerifyReport, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
+    DialogInfo, DialogPolicy, DocumentIdentityHint, EmulationOptions, EngineDetachedSession,
+    EngineSession, EngineSessionConfig, ForcedColors, GeolocationOptions, LocatorInfo,
+    MediaEmulation, PdfExportOptions, PdfOptions, ReducedMotion, ResolvedTarget, ScreenshotOptions,
+    SessionConfig, StorageAction, StorageArea, Target, TouchEmulation, ValueExpect, VerifyCheck,
+    VerifyKind, VerifyReport, ViewportOptions, WaitCondition, SCREENSHOT_PREPARE_MS_DEFAULT,
     SCREENSHOT_PREPARE_MS_MAX,
 };
 pub use stealth::StealthProfile;
 pub use tree::{
-    compress_with_options, render, render_nested, render_nested_with_options, render_with_options,
-    ActionMap, ActionSpaceSnapshot, CompressOptions, GeometryMap, NodeBox, RenderedTree, SearchHit,
-    SearchOptions, SearchResults, SemanticNode, SnapshotMeta, SnapshotOptions, TreeFormat,
-    MAX_GEOMETRY_BOXES,
+    compress_with_options, parse_section_handle, render, render_nested, render_nested_with_options,
+    render_with_options, ActionMap, ActionSpaceSnapshot, CompressOptions, GeometryMap, NodeBox,
+    RenderedTree, SearchHit, SearchOptions, SearchResults, SemanticNode, SnapshotMeta,
+    SnapshotOptions, TreeFormat, MAX_GEOMETRY_BOXES,
 };
 pub use url_norm::{normalize_url, UrlError};

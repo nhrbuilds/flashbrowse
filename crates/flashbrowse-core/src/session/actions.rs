@@ -57,7 +57,23 @@ impl CdpSession {
 
     /// Re-fetch AXTree, recompress, re-render. Single point of rebuild so
     /// every action funnels through identical state.
+    ///
+    /// A rebuild that fails leaves the session without a tree it can vouch
+    /// for, so the action map is invalidated before the error is returned:
+    /// an id from the tree that is still in memory would otherwise resolve
+    /// against a page the rebuild could not read. This is the same rule the
+    /// BiDi session keeps.
     pub async fn rebuild_tree(&mut self) -> Result<String, CoreError> {
+        match self.rebuild_tree_inner().await {
+            Ok(rendered) => Ok(rendered),
+            Err(error) => {
+                self.invalidate_tree();
+                Err(error)
+            }
+        }
+    }
+
+    async fn rebuild_tree_inner(&mut self) -> Result<String, CoreError> {
         let tree = self.driver.get_full_ax_tree_with_sessions().await?;
         let raw = tree.nodes;
         let node_sessions = tree.node_sessions;
@@ -70,6 +86,7 @@ impl CdpSession {
             &mut self.document_keyer,
             self.driver.as_ref(),
             &self.url,
+            crate::tree::highest_local_id(&nodes),
         )
         .await?;
         let mut action_sessions = build_action_sessions(&nodes, &node_sessions);
@@ -876,9 +893,15 @@ impl CdpSession {
         }
     }
 
-    /// Wait until `backend` is visible + stable (actionability check -
-    /// Playwright-parity, beats fixed-sleep clicking). Polls box center;
-    /// stable = same center twice in a row, visible = center inside viewport.
+    /// Wait until `backend` has a stable box (actionability check -
+    /// Playwright-parity, beats fixed-sleep clicking).
+    ///
+    /// Polls the box center; stable = the same center twice in a row. The
+    /// box only has to exist: whether the center is inside the viewport is
+    /// decided later by [`Self::check_click_geometry`], which asks the page
+    /// for the real `window.innerWidth`/`innerHeight`. A viewport constant
+    /// here would be wrong the moment `browser_emulate` changes the viewport,
+    /// and it used to hold every click past 1280x800 for the whole timeout.
     pub(super) async fn wait_for_actionable(
         &self,
         dom_session_id: &str,
@@ -918,13 +941,7 @@ impl CdpSession {
                 }
             };
             let center = box_center(&resp.model).ok_or(CoreError::NoBoxModel(0))?;
-            let (x, y) = center;
-            let visible = x > 0.0
-                && y > 0.0
-                && x < 1280.0
-                && y < 800.0
-                && resp.model.width > 0.0
-                && resp.model.height > 0.0;
+            let visible = resp.model.width > 0.0 && resp.model.height > 0.0;
             if visible {
                 if prev == Some(center) {
                     stable_count = stable_count.saturating_add(1);

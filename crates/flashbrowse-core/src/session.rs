@@ -407,6 +407,156 @@ pub enum CoreError {
     },
 }
 
+/// The identity of a settled document, as a session file stores it.
+///
+/// `time_origin` is `performance.timeOrigin` of the document and `url` the
+/// URL it was read at. Both are read from the page, so two processes that
+/// look at the same document compute the same identity.
+///
+/// A process that re-attaches compares the attached document against the
+/// hint: the same identity means the document is the one a previous process
+/// already gave the full settle window, so the wait can be skipped. A popup,
+/// a new tab or a reload has a new identity and waits in full.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DocumentIdentityHint {
+    /// `performance.timeOrigin` of the settled document.
+    pub time_origin: Option<String>,
+    /// The URL the identity was read at.
+    pub url: Option<String>,
+}
+
+/// The deadlines one session sets, in one place.
+///
+/// [`Timeouts::PRODUCTION`] holds the production values. A host slower than
+/// the one they were picked on (a two-core Windows CI runner) lengthens them
+/// through `FLASHBROWSE_TEST_TIMEOUT_SCALE`, which CI sets for its test legs
+/// and nothing else sets, so a session with no scale in its environment keeps
+/// exactly the production deadlines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// One RPC to the browser.
+    pub call: Duration,
+    /// The handshake to the browser's control endpoint.
+    pub connect: Duration,
+    /// How long one navigation may take to reach a stable accessibility tree.
+    pub open: Duration,
+}
+
+impl Timeouts {
+    /// The production deadlines.
+    ///
+    /// The transport pair is named from `flashbrowse_cdp` so the two crates
+    /// cannot drift apart, and the settle deadline is the 15s the open loop
+    /// has always used.
+    pub const PRODUCTION: Self = Self {
+        call: flashbrowse_cdp::transport::TransportTimeouts::DEFAULT.call,
+        connect: flashbrowse_cdp::transport::TransportTimeouts::DEFAULT.connect,
+        open: Duration::from_secs(15),
+    };
+
+    /// The production deadlines multiplied by `scale`.
+    ///
+    /// A `scale` of 0 or 1 is [`Timeouts::PRODUCTION`].
+    pub fn scaled(scale: u32) -> Self {
+        let factor = scale.max(1);
+        Self {
+            call: Self::PRODUCTION.call.saturating_mul(factor),
+            connect: Self::PRODUCTION.connect.saturating_mul(factor),
+            open: Self::PRODUCTION.open.saturating_mul(factor),
+        }
+    }
+
+    /// The production deadlines scaled by `FLASHBROWSE_TEST_TIMEOUT_SCALE`.
+    ///
+    /// A test measures the host it runs on: the same assertions pass on an
+    /// idle machine and time out on a loaded two-core runner, so the deadline
+    /// is the part a slow host may move. Only the wait grows; every acceptance
+    /// still needs the same evidence, so a longer deadline can never accept a
+    /// tree a shorter one would have rejected. An absent or unparsable value
+    /// means the production deadlines unchanged.
+    pub fn from_env_scale() -> Self {
+        let scale = std::env::var("FLASHBROWSE_TEST_TIMEOUT_SCALE")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            .unwrap_or(1);
+        Self::scaled(scale)
+    }
+
+    /// These deadlines as the transport's own pair.
+    pub fn transport(self) -> flashbrowse_cdp::transport::TransportTimeouts {
+        flashbrowse_cdp::transport::TransportTimeouts {
+            call: self.call,
+            connect: self.connect,
+        }
+    }
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self::from_env_scale()
+    }
+}
+
+/// The error a settle reports when its deadline expired.
+///
+/// The seconds in the message come from the deadline that actually ran out, so
+/// a log never claims a wait that was not the one performed: a session on a
+/// slow host reports the deadline it used, not the production one. `detail`
+/// carries the settled evidence (the document, whether it ever committed, and
+/// the counters the loop kept), because a failure that reports only a URL
+/// cannot be diagnosed without reproducing it.
+pub(crate) fn settle_timeout_message(timeouts: Timeouts, detail: &str) -> String {
+    format!(
+        "page did not reach a stable accessibility tree within {} seconds: {detail}",
+        timeouts.open.as_secs()
+    )
+}
+
+/// Whether a lifecycle event belongs to the navigation a session issued.
+///
+/// The event emitter forwards every session's events to every subscriber, and
+/// a cross-site frame is its own target with its own session and loader, so an
+/// event has to match both the session and the loader of the navigation being
+/// settled. When the navigation has no loader (a same-document navigation)
+/// there is nothing to compare against and the session is the whole test.
+pub(crate) fn lifecycle_belongs(
+    own_session: bool,
+    loader: Option<&str>,
+    navigated: Option<&str>,
+) -> bool {
+    if !own_session {
+        return false;
+    }
+    match navigated {
+        Some(navigated) => loader == Some(navigated),
+        None => true,
+    }
+}
+
+/// The predicate a settle was still waiting on when its deadline expired.
+///
+/// It names the phase, in the order the loop passes through them, so a failure
+/// says whether the document arrived, the AX tree was announced, or the tree
+/// was still moving.
+pub(crate) fn settle_predicate(
+    committed: bool,
+    ax_complete: bool,
+    raw_ax_nodes: u64,
+    tree_unchanged: bool,
+) -> &'static str {
+    if !committed {
+        "the requested document never committed"
+    } else if raw_ax_nodes == 0 {
+        "the accessibility tree is still empty"
+    } else if !ax_complete {
+        "waiting for Accessibility.loadComplete"
+    } else if !tree_unchanged {
+        "the accessibility tree is still changing"
+    } else {
+        "the quiet window never elapsed"
+    }
+}
+
 /// Session launch configuration.
 #[derive(Debug, Clone, Default)]
 pub struct SessionConfig {
@@ -437,6 +587,11 @@ pub struct SessionConfig {
     pub wss_insecure: bool,
     /// Root directory allowed for MCP storage-state files.
     pub storage_state_root: Option<PathBuf>,
+    /// The deadlines this session sets.
+    ///
+    /// [`Timeouts::default`] is the production behaviour; a slow host scales
+    /// them, which lengthens a wait without weakening what it accepts.
+    pub timeouts: Timeouts,
     /// Whether a `file://` URL may be opened.
     ///
     /// Local files are closed by default on every surface. This is the
@@ -457,6 +612,14 @@ pub struct SessionConfig {
     /// applied again on every attach, exactly like the stealth script and
     /// the blocked URL list.
     pub media_emulation: MediaEmulation,
+    /// A settled document identity a previous process recorded for this target.
+    ///
+    /// When a re-attach lands on the document this identity describes, its
+    /// settle wait can be skipped: that document already had the full quiet
+    /// window when the identity was recorded. A popup, a new tab or a reload
+    /// reports a new identity and waits in full. `None` (the default) always
+    /// waits.
+    pub settled_identity: Option<DocumentIdentityHint>,
 }
 
 impl SessionConfig {
@@ -739,6 +902,23 @@ impl SessionConfig {
 
 type PopupTracker = Arc<std::sync::Mutex<Vec<target::TargetInfo>>>;
 
+/// Every page target the session has seen, newest insertion last.
+///
+/// The pre-action tab snapshot for popup detection used to be a fresh
+/// `Target.getTargets` round trip on every `browser_act` and
+/// `browser_mouse`; this set is maintained by the target events the popup
+/// tracker already consumes, so the snapshot is a clone instead of a round
+/// trip. It is also the fallback source for the popup diff when the popup
+/// tracker missed an event.
+type PageTargetTracker = Arc<std::sync::Mutex<Vec<target::TargetInfo>>>;
+
+/// Payload for `Target.targetDestroyed` events.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetDestroyedEvent {
+    target_id: String,
+}
+
 fn record_popup_target(tracker: &PopupTracker, info: target::TargetInfo) {
     if info.kind != "page" || info.opener_id.is_none() {
         return;
@@ -751,6 +931,29 @@ fn record_popup_target(tracker: &PopupTracker, info: target::TargetInfo) {
         } else {
             list.push(info);
         }
+    }
+}
+
+/// Remember every page target an event reported, whatever its opener.
+fn record_page_target(tracker: &PageTargetTracker, info: target::TargetInfo) {
+    if info.kind != "page" {
+        return;
+    }
+    if let Ok(mut list) = tracker.lock() {
+        if let Some(pos) = list.iter().position(|t| t.target_id == info.target_id) {
+            if let Some(existing) = list.get_mut(pos) {
+                *existing = info;
+            }
+        } else {
+            list.push(info);
+        }
+    }
+}
+
+/// Forget a page target that was destroyed.
+fn forget_page_target(tracker: &PageTargetTracker, target_id: &str) {
+    if let Ok(mut list) = tracker.lock() {
+        list.retain(|t| t.target_id != target_id);
     }
 }
 
@@ -775,35 +978,97 @@ fn take_popup_from_tracker(
     Some(picked)
 }
 
-fn install_popup_tracker(
+/// The newest page target an event reported for `opener_id` that the
+/// pre-action snapshot did not have, without consuming it.
+///
+/// This is the fallback for a popup the popup tracker missed: the target
+/// events also feed the full page list, so the diff needs no round trip.
+fn newest_known_popup(
+    tracker: &PageTargetTracker,
+    opener_id: &str,
+    existing: &std::collections::HashSet<String>,
+) -> Option<target::TargetInfo> {
+    let list = tracker.lock().ok()?;
+    list.iter()
+        .rev()
+        .find(|t| {
+            t.kind == "page"
+                && t.opener_id.as_deref() == Some(opener_id)
+                && !existing.contains(&t.target_id)
+        })
+        .cloned()
+}
+
+/// Merge a tab listing into the page target tracker.
+///
+/// A session that attached to a browser whose tabs were created before it
+/// started listening has seen no events for them; the first caller that
+/// needs the tab set seeds the tracker from one listing, and the events
+/// keep it current afterwards.
+fn seed_page_targets(tracker: &PageTargetTracker, tabs: Vec<target::TargetInfo>) {
+    if let Ok(mut list) = tracker.lock() {
+        for info in tabs {
+            if info.kind != "page" {
+                continue;
+            }
+            if let Some(pos) = list.iter().position(|t| t.target_id == info.target_id) {
+                if let Some(existing) = list.get_mut(pos) {
+                    *existing = info;
+                }
+            } else {
+                list.push(info);
+            }
+        }
+    }
+}
+
+/// Install the target event trackers: the popup tracker for new pages of
+/// this session, and the full page list the pre-action tab snapshots read.
+fn install_target_trackers(
     client: &Arc<CdpClient>,
     stop: tokio::sync::watch::Receiver<()>,
-) -> PopupTracker {
+) -> (PopupTracker, PageTargetTracker) {
     let tracker: PopupTracker = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pages: PageTargetTracker = Arc::new(std::sync::Mutex::new(Vec::new()));
 
     let mut created_rx = client.events().subscribe("Target.targetCreated");
     let t_created = tracker.clone();
+    let p_created = pages.clone();
     let mut stop_created = stop.clone();
     spawn_supervised(client, async move {
         while let Some(v) = recv_until_stop(&mut created_rx, &mut stop_created).await {
             if let Ok(ev) = serde_json::from_value::<target::TargetCreatedEvent>(v) {
-                record_popup_target(&t_created, ev.target_info);
+                record_popup_target(&t_created, ev.target_info.clone());
+                record_page_target(&p_created, ev.target_info);
             }
         }
     });
 
     let mut attached_rx = client.events().subscribe("Target.attachedToTarget");
     let t_attached = tracker.clone();
-    let mut stop_attached = stop;
+    let p_attached = pages.clone();
+    let mut stop_attached = stop.clone();
     spawn_supervised(client, async move {
         while let Some(v) = recv_until_stop(&mut attached_rx, &mut stop_attached).await {
             if let Ok(ev) = serde_json::from_value::<target::AttachedToTargetEvent>(v) {
-                record_popup_target(&t_attached, ev.target_info);
+                record_popup_target(&t_attached, ev.target_info.clone());
+                record_page_target(&p_attached, ev.target_info);
             }
         }
     });
 
-    tracker
+    let mut destroyed_rx = client.events().subscribe("Target.targetDestroyed");
+    let p_destroyed = pages.clone();
+    let mut stop_destroyed = stop;
+    spawn_supervised(client, async move {
+        while let Some(v) = recv_until_stop(&mut destroyed_rx, &mut stop_destroyed).await {
+            if let Ok(ev) = serde_json::from_value::<TargetDestroyedEvent>(v) {
+                forget_page_target(&p_destroyed, &ev.target_id);
+            }
+        }
+    });
+
+    (tracker, pages)
 }
 
 fn settle_shadow_enabled() -> bool {
@@ -1106,12 +1371,28 @@ pub struct EngineSession {
     /// against the tree the call returns turns a silent wrong-region render
     /// into a stated fact.
     target_identity: Option<TargetIdentity>,
+    /// Set when a `section` handle survived an operation that changed the page.
+    ///
+    /// Handles are positional too: `s2` is the second structural entry of the
+    /// tree it was read from, so a page that gains a landmark renames it. The
+    /// identity captured before the call is what lets a post-action render say
+    /// the handle now names a different region instead of rendering it as if
+    /// the caller had asked for that one.
+    section_identity: Option<SectionIdentity>,
 }
 
 /// What a `target` named in the tree it was resolved against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetIdentity {
     pub action_id: u32,
+    pub role: String,
+    pub name: String,
+}
+
+/// What a `section` handle named in the tree it was resolved against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionIdentity {
+    pub handle: u32,
     pub role: String,
     pub name: String,
 }
@@ -1124,6 +1405,8 @@ enum SessionBackend {
 /// One headless Chromium browser + one flattened page target.
 pub struct CdpSession {
     chrome: Option<ChromeProcess>,
+    /// The navigation and call deadlines this session carries.
+    timeouts: Timeouts,
     browser_ws_url: String,
     client: Arc<CdpClient>,
     session_id: String,
@@ -1176,6 +1459,11 @@ pub struct CdpSession {
     downloads: DownloadTracker,
     download_dir: PathBuf,
     popups: PopupTracker,
+    /// Every page target this session has seen, from target events.
+    ///
+    /// Feeds the pre-action tab snapshot for popup detection and the popup
+    /// diff fallback without a `Target.getTargets` round trip.
+    page_targets: PageTargetTracker,
     console: ConsoleTracker,
     network_log: NetworkLogTracker,
     routes: RouteInterceptor,
@@ -1452,6 +1740,7 @@ pub(crate) async fn document_block(
     keyer: &mut DocumentKeyer,
     driver: &dyn BrowserDriver,
     url: &str,
+    local_ids: u32,
 ) -> Result<(u64, u32), CoreError> {
     let origin = driver
         .evaluate(DOCUMENT_KEY_JS)
@@ -1459,7 +1748,11 @@ pub(crate) async fn document_block(
         .ok()
         .and_then(|value| time_origin(Some(&value)));
     let document = keyer.key(origin, url);
-    let offset = space.offset_for(document, url);
+    // The tree size is what tells a revisited document that grew past its
+    // block: its fresh IDs must never overlap the block of the document
+    // next to it, so it is moved to a block above everything the session
+    // has used instead.
+    let offset = space.offset_for(document, url, local_ids);
     Ok((document, offset))
 }
 
