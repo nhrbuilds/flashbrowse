@@ -9,6 +9,6 @@ URL: http://127.0.0.1:PORT/review/12-word-coincidence.html
     Text: Amount
     Text: 120
     Text: dollars
-    [166] Button: "Pay"
+    [167] Button: "Pay"
   Listitem: for account Settings
-    [167] Link: "Settings"
+    [168] Link: "Settings"

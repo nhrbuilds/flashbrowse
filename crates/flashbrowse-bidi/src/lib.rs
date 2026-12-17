@@ -41,6 +41,3 @@ pub use launcher::{
     FirefoxLaunchOptions, FirefoxProcess,
 };
 pub use transport::BidiClient;
-
-/// Firefox WebDriver BiDi backend is implemented and available via `--engine firefox`.
-pub const FIREFOX_EXPERIMENTAL: bool = false;

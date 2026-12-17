@@ -17,9 +17,12 @@ use flashbrowse_bidi::protocol::{browsing_context, script, session};
 const PAGE: &str = "<!doctype html><html><body><p>PAGE-TEXT</p><iframe src=\"/slow-frame.html\"></iframe></body></html>";
 const FRAME: &str = "<!doctype html><html><body><p>FRAME-TEXT</p></body></html>";
 
-/// How long the frame's document takes to arrive, well past the navigate budget
-/// the tests pass, so the load event really is deferred by the frame.
-const FRAME_DELAY: Duration = Duration::from_millis(800);
+/// How long the frame's document takes to arrive. It is well past the navigate
+/// budget this test passes, so the load event really is deferred by the frame,
+/// and it fits inside the probe's three second frame grace, so a machine that
+/// commits slowly still accepts the document once the frame settles instead of
+/// reporting a timeout for a page that committed.
+const FRAME_DELAY: Duration = Duration::from_millis(2_500);
 
 fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -60,6 +63,11 @@ fn handle(mut stream: std::net::TcpStream) {
         }
         // Never answers, so the navigation never commits.
         "/never.html" => std::thread::sleep(Duration::from_secs(30)),
+        // A page with no frames, used to warm the browser first.
+        "/warm.html" => respond(
+            &mut stream,
+            "<!doctype html><html><body><p>WARM</p></body></html>",
+        ),
         _ => respond(&mut stream, PAGE),
     }
 }
@@ -103,13 +111,27 @@ async fn a_deferred_load_event_is_not_a_navigation_failure() {
         .await
         .expect("a tab");
 
-    // The frame needs FRAME_DELAY, so a 300ms budget expires first.
+    // Warm the browser first. A cold first navigation can outlast any budget
+    // on a slow runner, and that cold start is what the retry exists for; this
+    // test is about the deferred load event, so the browser must be warm before
+    // the navigation it measures.
+    browsing_context::navigate_with_timeout(
+        &client,
+        &tab,
+        &format!("{base}/warm.html"),
+        "complete",
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("warm the browser");
+
+    // The frame needs FRAME_DELAY, so a one second budget expires first.
     let result = browsing_context::navigate_with_timeout(
         &client,
         &tab,
         &format!("{base}/page.html"),
         "complete",
-        Duration::from_millis(300),
+        Duration::from_secs(1),
     )
     .await;
     assert!(

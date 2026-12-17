@@ -1,7 +1,3 @@
-// Only the Unix pipe launch below resolves the browser, so the import is
-// Unix only. On Windows the name is never used, and an unused import is a
-// hard error under `clippy -D warnings`.
-#[cfg(unix)]
 use super::discovery::find_chrome_for;
 use super::process::remove_profile;
 use super::profile::{
@@ -9,6 +5,15 @@ use super::profile::{
 };
 use super::ChromeProcess;
 use super::*;
+
+/// Resolve the Chromium binary for both pipe and WebSocket launches.
+///
+/// Both transports must pass `opts.chrome_variant` through to discovery so
+/// `FLASHBROWSE_CHROME_VARIANT=full` works on Windows (which always uses the
+/// WebSocket transport) and for persistent sessions on every platform.
+fn resolve_launch_chrome(opts: &LaunchOptions) -> Result<PathBuf, CdpError> {
+    find_chrome_for(opts.chrome_path.as_ref(), opts.chrome_variant)
+}
 
 /// Launch headless Chromium.
 ///
@@ -44,7 +49,7 @@ async fn launch_chrome_inner(opts: LaunchOptions) -> Result<ChromeProcess, CdpEr
 
 #[cfg(unix)]
 async fn launch_chrome_pipe(opts: &LaunchOptions) -> Result<ChromeProcess, CdpError> {
-    let chrome_path = find_chrome_for(opts.chrome_path.as_ref(), opts.chrome_variant)?;
+    let chrome_path = resolve_launch_chrome(opts)?;
     let (user_data_dir, owned_dir) = match &opts.user_data_dir {
         Some(d) => {
             create_dir_all(d)?;
@@ -141,6 +146,54 @@ async fn launch_chrome_pipe(opts: &LaunchOptions) -> Result<ChromeProcess, CdpEr
     })
 }
 
+/// Where Chromium's stderr goes once the DevTools URL has been found.
+///
+/// Unset or empty is the production behaviour: the pipe is dropped. `1`
+/// forwards every later line to this process's stderr, anything else is a file
+/// path the lines are appended to, so a CI step can upload it. Chromium names a
+/// refused navigation, a network-service restart and a renderer crash there,
+/// which is the browser's own testimony instead of an inference from timing.
+enum ChromeLog {
+    Off,
+    Stderr,
+    File(std::fs::File),
+}
+
+fn chrome_log() -> ChromeLog {
+    match std::env::var("FLASHBROWSE_CHROME_LOG") {
+        Ok(value) if value == "1" => ChromeLog::Stderr,
+        Ok(value) if !value.is_empty() => {
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&value)
+            {
+                Ok(file) => ChromeLog::File(file),
+                Err(_) => ChromeLog::Off,
+            }
+        }
+        _ => ChromeLog::Off,
+    }
+}
+
+fn forward_chrome_log(log: &mut ChromeLog, line: &[u8]) {
+    match log {
+        ChromeLog::Off => {}
+        ChromeLog::Stderr => {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "[chrome] {}",
+                String::from_utf8_lossy(line)
+            );
+        }
+        ChromeLog::File(file) => {
+            use std::io::Write;
+            let _ = writeln!(file, "[chrome] {}", String::from_utf8_lossy(line));
+        }
+    }
+}
+
 async fn await_devtools_ws_url(child: &mut Child) -> Result<String, CdpError> {
     let stderr = child.stderr.take().ok_or_else(|| {
         std::io::Error::new(
@@ -149,9 +202,14 @@ async fn await_devtools_ws_url(child: &mut Child) -> Result<String, CdpError> {
         )
     })?;
     let (tx, rx) = oneshot::channel::<String>();
+    // The sender is taken once: the reader now outlives the send when it
+    // forwards Chromium's logs.
+    let mut tx = Some(tx);
 
     tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
+        let mut log = chrome_log();
+        let mut reported = false;
         const MAX_DEVTOOLS_LINE: usize = 64 * 1024;
         let mut line = Vec::new();
         let mut discard = false;
@@ -162,7 +220,9 @@ async fn await_devtools_ws_url(child: &mut Child) -> Result<String, CdpError> {
                         .ok()
                         .and_then(parse_devtools_ws_url)
                     {
-                        let _ = tx.send(url.to_string());
+                        if let Some(sender) = tx.take() {
+                            let _ = sender.send(url.to_string());
+                        }
                     }
                 }
                 break;
@@ -186,8 +246,15 @@ async fn await_devtools_ws_url(child: &mut Child) -> Result<String, CdpError> {
                         .ok()
                         .and_then(parse_devtools_ws_url)
                     {
-                        let _ = tx.send(url.to_string());
-                        break;
+                        if let Some(sender) = tx.take() {
+                            let _ = sender.send(url.to_string());
+                        }
+                        reported = true;
+                        if matches!(log, ChromeLog::Off) {
+                            break;
+                        }
+                    } else if reported {
+                        forward_chrome_log(&mut log, &line);
                     }
                 }
                 discard = false;
@@ -262,7 +329,7 @@ pub async fn launch_chrome_ws(opts: LaunchOptions) -> Result<ChromeProcess, CdpE
 
 async fn launch_chrome_ws_inner(opts: LaunchOptions) -> Result<ChromeProcess, CdpError> {
     crate::transport::require_runtime()?;
-    let chrome_path = find_chrome(opts.chrome_path.as_ref())?;
+    let chrome_path = resolve_launch_chrome(&opts)?;
     #[cfg(windows)]
     protect_parent_stdio()?;
     let (user_data_dir, owned_dir) = match opts.user_data_dir {
@@ -355,4 +422,29 @@ fn protect_parent_stdio() -> std::io::Result<()> {
 pub(super) fn configure_process_group(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     command.as_std_mut().process_group(0);
+}
+
+#[cfg(test)]
+mod launch_resolution_tests {
+    use super::resolve_launch_chrome;
+    use crate::launcher::{ChromeVariant, LaunchOptions};
+
+    #[test]
+    fn explicit_path_still_resolves_through_shared_helper() {
+        let dir =
+            std::env::temp_dir().join(format!("flashbrowse-resolve-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let fake = dir.join("fake-chrome");
+        std::fs::write(&fake, b"bin").expect("write fake binary");
+
+        let opts = LaunchOptions {
+            chrome_path: Some(fake.clone()),
+            chrome_variant: Some(ChromeVariant::Full),
+            ..LaunchOptions::default()
+        };
+        let resolved = resolve_launch_chrome(&opts).expect("explicit path resolves");
+        assert_eq!(resolved, fake);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

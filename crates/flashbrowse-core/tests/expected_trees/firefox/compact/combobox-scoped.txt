@@ -1,3 +1,3 @@
 # fb2 | http://127.0.0.1:PORT/combobox-scoped.html | Scoped combobox
  mi #15 France
- cb #16 Choose a country
+ cb #16 Choose a country (value="Choose a country")

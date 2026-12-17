@@ -1,6 +1,12 @@
 (() => {
+  // Tag names are compared in their namespace form. An HTML element's
+  // `tagName` is uppercase but an SVG element's is lowercase, so a set of
+  // uppercase names missed `<svg><style>` and printed its CSS rules as page
+  // text. `localName` is lowercase for both namespaces, so one set covers
+  // every element.
+  const tagOf = (el) => (el && el.localName) || "";
   const SKIP_TAGS = new Set([
-    "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "META", "LINK", "BASE",
+    "script", "style", "noscript", "template", "head", "meta", "link", "base",
   ]);
   const ACTIONABLE_TAG_ROLES = new Set([
     "button", "link", "menuitem", "menuitemcheckbox", "menuitemradio",
@@ -8,15 +14,53 @@
     "combobox", "spinbutton", "slider", "color", "fileinput",
     "disclosuretriangle",
   ]);
-  const SUBTREE_SKIP_NAME_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+  const SUBTREE_SKIP_NAME_TAGS = new Set(["script", "style", "noscript", "template"]);
   const NON_ARIA_SKIP_TAGS = new Set([
-    "HTML", "BODY", "A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "SUMMARY", "LABEL", "OPTION",
+    "html", "body", "a", "button", "input", "select", "textarea", "summary", "label", "option",
+  ]);
+  // Roles a non-interactive element may carry and still be treated as a
+  // click target of its own.
+  const NON_ARIA_CLICKABLE_ROLES = new Set([
+    "generic", "none", "presentation", "group", "section", "paragraph", "image",
+  ]);
+  // Every WAI-ARIA 1.2 role (plus the `img`/`image` spelling) so an unknown
+  // token in a role list is skipped for the next one instead of being
+  // exposed as a role no browser computes. Chromium ignores unknown tokens.
+  const VALID_ARIA_ROLES = new Set([
+    "alert", "alertdialog", "application", "article", "banner", "blockquote",
+    "button", "caption", "cell", "checkbox", "code", "columnheader", "combobox",
+    "complementary", "contentinfo", "definition", "deletion", "dialog",
+    "directory", "document", "emphasis", "feed", "figure", "form", "generic",
+    "grid", "gridcell", "group", "heading", "image", "insertion", "link",
+    "list", "listbox", "listitem", "log", "main", "mark", "marquee", "math",
+    "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "meter",
+    "navigation", "none", "note", "option", "paragraph", "presentation",
+    "progressbar", "radio", "radiogroup", "region", "row", "rowgroup",
+    "rowheader", "scrollbar", "search", "searchbox", "separator", "slider",
+    "spinbutton", "status", "strong", "subscript", "suggestion", "superscript",
+    "switch", "tab", "table", "tablist", "tabpanel", "term", "textbox", "time",
+    "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem",
+  ]);
+  // Roles whose accessible name Chromium computes from their content.
+  const NAME_FROM_CONTENT_ROLES = new Set([
+    "heading", "button", "link", "tab", "menuitem", "menuitemcheckbox",
+    "menuitemradio", "option", "checkbox", "radio", "switch", "columnheader",
+    "rowheader", "cell", "gridcell", "fileinput", "draggable",
+    "disclosuretriangle",
   ]);
 
   let nextAxId = 1;
   let nextBackendId = 1;
   const axNodes = [];
   const targetNodes = [];
+
+  // One computed style per element. The walk used to ask for the same
+  // element's style up to nine times (hidden checks, generated content,
+  // cursor, white-space), and every answer is the same for the life of this
+  // synchronous walk. Generated content is computed once per pseudo too.
+  const styleCache = new WeakMap();
+  const pseudoCache = new WeakMap();
+  const layoutTableCache = new WeakMap();
 
   // The optional selector of a targeting call. When it is set, every
   // element the walk reaches is tested against it, including the ones the
@@ -39,8 +83,38 @@
     return matched;
   }
 
+  function styleOf(el, win) {
+    if (!el) return null;
+    let style = styleCache.get(el);
+    if (style === undefined) {
+      try {
+        style = win.getComputedStyle(el);
+      } catch (_) {
+        style = null;
+      }
+      styleCache.set(el, style);
+    }
+    return style;
+  }
+
   function normSpace(s) {
     return (s || "").replace(/\s+/g, " ").trim();
+  }
+
+  // Text of a document preformatted by its white-space value. Newlines are
+  // content there (a code block, a log line): collapsing them glued
+  // separate lines together and lost the line breaks the page shows.
+  function normPreformatted(s) {
+    return (s || "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/[ \t\f\v]+/g, " ")
+      .replace(/^[ \t\n]+|[ \t\n]+$/g, "");
+  }
+
+  function isPreformatted(el, win) {
+    const cs = styleOf(el, win);
+    if (!cs || !cs.whiteSpace) return false;
+    return cs.whiteSpace.indexOf("pre") === 0;
   }
 
   // Closed shadow roots are recorded on their host by the `attachShadow`
@@ -59,13 +133,12 @@
     }
   }
 
-  // Text rendered by a `::before` / `::after` rule. Chromium includes generated
-  // content in the AX tree (and in accessible names); a DOM walk must read it
-  // from computed style or the visible text is lost.
-  function generatedContent(el, win, which) {
+  function computedGeneratedContent(el, win, which) {
     try {
       const cs = win.getComputedStyle(el, which);
       if (!cs || cs.display === "none") return "";
+      // A pseudo-element that is not visible is not in Chromium's tree.
+      if (cs.visibility === "hidden" || cs.visibility === "collapse") return "";
       const raw = cs.content;
       if (!raw || raw === "none" || raw === "normal") return "";
       // Drop url(...) tokens: those are images, not text.
@@ -85,28 +158,75 @@
     }
   }
 
+  // Text rendered by a `::before` / `::after` rule. Chromium includes generated
+  // content in the AX tree (and in accessible names); a DOM walk must read it
+  // from computed style or the visible text is lost.
+  function generatedContent(el, win, which) {
+    let entry = pseudoCache.get(el);
+    if (!entry) {
+      entry = { "::before": null, "::after": null };
+      pseudoCache.set(el, entry);
+    }
+    if (entry[which] === null) {
+      entry[which] = computedGeneratedContent(el, win, which);
+    }
+    return entry[which];
+  }
+
+  // An `inert` subtree cannot be focused, clicked or read by assistive
+  // technology, and Chromium leaves it out of the accessibility tree. A
+  // modal `<dialog>` makes everything outside it inert in the same way.
+  let modalDialog;
+  let modalDialogRead = false;
+
+  function activeModalDialog() {
+    if (!modalDialogRead) {
+      modalDialogRead = true;
+      modalDialog = null;
+      try {
+        modalDialog = document.querySelector("dialog:modal");
+      } catch (_) {
+        modalDialog = null;
+      }
+    }
+    return modalDialog;
+  }
+
+  function inInertSubtree(el) {
+    if (el.inert === true || el.hasAttribute("inert")) return true;
+    const modal = activeModalDialog();
+    if (modal && el !== modal) {
+      // `contains` does not cross a shadow boundary, so the modal rule only
+      // speaks for elements of the modal's own document tree.
+      const root = el.getRootNode ? el.getRootNode() : document;
+      if (root === document && !modal.contains(el)) return true;
+    }
+    return false;
+  }
+
   function isElementHidden(el, win) {
     if (!el || el.nodeType !== 1) return true;
-    if (SKIP_TAGS.has(el.tagName)) return true;
+    if (SKIP_TAGS.has(tagOf(el))) return true;
     if (el.hasAttribute("hidden")) return true;
     if (el.getAttribute("aria-hidden") === "true") return true;
-    if (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "hidden") return true;
-    try {
-      const cs = win.getComputedStyle(el);
+    if (inInertSubtree(el)) return true;
+    if (tagOf(el) === "input" && (el.type || "").toLowerCase() === "hidden") return true;
+    const cs = styleOf(el, win);
+    if (cs) {
       if (cs.display === "none") return true;
       if (cs.visibility === "hidden" || cs.visibility === "collapse") return true;
-    } catch (_) {}
+    }
     return false;
   }
 
   function subtreeIsHidden(el, win) {
     if (!el || el.nodeType !== 1) return true;
-    if (SKIP_TAGS.has(el.tagName)) return true;
+    if (SKIP_TAGS.has(tagOf(el))) return true;
     if (el.hasAttribute("hidden")) return true;
     if (el.getAttribute("aria-hidden") === "true") return true;
-    try {
-      if (win.getComputedStyle(el).display === "none") return true;
-    } catch (_) {}
+    if (inInertSubtree(el)) return true;
+    const cs = styleOf(el, win);
+    if (cs && cs.display === "none") return true;
     return false;
   }
 
@@ -120,8 +240,9 @@
     const raw = el.getAttribute("role");
     if (!raw) return null;
     for (const part of raw.trim().toLowerCase().split(/\s+/)) {
+      if (!part) continue;
       if (part === "img") return "image";
-      if (part) return part;
+      if (VALID_ARIA_ROLES.has(part)) return part;
     }
     return null;
   }
@@ -134,15 +255,108 @@
     return false;
   }
 
-  function implicitRole(el, ancestorsInsideArticle) {
-    const tag = el.tagName;
-    if (/^H[1-6]$/.test(tag)) return "heading";
-    if (tag === "A" && el.hasAttribute("href")) return "link";
-    if (tag === "BUTTON") return "button";
+  // Chromium keeps a table in the accessibility tree as a data table only
+  // when it says it is one. A `<table>` used for layout (no caption, no
+  // header cells, no header group, no border) becomes `LayoutTable`, whose
+  // scaffolding the compressor folds away, and the cell text is emitted by
+  // the cells' children. Without this, a layout table produced a `Row:` line
+  // Chrome never shows.
+  function hasCellBorder(cs) {
+    if (!cs) return false;
+    return (parseFloat(cs.borderTopWidth) || 0) > 0
+      || (parseFloat(cs.borderRightWidth) || 0) > 0
+      || (parseFloat(cs.borderBottomWidth) || 0) > 0
+      || (parseFloat(cs.borderLeftWidth) || 0) > 0;
+  }
+
+  function isLayoutTable(table) {
+    const cached = layoutTableCache.get(table);
+    if (cached !== undefined) return cached;
+    let layout = false;
+    if (!table.hasAttribute("role")) {
+      layout = true;
+      if (table.querySelector("caption, thead, tfoot, th, colgroup, col")) {
+        layout = false;
+      } else if (table.hasAttribute("summary") || table.hasAttribute("headers")) {
+        layout = false;
+      } else if (table.hasAttribute("border") && table.getAttribute("border") !== "0") {
+        layout = false;
+      } else if (table.querySelector("[headers]")) {
+        layout = false;
+      } else {
+        const win = table.ownerDocument ? table.ownerDocument.defaultView : null;
+        for (const cell of table.querySelectorAll("td")) {
+          if (hasCellBorder(styleOf(cell, win))) {
+            layout = false;
+            break;
+          }
+        }
+      }
+    }
+    layoutTableCache.set(table, layout);
+    return layout;
+  }
+
+  function insideLayoutTable(el) {
+    const table = el.closest ? el.closest("table") : null;
+    return table ? isLayoutTable(table) : false;
+  }
+
+  // Sectioning content scopes a `<header>`/`<footer>`: only a page-level one
+  // is a landmark, one inside an article, aside, main, nav or section is a
+  // plain container.
+  function hasSectioningAncestor(el) {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const tag = tagOf(node);
+      if (tag === "article" || tag === "aside" || tag === "main"
+          || tag === "nav" || tag === "section") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Attributes that do not give a wrapper a meaning of its own.
+  const PRESENTATION_ATTRIBUTES = new Set(["class", "style", "id", "dir", "lang", "slot", "part"]);
+
+  function hasOnlyPresentationAttributes(el) {
+    const attrs = el.attributes;
+    for (let i = 0; i < attrs.length; i += 1) {
+      const name = attrs[i].name;
+      if (PRESENTATION_ATTRIBUTES.has(name) || name.indexOf("data-") === 0) continue;
+      return false;
+    }
+    return true;
+  }
+
+  // An inline element Chromium does not make a node for. Chromium keeps a
+  // block wrapper in the tree but folds an inline one (`span`, `b`, `code`)
+  // into its parent, so the same text sits one level shallower there. The
+  // Firefox walk used to emit a `generic` node for every inline wrapper,
+  // which pushed a table cell's text past the row renderer's depth bound and
+  // lost it.
+  function isFoldableWrapper(el, role, win) {
+    if (role !== "generic") return false;
+    if (shadowRootOf(el)) return false;
+    if (!hasOnlyPresentationAttributes(el)) return false;
+    const cs = styleOf(el, win);
+    if (!cs || cs.display !== "inline") return false;
+    if (isNonAriaClickable(el, role, win)) return false;
+    if (generatedContent(el, win, "::before") || generatedContent(el, win, "::after")) {
+      return false;
+    }
+    return true;
+  }
+
+  function implicitRole(el) {
+    const tag = tagOf(el);
+    if (/^h[1-6]$/.test(tag)) return "heading";
+    if (tag === "a" && el.hasAttribute("href")) return "link";
+    if (tag === "button") return "button";
     // Chromium reports a <summary> as a disclosure triangle, so both
     // engines name the same control the same way.
-    if (tag === "SUMMARY") return "disclosuretriangle";
-    if (tag === "INPUT") {
+    if (tag === "summary") return "disclosuretriangle";
+    if (tag === "input") {
       const t = (el.type || "text").toLowerCase();
       if (t === "checkbox") return "checkbox";
       if (t === "radio") return "radio";
@@ -162,37 +376,47 @@
       }
       return "textbox";
     }
-    if (tag === "TEXTAREA") return "textbox";
-    if (tag === "SELECT") return el.multiple || el.size > 1 ? "listbox" : "combobox";
-    if (tag === "OPTION") return "option";
-    if (tag === "UL" || tag === "OL" || tag === "MENU") return "list";
-    if (tag === "LI") return "listitem";
-    if (tag === "TABLE") return "table";
-    if (tag === "TR") return "row";
-    if (tag === "TH") return "columnheader";
-    if (tag === "TD") return "cell";
-    if (tag === "IMG") return "image";
-    if (tag === "P") return "paragraph";
-    if (tag === "IFRAME") return "Iframe";
-    if (tag === "MAIN") return "main";
-    if (tag === "NAV") return "navigation";
-    if (tag === "HEADER") return ancestorsInsideArticle ? "generic" : "banner";
-    if (tag === "FOOTER") return ancestorsInsideArticle ? "generic" : "contentinfo";
-    if (tag === "ASIDE") return "complementary";
-    if (tag === "ARTICLE") return "article";
+    if (tag === "textarea") return "textbox";
+    if (tag === "select") return el.multiple || el.size > 1 ? "listbox" : "combobox";
+    if (tag === "option") return "option";
+    if (tag === "ul" || tag === "ol" || tag === "menu") return "list";
+    if (tag === "li") return "listitem";
+    if (tag === "table") return isLayoutTable(el) ? "LayoutTable" : "table";
+    if (tag === "tr") return insideLayoutTable(el) ? "LayoutTableRow" : "row";
+    if (tag === "th") {
+      if (insideLayoutTable(el)) return "LayoutTableCell";
+      // Chromium reports a row header as `rowheader`; the scope attribute is
+      // how the author asks for one.
+      return el.getAttribute("scope") === "row" ? "rowheader" : "columnheader";
+    }
+    if (tag === "td") return insideLayoutTable(el) ? "LayoutTableCell" : "cell";
+    if (tag === "img") return "image";
+    // Chromium exposes the SVG root under its own internal role.
+    if (tag === "svg") return "SvgRoot";
+    if (tag === "p") return "paragraph";
+    if (tag === "iframe") return "Iframe";
+    if (tag === "main") return "main";
+    if (tag === "nav") return "navigation";
+    if (tag === "header") return hasSectioningAncestor(el) ? "generic" : "banner";
+    if (tag === "footer") return hasSectioningAncestor(el) ? "generic" : "contentinfo";
+    if (tag === "aside") return "complementary";
+    if (tag === "article") return "article";
     // A form is a landmark only when it has an accessible name; Chromium
     // exposes an unnamed one as a plain container.
-    if (tag === "FORM") return hasLandmarkName(el) ? "form" : "generic";
-    if (tag === "DIALOG") return "dialog";
-    if (tag === "LABEL") return "LabelText";
+    if (tag === "form") return hasLandmarkName(el) ? "form" : "generic";
+    // A section with an accessible name is a region; without one it is a
+    // plain container, exactly as Chromium computes it.
+    if (tag === "section") return hasLandmarkName(el) ? "region" : "generic";
+    if (tag === "dialog") return "dialog";
+    if (tag === "label") return "LabelText";
     // Chromium reports a fieldset as a group named after its legend, and
     // the legend itself as its own node.
-    if (tag === "FIELDSET") return "group";
-    if (tag === "LEGEND") return "legend";
+    if (tag === "fieldset") return "group";
+    if (tag === "legend") return "legend";
     // A draggable element without a role has no entry of its own in the
     // tree, so it gets a role of its own and becomes a target.
     if (el.getAttribute && el.getAttribute("draggable") === "true") {
-      const text = (el.innerText || el.textContent || "").trim();
+      const text = (el.textContent || "").trim();
       if (text && text.length <= 120) return "draggable";
     }
     return "generic";
@@ -215,97 +439,156 @@
   // Elements the AX walk did not read because it hit its depth limit.
   let omittedNodes = 0;
   // Elements whose derived name could not be read completely because the
-  // name-text walk hit its depth limit.
+  // name-text walk hit its depth limit, plus the text carriers the AX walk
+  // left out at its own depth limit.
   let omittedTextNodes = 0;
   // The accessible name a wrapping <label> already gave its control. Text
   // inside that label which the name already carries is not emitted again.
   let suppressName = null;
 
   // Count the element descendants of a node without building AX nodes for
-  // them. The count is what the tree reports as left out.
-  function countSubtreeElements(el) {
-    let count = 0;
-    const stack = el && el.childNodes ? Array.prototype.slice.call(el.childNodes) : [];
-    while (stack.length > 0) {
-      const node = stack.pop();
-      if (!node || node.nodeType !== 1) continue;
-      count += 1;
-      const children = node.childNodes;
-      if (!children) continue;
+  // them, and how many of them carry visible text. The counts are what the
+  // tree reports as left out.
+  function countSubtree(node) {
+    let elements = 0;
+    let textCarriers = 0;
+    const stack = [];
+    const pushChildren = (parent) => {
+      const children = parent && parent.childNodes;
+      if (!children) return;
       for (let i = 0; i < children.length; i += 1) stack.push(children[i]);
+    };
+    // Descend the way the walk descends: a shadow host renders its shadow
+    // tree and not its light children, and a slot with assigned nodes renders
+    // those and not its fallback. Counting only `childNodes` under-reported
+    // what a depth cut left out, and counting fallback beside the assigned
+    // nodes over-reported it.
+    const pushRendered = (el) => {
+      const shadow = el && el.nodeType === 1 ? shadowRootOf(el) : null;
+      if (shadow) {
+        pushChildren(shadow);
+        return;
+      }
+      if (el && tagOf(el) === "slot" && typeof el.assignedNodes === "function") {
+        const assigned = el.assignedNodes({ flatten: true });
+        if (assigned.length > 0) {
+          for (let i = 0; i < assigned.length; i += 1) stack.push(assigned[i]);
+          return;
+        }
+      }
+      pushChildren(el);
+    };
+    pushRendered(node);
+    while (stack.length > 0) {
+      const child = stack.pop();
+      if (!child) continue;
+      if (child.nodeType === 3) {
+        if (child.nodeValue && normSpace(child.nodeValue)) textCarriers += 1;
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      elements += 1;
+      if (tagOf(child) === "img" && normSpace(child.getAttribute("alt") || "")) {
+        textCarriers += 1;
+      }
+      pushRendered(child);
     }
-    return count;
+    return { elements, textCarriers };
   }
 
-  function textFromSubtree(node, win, skipSelfHidden, depth) {
+  function textFromSubtree(node, win, skipSelfHidden, depth, preformatted) {
     if (!node) return "";
     const level = depth || 0;
     if (level > MAX_NAME_TEXT_DEPTH) {
+      const counted = countSubtree(node);
       omittedTextNodes += 1;
-      omittedNodes += countSubtreeElements(node);
+      omittedNodes += counted.elements;
       return "";
     }
     if (node.nodeType === 3) {
-      return normSpace(node.nodeValue);
+      return preformatted ? normPreformatted(node.nodeValue) : normSpace(node.nodeValue);
     }
     if (node.nodeType !== 1) return "";
-    if (SUBTREE_SKIP_NAME_TAGS.has(node.tagName)) return "";
+    const tag = tagOf(node);
+    if (SUBTREE_SKIP_NAME_TAGS.has(tag)) return "";
     if (!skipSelfHidden && subtreeIsHidden(node, win)) return "";
-    if (node.tagName === "IMG") {
+    if (tag === "img") {
       return normSpace(node.getAttribute("alt") || "");
     }
-    if (node.tagName === "INPUT") {
+    if (tag === "input") {
       const t = (node.type || "").toLowerCase();
       if (t === "button" || t === "submit" || t === "reset") {
         return normSpace(node.value);
       }
       return "";
     }
-    if (node.tagName === "SELECT" || node.tagName === "TEXTAREA") {
+    if (tag === "select" || tag === "textarea") {
       return "";
     }
+    const pre = preformatted || tag === "pre" || isPreformatted(node, win);
     const parts = [];
     const beforeText = generatedContent(node, win, "::before");
     if (beforeText) parts.push(beforeText);
     const nodeShadow = shadowRootOf(node);
     if (nodeShadow) {
       for (const child of nodeShadow.childNodes) {
-        const t = textFromSubtree(child, win, false, level + 1);
+        const t = textFromSubtree(child, win, false, level + 1, pre);
         if (t) parts.push(t);
       }
     }
-    for (const child of node.childNodes) {
-      const t = textFromSubtree(child, win, false, level + 1);
-      if (t) parts.push(t);
+    // A shadow host renders its light DOM through the slots of its shadow
+    // root, never directly: an unslotted light child is not rendered at all.
+    if (tag === "slot" && typeof node.assignedNodes === "function") {
+      const assigned = node.assignedNodes({ flatten: true });
+      const projected = assigned.length > 0 ? assigned : node.childNodes;
+      for (const child of projected) {
+        const t = textFromSubtree(child, win, false, level + 1, pre);
+        if (t) parts.push(t);
+      }
+    } else {
+      for (const child of node.childNodes) {
+        const t = textFromSubtree(child, win, false, level + 1, pre);
+        if (t) parts.push(t);
+      }
     }
     const afterText = generatedContent(node, win, "::after");
     if (afterText) parts.push(afterText);
     return normSpace(parts.join(" "));
   }
 
-  function labelForControl(el, doc, win) {
-    const root = el.getRootNode ? el.getRootNode() : doc;
-    if (el.id) {
-      const labels = (root && root.querySelectorAll ? root : doc).querySelectorAll("label[for]");
-      for (const lbl of labels) {
-        if (lbl.htmlFor === el.id) {
-          const text = textFromSubtree(lbl, win, true);
-          if (text) return text;
-        }
-      }
+  // The text a `<label>` gives to its control, without the control's own
+  // subtree. A wrapping label owns everything around the control; a `for`
+  // label owns its whole content.
+  function labelText(label, control, win) {
+    if (!label.contains || !control || !label.contains(control)) {
+      return textFromSubtree(label, win, true);
     }
-    const ancestorLabel = el.closest ? el.closest("label") : null;
-    if (ancestorLabel) {
-      const cloneParts = [];
-      for (const ch of ancestorLabel.childNodes) {
-        if (ch === el || (ch.contains && ch.contains(el))) continue;
-        const t = textFromSubtree(ch, win, false);
-        if (t) cloneParts.push(t);
-      }
-      const joined = normSpace(cloneParts.join(" "));
-      if (joined) return joined;
+    const parts = [];
+    for (const child of label.childNodes) {
+      if (child === control || (child.contains && child.contains(control))) continue;
+      const t = textFromSubtree(child, win, false);
+      if (t) parts.push(t);
     }
-    return "";
+    return normSpace(parts.join(" "));
+  }
+
+  // A control's labels: its own `for` labels and the label that wraps it, in
+  // tree order. `el.labels` answers that without scanning every label in the
+  // document per control.
+  function labelForControl(el, win) {
+    const labels = [];
+    if (el.labels) {
+      for (const label of el.labels) labels.push(label);
+    } else {
+      const ancestor = el.closest ? el.closest("label") : null;
+      if (ancestor) labels.push(ancestor);
+    }
+    const parts = [];
+    for (const label of labels) {
+      const text = labelText(label, el, win);
+      if (text) parts.push(text);
+    }
+    return normSpace(parts.join(" "));
   }
 
   function computeName(el, role, doc, win) {
@@ -316,7 +599,10 @@
       for (const id of labelledBy.trim().split(/\s+/)) {
         const ref = (root && root.getElementById ? root.getElementById(id) : null) || doc.getElementById(id);
         if (ref) {
-          const t = textFromSubtree(ref, win, true);
+          // A reference that carries its own `aria-label` is named by it:
+          // Chromium reads the target's accessible name, not its text.
+          const own = normSpace(ref.getAttribute("aria-label") || "");
+          const t = own || textFromSubtree(ref, win, true);
           if (t) parts.push(t);
         }
       }
@@ -327,7 +613,8 @@
     if (ariaLabel && normSpace(ariaLabel)) {
       return normSpace(ariaLabel);
     }
-    if (el.tagName === "INPUT") {
+    const tag = tagOf(el);
+    if (tag === "input") {
       const t = (el.type || "text").toLowerCase();
       if (t === "image") {
         // Chromium's order for image buttons: alt, then value, then title.
@@ -345,7 +632,7 @@
         if (t === "submit") return "Submit";
         if (t === "reset") return "Reset";
       }
-      const lbl = labelForControl(el, doc, win);
+      const lbl = labelForControl(el, win);
       if (lbl) return lbl;
       const ph = normSpace(el.getAttribute("placeholder") || "");
       if (ph) return ph;
@@ -354,24 +641,17 @@
       if (t === "file") return "Choose File";
       return "";
     }
-    if (el.tagName === "TEXTAREA" || el.tagName === "SELECT") {
-      const lbl = labelForControl(el, doc, win);
+    if (tag === "textarea" || tag === "select") {
+      const lbl = labelForControl(el, win);
       if (lbl) return lbl;
       const ph = normSpace(el.getAttribute("placeholder") || "");
       if (ph) return ph;
       return normSpace(el.getAttribute("title") || "");
     }
-    if (el.tagName === "IMG") {
+    if (tag === "img") {
       return normSpace(el.getAttribute("alt") || el.getAttribute("title") || "");
     }
-    if (
-      role === "heading" || role === "button" || role === "link" ||
-      role === "tab" || role === "menuitem" || role === "option" ||
-      role === "checkbox" || role === "radio" || role === "switch" ||
-      role === "columnheader" || role === "rowheader" || role === "cell" ||
-      role === "fileinput" || role === "draggable" ||
-      role === "disclosuretriangle"
-    ) {
+    if (NAME_FROM_CONTENT_ROLES.has(role)) {
       const txt = textFromSubtree(el, win, true);
       if (txt) return txt;
       return normSpace(el.getAttribute("title") || "");
@@ -379,7 +659,7 @@
     if (role === "Iframe") {
       return normSpace(el.getAttribute("title") || "");
     }
-    if (el.tagName === "FIELDSET") {
+    if (tag === "fieldset") {
       // Chromium names a fieldset after its legend.
       const legend = el.querySelector ? el.querySelector("legend") : null;
       if (legend) {
@@ -405,24 +685,30 @@
     return false;
   }
 
+  // The element's parent as the page renders it. A slotted light-DOM node is
+  // drawn inside the slot's parent, not next to the shadow host, so the
+  // inherited cursor comes from the shadow tree.
+  function renderedParent(el) {
+    if (el.assignedSlot) return el.assignedSlot.parentElement;
+    return el.parentElement;
+  }
+
   function isNonAriaClickable(el, role, win) {
-    if (NON_ARIA_SKIP_TAGS.has(el.tagName) || el.hasAttribute("role")) return false;
-    if (!["generic", "none", "presentation", "group", "section", "paragraph", "image"].includes(role)) {
-      return false;
+    if (NON_ARIA_SKIP_TAGS.has(tagOf(el)) || el.hasAttribute("role")) return false;
+    if (!NON_ARIA_CLICKABLE_ROLES.has(role)) return false;
+    if (el.hasAttribute("onclick") || typeof el.onclick === "function") return true;
+    const cs = styleOf(el, win);
+    if (cs && cs.cursor === "pointer" && el.getClientRects().length > 0) {
+      const text = normSpace(el.textContent || "");
+      if (!text || text.length > 120) return false;
+      const parent = renderedParent(el);
+      const parentCursor = parent ? styleOf(parent, win) : null;
+      return !parentCursor || parentCursor.cursor !== "pointer";
     }
-    if (el.hasAttribute("onclick") || typeof el.onclick === "function" || hasReactClick(el)) {
-      return true;
-    }
-    try {
-      const cs = win.getComputedStyle(el);
-      if (cs.cursor === "pointer" && el.getClientRects().length > 0) {
-        const text = normSpace(el.innerText || el.textContent || "");
-        if (!text || text.length > 120) return false;
-        const parentCursor = el.parentElement ? win.getComputedStyle(el.parentElement).cursor : "";
-        return parentCursor !== "pointer";
-      }
-    } catch (_) {}
-    return false;
+    // React attaches its handler as a property, not an attribute, so this is
+    // the only way to see it. It is checked last because enumerating an
+    // element's properties is the expensive part of this function.
+    return hasReactClick(el);
   }
 
   function collectProperties(el, role, win) {
@@ -435,8 +721,8 @@
       const ariaLevel = parseInt(el.getAttribute("aria-level") || "", 10);
       if (ariaLevel >= 1 && ariaLevel <= 6) {
         level = ariaLevel;
-      } else if (/^H([1-6])$/.test(el.tagName)) {
-        level = parseInt(el.tagName.slice(1), 10);
+      } else if (/^h[1-6]$/.test(tagOf(el))) {
+        level = parseInt(tagOf(el).slice(1), 10);
       }
       props.push({ name: "level", value: { type: "integer", value: level } });
     }
@@ -447,15 +733,19 @@
       const checked = ariaChecked !== null ? ariaChecked === "true" : Boolean(el.checked);
       addBool("checked", checked);
     }
-    if (el.getAttribute("aria-expanded") === "true" || (el.tagName === "DETAILS" && el.open)) {
+    if (el.getAttribute("aria-expanded") === "true" || (tagOf(el) === "details" && el.open)) {
       addBool("expanded", true);
     }
-    if (el.tagName === "SUMMARY" && el.parentElement && el.parentElement.tagName === "DETAILS") {
+    if (tagOf(el) === "summary" && el.parentElement && tagOf(el.parentElement) === "details") {
       addBool("expanded", Boolean(el.parentElement.open));
     }
     addBool("readonly", Boolean(el.readOnly) || el.getAttribute("aria-readonly") === "true");
+    if (el.isContentEditable) {
+      const mode = el.getAttribute("contenteditable") === "plaintext-only" ? "plaintext" : "richtext";
+      props.push({ name: "editable", value: { type: "string", value: mode } });
+    }
     addBool("required", Boolean(el.required) || el.getAttribute("aria-required") === "true");
-    if (el.getAttribute("aria-selected") === "true" || (el.tagName === "OPTION" && el.selected)) {
+    if (el.getAttribute("aria-selected") === "true" || (tagOf(el) === "option" && el.selected)) {
       addBool("selected", true);
     }
     if (isNonAriaClickable(el, role, win)) {
@@ -472,8 +762,18 @@
     return props.length ? props : null;
   }
 
+  function ariaValue(el) {
+    // Chromium reports the numeric `aria-valuenow` as the value and keeps
+    // `aria-valuetext` for the spoken form, so the number comes first.
+    const now = el.getAttribute("aria-valuenow");
+    if (now !== null && normSpace(now)) return normSpace(now);
+    const text = normSpace(el.getAttribute("aria-valuetext") || "");
+    if (text) return text;
+    return "";
+  }
+
   function controlValue(el, role) {
-    if (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") {
+    if (tagOf(el) === "input" && (el.type || "").toLowerCase() === "password") {
       // Chromium masks password values per UTF-16 unit; never expose the secret.
       const secret = el.value !== undefined ? String(el.value) : "";
       return secret
@@ -484,16 +784,28 @@
       role === "textbox" || role === "searchbox" || role === "spinbutton" ||
       role === "slider" || role === "color"
     ) {
+      // An ARIA widget states its value in ARIA attributes; a custom slider
+      // has no `value` property at all.
+      const aria = ariaValue(el);
+      if (aria) return { type: "string", value: aria };
       const v = el.value !== undefined ? String(el.value) : normSpace(el.textContent);
       return v ? { type: "string", value: v } : null;
     }
     if (role === "combobox") {
-      if (el.tagName === "SELECT") {
+      const tag = tagOf(el);
+      if (tag === "select") {
         const opt = el.selectedOptions && el.selectedOptions[0];
         const v = opt ? normSpace(opt.textContent || opt.value) : "";
         return v ? { type: "string", value: v } : null;
       }
-      const v = el.value !== undefined ? String(el.value) : normSpace(el.textContent);
+      // A custom combobox is a `<button>` or a `<div>`. A `<button>` has a
+      // `value` property (an empty string unless the author set one), so the
+      // property is only trusted on the elements that own a real one; the
+      // rest report the text the user reads as the value.
+      const ownsValue = tag === "input" || tag === "textarea";
+      const v = ownsValue && el.value !== undefined
+        ? String(el.value)
+        : normSpace(el.textContent);
       return v ? { type: "string", value: v } : null;
     }
     return null;
@@ -518,28 +830,31 @@
     return node;
   }
 
-  function walkChildren(parentNode, childList, doc, win, frameChain, inArticle, slottedSeen, skipText, depth) {
+  function walkChildren(parentNode, childList, doc, win, frameChain, inArticle, slottedSeen, skipText, depth, preformatted) {
     for (const child of childList) {
       if (slottedSeen && slottedSeen.has(child)) continue;
       if (child.nodeType === 3) {
         if (skipText) continue;
-        const txt = normSpace(child.nodeValue);
+        const txt = preformatted ? normPreformatted(child.nodeValue) : normSpace(child.nodeValue);
+        if (!txt) continue;
         // Chromium puts a wrapping label's text on the control's name and
         // exposes it nowhere else, so the same words must not appear twice.
-        if (txt && !(suppressName && suppressName.indexOf(txt) !== -1)) {
-          const textNode = makeAxNode("StaticText", txt, null, null, null);
-          parentNode.childIds.push(textNode.nodeId);
-        }
+        // Only the exact text the control was named with is a repeat: a
+        // substring match deleted distinct words that merely occurred inside
+        // a longer name.
+        if (suppressName !== null && suppressName === txt) continue;
+        const textNode = makeAxNode("StaticText", txt, null, null, null);
+        parentNode.childIds.push(textNode.nodeId);
         continue;
       }
       if (child.nodeType !== 1) continue;
-      if (child.tagName === "SLOT" && typeof child.assignedNodes === "function") {
+      if (tagOf(child) === "slot" && typeof child.assignedNodes === "function") {
         const assigned = child.assignedNodes({ flatten: true });
         if (assigned.length > 0) {
           for (const a of assigned) {
             if (slottedSeen) slottedSeen.add(a);
           }
-          walkChildren(parentNode, assigned, doc, win, frameChain, inArticle, null, skipText, depth);
+          walkChildren(parentNode, assigned, doc, win, frameChain, inArticle, null, skipText, depth, preformatted);
           continue;
         }
       }
@@ -565,36 +880,49 @@
       // The page nests deeper than the walk reads. The subtree is counted
       // as left out, and the tree says how much, so nothing is dropped in
       // silence.
-      omittedNodes += 1 + countSubtreeElements(el);
+      const counted = countSubtree(el);
+      omittedNodes += 1 + counted.elements;
+      omittedTextNodes += counted.textCarriers;
       return;
     }
     countSelectorMatch(el);
+    const pre = tagOf(el) === "pre" || isPreformatted(el, win);
     const hiddenSelf = isElementHidden(el, win);
     if (hiddenSelf) {
       // If display:none or aria-hidden, subtreeIsHidden already pruned;
       // if visibility:hidden, descendants might override visibility:visible,
       // but text nodes directly inside inherit the hidden value and must not
       // be emitted.
-      walkChildren(parentNode, el.childNodes, doc, win, frameChain, inArticle, null, true, level + 1);
+      walkChildren(parentNode, el.childNodes, doc, win, frameChain, inArticle, null, true, level + 1, pre);
       return;
     }
 
-    if (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file") {
-      // Ensure file inputs stay actionable in the AX tree even when styled small.
+    const role = explicitRole(el) || implicitRole(el);
+    if (isFoldableWrapper(el, role, win)) {
+      // Chromium has no node for this wrapper: its children sit where the
+      // page put them, at the wrapper's own depth.
+      walkChildren(parentNode, el.childNodes, doc, win, frameChain, inArticle, null, false, level, pre);
+      return;
     }
-
-    const role = explicitRole(el) || implicitRole(el, inArticle);
     const name = computeName(el, role, doc, win);
     const props = collectProperties(el, role, win);
     const val = controlValue(el, role);
-    if (el.tagName === "LABEL") {
+    const tag = tagOf(el);
+    if (tag === "label") {
       // Only a label that WRAPS its control: Chromium keeps the text of a
       // separate `<label for>` in the tree next to the control it names.
       const control = el.querySelector ? el.querySelector("input, select, textarea, button") : null;
       if (control && !isElementHidden(control, win)) {
-        const controlRole = explicitRole(control) || implicitRole(control, inArticle);
+        const controlRole = explicitRole(control) || implicitRole(control);
         const controlName = computeName(control, controlRole, doc, win);
-        if (controlName) suppressName = controlName;
+        // The suppression exists because the name and the label's text are
+        // the same words. A control named by `aria-label` or by a
+        // placeholder is named by something else, and the label's text is
+        // then the only copy of it.
+        const labelWords = labelText(el, control, win);
+        if (controlName && labelWords && controlName === labelWords) {
+          suppressName = controlName;
+        }
       }
     }
     const needsBackend =
@@ -603,6 +931,7 @@
       role === "option" ||
       role === "color" ||
       role === "fileinput" ||
+      (el.isContentEditable && (role === "generic" || role === "genericcontainer")) ||
       (props !== null && props.some((p) => p.name === "clickable" || p.name === "draggable"));
     const backendId = needsBackend ? registerElement(el) : null;
     if (backendId !== null && SELECTOR && selectorMatchIndex.has(el)) {
@@ -625,7 +954,7 @@
     // them in the accessibility tree, so both engines report the same
     // choices.
     // <textarea> internal text is already in `value`.
-    if (el.tagName === "TEXTAREA") {
+    if (tag === "textarea") {
       finish();
       return;
     }
@@ -633,33 +962,32 @@
     const nextInArticle = inArticle || role === "article" || role === "region";
 
     // Each browsing context is collected independently by the BiDi driver.
-    if (el.tagName === "IFRAME") {
+    if (tag === "iframe") {
       finish();
       return;
     }
 
     // Closed <details> only renders <summary>.
-    if (el.tagName === "DETAILS" && !el.open) {
-      const summaries = Array.from(el.children).filter((c) => c.tagName === "SUMMARY");
-      walkChildren(axNode, summaries, doc, win, frameChain, nextInArticle, null, false, level + 1);
+    if (tag === "details" && !el.open) {
+      const summaries = Array.from(el.children).filter((c) => tagOf(c) === "summary");
+      walkChildren(axNode, summaries, doc, win, frameChain, nextInArticle, null, false, level + 1, pre);
       finish();
       return;
     }
 
-    // Shadow root (open or closed) + light DOM
+    // A shadow host renders its light DOM through the shadow root's slots.
+    // Walking the light children as well drew every slotted node twice, and
+    // drew unslotted light children the page never shows.
     const hostShadow = shadowRootOf(el);
     if (hostShadow) {
       const slottedSeen = new Set();
-      walkChildren(axNode, hostShadow.childNodes, doc, win, frameChain, nextInArticle, slottedSeen, false, level + 1);
-      if (el.childNodes.length > 0) {
-        walkChildren(axNode, el.childNodes, doc, win, frameChain, nextInArticle, slottedSeen, false, level + 1);
-      }
+      walkChildren(axNode, hostShadow.childNodes, doc, win, frameChain, nextInArticle, slottedSeen, false, level + 1, pre);
       finish();
       return;
     }
 
     if (el.childNodes && el.childNodes.length > 0) {
-      walkChildren(axNode, el.childNodes, doc, win, frameChain, nextInArticle, null, false, level + 1);
+      walkChildren(axNode, el.childNodes, doc, win, frameChain, nextInArticle, null, false, level + 1, pre);
     }
     finish();
   }
@@ -674,7 +1002,7 @@
   );
   const startNode = document.body || document.documentElement;
   if (startNode) {
-    walkChildren(rootNode, startNode.childNodes, document, window, [], false, null, false, 0);
+    walkChildren(rootNode, startNode.childNodes, document, window, [], false, null, false, 0, false);
   }
   return {
     nodes: axNodes,

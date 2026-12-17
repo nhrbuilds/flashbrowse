@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::CdpError;
-use crate::transport::CdpClient;
+use crate::transport::{CdpClient, STARTUP_TIMEOUT};
 
 /// Params for `Page.navigate`.
 #[derive(Debug, Serialize)]
@@ -171,17 +171,28 @@ pub async fn add_script_on_new_document(
 }
 
 /// `Page.enable`.
+///
+/// Both calls use [`STARTUP_TIMEOUT`]: this is the attach handshake, so it
+/// carries the cold-start cost of the browser process rather than the cost of
+/// one RPC, and on a loaded runner a healthy Chrome can take longer than the
+/// per-call budget to answer it.
 pub async fn enable(client: &CdpClient, session_id: &str) -> Result<(), CdpError> {
     let _: serde_json::Value = client
-        .send(Some(session_id), "Page.enable", serde_json::json!({}))
+        .send_with_timeout(
+            Some(session_id),
+            "Page.enable",
+            serde_json::json!({}),
+            STARTUP_TIMEOUT,
+        )
         .await?;
     // Lifecycle events are opt-in: without this, `Page.lifecycleEvent` never
     // fires and every navigation would wait for the full timeout.
     let _: serde_json::Value = client
-        .send(
+        .send_with_timeout(
             Some(session_id),
             "Page.setLifecycleEventsEnabled",
             serde_json::json!({ "enabled": true }),
+            STARTUP_TIMEOUT,
         )
         .await?;
     Ok(())

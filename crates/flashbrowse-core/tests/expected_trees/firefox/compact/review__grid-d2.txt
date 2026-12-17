@@ -1,8 +1,7 @@
 # fb2 | http://127.0.0.1:PORT/review/grid-d2.html | Grid d2
  r Owner | Notes
- r [1] Team lead since 2019 | x
-  a #177 Ana
-  t x
+ r [176] Team lead since 2019 | x
+  a #176 Ana
  r Who | Note
- r [2] Joined in March | y
-  a #178 Bo
+ r [177] Joined in March | y
+  a #177 Bo

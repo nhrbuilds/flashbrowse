@@ -6,7 +6,7 @@
 //! the cap cut off every frame of the page it was on now.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Shutdown, TcpListener};
+use std::net::{Ipv6Addr, Shutdown, SocketAddrV6, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -72,46 +72,64 @@ where
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let body_for = Arc::new(body_for);
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let body_for = body_for.clone();
-            std::thread::spawn(move || {
-                let mut stream = stream;
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut request_line = String::new();
-                if let Ok(cloned) = stream.try_clone() {
-                    let mut reader = BufReader::new(cloned);
-                    let mut line = String::new();
-                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                        if line == "\r\n" || line == "\n" {
-                            break;
-                        }
-                        if request_line.is_empty() {
-                            request_line = line.trim().to_string();
-                        }
-                    }
-                }
-                if request_line.is_empty() {
-                    return;
-                }
-                let path = request_line
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/")
-                    .to_string();
-                let body = body_for(port, &path);
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(body.as_bytes());
-                let _ = stream.flush();
-                let _ = stream.shutdown(Shutdown::Write);
-            });
-        }
-    });
+    // `localhost` resolves to `::1` first on Windows and on this host, and
+    // these pages are cross-site on purpose, so the browser must reach the
+    // same server whichever family it picks. A v4-only listener leaves the
+    // v6 attempt to a fallback nobody guarantees.
+    if let Ok(v6) = TcpListener::bind(SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0)) {
+        let body_for = Arc::clone(&body_for);
+        std::thread::spawn(move || serve_on(v6, port, body_for));
+    }
+    std::thread::spawn(move || serve_on(listener, port, body_for));
     port
+}
+
+/// Accept every connection and answer it on its own thread.
+fn serve_on<F>(listener: TcpListener, port: u16, body_for: Arc<F>)
+where
+    F: Fn(u16, &str) -> String + Send + Sync + 'static,
+{
+    for stream in listener.incoming().flatten() {
+        let body_for = Arc::clone(&body_for);
+        std::thread::spawn(move || serve_connection(stream, port, body_for.as_ref()));
+    }
+}
+
+fn serve_connection<F>(mut stream: std::net::TcpStream, port: u16, body_for: &F)
+where
+    F: Fn(u16, &str) -> String,
+{
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut request_line = String::new();
+    if let Ok(cloned) = stream.try_clone() {
+        let mut reader = BufReader::new(cloned);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            if request_line.is_empty() {
+                request_line = line.trim().to_string();
+            }
+        }
+    }
+    if request_line.is_empty() {
+        return;
+    }
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .to_string();
+    let body = body_for(port, &path);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
 fn config() -> EngineSessionConfig {
@@ -182,7 +200,7 @@ async fn the_frames_of_a_page_this_session_left_do_not_spend_this_pages_budget()
         .await
         .expect("open the many-frame page");
     if !frames_are_out_of_process(&session).await {
-        flashbrowse_cdp::test_support::skip_environmental(
+        flashbrowse_cdp::test_support::skip_without_process_isolation(
             "the browser in use cannot put a cross-site frame in another process, so the budget premise does not hold",
         );
         session.shutdown().await;
@@ -237,7 +255,7 @@ async fn a_selector_reaches_into_a_cross_site_frame() {
     let mut session = launch().await;
     session.open(&url).await.expect("open the page");
     if !frames_are_out_of_process(&session).await {
-        flashbrowse_cdp::test_support::skip_environmental(
+        flashbrowse_cdp::test_support::skip_without_process_isolation(
             "the browser in use cannot put a cross-site frame in another process, so the selector premise does not hold",
         );
         session.shutdown().await;
@@ -281,7 +299,7 @@ async fn a_frame_nested_in_a_cross_site_frame_is_read_but_not_actionable() {
     let mut session = launch().await;
     let opened = session.open(&url).await.expect("open the page");
     if !frames_are_out_of_process(&session).await {
-        flashbrowse_cdp::test_support::skip_environmental(
+        flashbrowse_cdp::test_support::skip_without_process_isolation(
             "the browser in use cannot put a cross-site frame in another process, so the nesting premise does not hold",
         );
         session.shutdown().await;
@@ -441,7 +459,7 @@ async fn a_doubly_cross_site_nested_frame_is_never_dropped_in_silence() {
     let mut session = launch().await;
     let mut tree = session.open(&url).await.expect("open the page");
     if !a_frame_is_out_of_process(&session, "/outer").await {
-        flashbrowse_cdp::test_support::skip_environmental(
+        flashbrowse_cdp::test_support::skip_without_process_isolation(
             "the browser in use cannot put a cross-site frame in another process, so the nesting premise does not hold",
         );
         session.shutdown().await;
@@ -494,7 +512,7 @@ async fn a_wait_for_text_reaches_into_a_cross_site_frame() {
     let mut session = launch().await;
     session.open(&url).await.expect("open the page");
     if !frames_are_out_of_process(&session).await {
-        flashbrowse_cdp::test_support::skip_environmental(
+        flashbrowse_cdp::test_support::skip_without_process_isolation(
             "the browser in use cannot put a cross-site frame in another process, so the text premise does not hold",
         );
         session.shutdown().await;
@@ -555,6 +573,76 @@ async fn a_frame_with_no_content_is_counted_in_the_coverage_note() {
     assert!(
         tree.contains(note),
         "a frame with no content is counted in the empty bucket: {tree}"
+    );
+
+    session.shutdown().await;
+}
+
+/// A frame with no document of its own is empty by construction.
+///
+/// An `about:blank` iframe has no target and never one of its own, so the
+/// walk used to hold it as "still loading" for its two second window, and the
+/// settle cannot accept while a frame is pending. The note also told the
+/// caller that part of the page was missing when nothing was.
+#[tokio::test]
+async fn a_blank_frame_is_not_a_gap_and_does_not_hold_the_settle() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let port = spawn_server(|_port, path| {
+        match path {
+        "/page" => "<!doctype html><html><body><p>HOST-PAGE</p><iframe title=\"slot\" style=\"width:120px;height:60px;border:0\"></iframe><p>AFTER</p></body></html>".to_string(),
+        _ => not_found(),
+    }
+    });
+    let url = format!("http://localhost:{port}/page");
+
+    let mut session = launch().await;
+    let tree = session.open(&url).await.expect("open the page");
+    assert!(tree.contains("HOST-PAGE"), "the page is read: {tree}");
+    assert!(
+        !tree.contains("are not in this tree"),
+        "a frame that holds nothing is not a gap in the tree: {tree}"
+    );
+    let settle = session
+        .last_settle()
+        .cloned()
+        .expect("the open must record its settle breakdown");
+    assert!(
+        settle.sleep_ms < 1900,
+        "a blank frame must not spend the two second pending window: {}",
+        settle.sleep_ms
+    );
+
+    session.shutdown().await;
+}
+
+/// Content the parent writes into a blank frame is still read.
+#[tokio::test]
+async fn content_written_into_a_blank_frame_is_read() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let port = spawn_server(|_port, path| {
+        match path {
+        "/page" => "<!doctype html><html><body><p>HOST-PAGE</p><iframe title=\"slot\" style=\"width:120px;height:60px;border:0\"></iframe><p>AFTER</p><script>setTimeout(function () { var f = document.querySelector('iframe'); f.contentDocument.body.innerHTML = '<p>LATE-CONTENT</p>'; }, 200);</script></body></html>".to_string(),
+        _ => not_found(),
+    }
+    });
+    let url = format!("http://localhost:{port}/page");
+
+    let mut session = launch().await;
+    let mut tree = session.open(&url).await.expect("open the page");
+    for _ in 0..10 {
+        if tree.contains("LATE-CONTENT") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tree = session.rebuild_tree().await.expect("read the tree again");
+    }
+    assert!(
+        tree.contains("LATE-CONTENT"),
+        "content the parent writes into a blank frame belongs in the tree: {tree}"
     );
 
     session.shutdown().await;

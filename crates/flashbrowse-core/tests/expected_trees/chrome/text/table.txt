@@ -3,7 +3,7 @@ URL: http://127.0.0.1:PORT/table.html
 ---
   Heading 1: Table fixture
   Text: Filter
-  [146] Searchbox: "Filter"
+  [147] Searchbox: "Filter"
   Row: ID | Name | Status
   Row: 1 | item-01 | ok
   Row: 2 | item-02 | pending
@@ -57,5 +57,5 @@ URL: http://127.0.0.1:PORT/table.html
   Row: 49 | item-49 | ok
   Row: 50 | item-50 | pending
   Navigation
-    [147] Link: "Previous page"
-    [148] Link: "Next page"
+    [148] Link: "Previous page"
+    [149] Link: "Next page"

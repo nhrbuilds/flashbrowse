@@ -5,4 +5,4 @@
  li Select a build with --chrome-variant , which takes shell or full .
  li Keep logs parseable with --log-format json .
  t The managed build lives under ~/.cache/flashbrowse/chrome and is installed once by flashbrowse setup .
- a #55 Back to the index
+ a #56 Back to the index

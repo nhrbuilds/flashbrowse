@@ -4,6 +4,7 @@ URL: http://127.0.0.1:PORT/review/09-frames.html
   Text: Outer text
   Iframe: Payment details form
     Text: Payment
+    Text: Frames page
     Text: details
-    [165] Button: "Pay"
+    [164] Button: "Pay"
   Text: Outer text

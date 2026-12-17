@@ -1,7 +1,7 @@
 Title: Section code deep
 URL: http://127.0.0.1:PORT/review/14-section-code-deep.html
 ---
-  Text: Specifying table cell relations
+  Region: Specifying table cell relations
     Heading 2: Specifying table cell relations
     Text: Example:
     Text: table

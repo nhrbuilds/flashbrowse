@@ -32,6 +32,56 @@ const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// `connect_async` budget before socket is usable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Budget for the handshake that attaches to a page target.
+///
+/// `Page.enable` and `Target.setAutoAttach` are the first thing a session asks
+/// of a browser it has just launched, so they pay the cold-start cost of the
+/// whole process rather than the cost of one RPC. On a two-core Windows runner
+/// that cost regularly outlasts [`CALL_TIMEOUT`] (Windows CI run 49763670639
+/// reported `CDP call timed out: Page.enable`, and the first accessibility
+/// settle behind it had no headroom left). The value matches
+/// `flashbrowse_bidi::transport::STARTUP_TIMEOUT`, which exists for the same
+/// reason: during startup, a slow browser is not a broken browser.
+pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The two deadlines a transport applies: one RPC, and the socket handshake.
+///
+/// They are a value rather than a constant at the use site so a host slower
+/// than the one these numbers were picked on (a two-core Windows CI runner,
+/// for instance) can lengthen them without changing what is asserted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransportTimeouts {
+    pub call: Duration,
+    pub connect: Duration,
+}
+
+impl TransportTimeouts {
+    /// The production deadlines, as a constant: 15s per call, 10s to connect.
+    pub const DEFAULT: Self = Self {
+        call: CALL_TIMEOUT,
+        connect: CONNECT_TIMEOUT,
+    };
+
+    /// The defaults multiplied by `scale`, for a slow host.
+    ///
+    /// A `scale` of 0 or 1 is [`TransportTimeouts::DEFAULT`], so this never
+    /// shortens a deadline and never changes behaviour for a caller that does
+    /// not ask.
+    pub fn scaled(self, scale: u32) -> Self {
+        let factor = scale.max(1);
+        Self {
+            call: self.call.saturating_mul(factor),
+            connect: self.connect.saturating_mul(factor),
+        }
+    }
+}
+
+impl Default for TransportTimeouts {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 type PendingMap = DashMap<u64, (String, oneshot::Sender<Result<Value, CdpError>>)>;
 
 /// Check before invoking Tokio APIs that require an entered runtime.
@@ -148,6 +198,7 @@ pub struct CdpClient {
     events: Arc<EventEmitter>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     connected: Arc<AtomicBool>,
+    timeouts: TransportTimeouts,
 }
 
 fn fail_pending_oversize(pending: &PendingMap) {
@@ -316,6 +367,7 @@ impl CdpClient {
             events,
             tasks: Mutex::new(tasks),
             connected,
+            timeouts: TransportTimeouts::default(),
         })
     }
 
@@ -325,7 +377,12 @@ impl CdpClient {
     /// An encrypted endpoint (`wss://`) is authenticated against the system
     /// certificate roots, the bundled web roots and an optional CA file.
     pub async fn connect(ws_url: &str) -> Result<Self, CdpError> {
-        crate::runtime::run(Self::connect_inner(ws_url, &TlsOptions::default())).await?
+        crate::runtime::run(Self::connect_inner(
+            ws_url,
+            &TlsOptions::default(),
+            TransportTimeouts::default(),
+        ))
+        .await?
     }
 
     /// Connect with an explicit trust configuration.
@@ -333,10 +390,28 @@ impl CdpClient {
     /// The endpoint keeps its own scheme: a `wss://` URL is never rewritten
     /// to `ws://`, so a failed handshake stays a failure.
     pub async fn connect_with_tls(ws_url: &str, tls: &TlsOptions) -> Result<Self, CdpError> {
-        crate::runtime::run(Self::connect_inner(ws_url, tls)).await?
+        crate::runtime::run(Self::connect_inner(
+            ws_url,
+            tls,
+            TransportTimeouts::default(),
+        ))
+        .await?
     }
 
-    async fn connect_inner(ws_url: &str, tls: &TlsOptions) -> Result<Self, CdpError> {
+    /// Connect with an explicit trust configuration and deadlines.
+    pub async fn connect_with_tls_timeouts(
+        ws_url: &str,
+        tls: &TlsOptions,
+        timeouts: TransportTimeouts,
+    ) -> Result<Self, CdpError> {
+        crate::runtime::run(Self::connect_inner(ws_url, tls, timeouts)).await?
+    }
+
+    async fn connect_inner(
+        ws_url: &str,
+        tls: &TlsOptions,
+        timeouts: TransportTimeouts,
+    ) -> Result<Self, CdpError> {
         require_runtime()?;
         const ATTEMPTS: u32 = 6;
         // The endpoint can carry credentials, so it is redacted before it
@@ -371,7 +446,7 @@ impl CdpClient {
                 None => Some(tokio_tungstenite::Connector::Plain),
             };
             match tokio::time::timeout(
-                CONNECT_TIMEOUT,
+                timeouts.connect,
                 tokio_tungstenite::connect_async_tls_with_config(
                     ws_url,
                     Some(websocket_config),
@@ -504,6 +579,7 @@ impl CdpClient {
             events,
             tasks: Mutex::new(tasks),
             connected,
+            timeouts,
         })
     }
 
@@ -574,6 +650,20 @@ impl CdpClient {
     ///
     /// `session_id` is included as top-level `sessionId` when `Some` (flatten
     /// mode). `method` is e.g. `"Page.navigate"`.
+    /// Set the deadlines this client uses.
+    ///
+    /// A session carries them from its own configuration, so a caller that
+    /// knows it runs on a slow host can lengthen them; every other caller
+    /// keeps [`TransportTimeouts::default`].
+    pub fn set_timeouts(&mut self, timeouts: TransportTimeouts) {
+        self.timeouts = timeouts;
+    }
+
+    /// The deadlines this client uses.
+    pub fn timeouts(&self) -> TransportTimeouts {
+        self.timeouts
+    }
+
     pub fn send<'a>(
         &'a self,
         session_id: Option<&'a str>,
@@ -587,7 +677,29 @@ impl CdpClient {
                 Err(error)
             }
         };
-        async move { crate::runtime::run(self.send_inner(session_id, method, params?)).await? }
+        let timeout = self.timeouts.call;
+        async move { crate::runtime::run(self.send_inner(session_id, method, params?, timeout)).await? }
+    }
+
+    /// Send with an explicit budget, for the startup handshake.
+    ///
+    /// Same correlation as [`CdpClient::send`], with the wait bounded by
+    /// `timeout` instead of the client's own call deadline.
+    pub fn send_with_timeout<'a>(
+        &'a self,
+        session_id: Option<&'a str>,
+        method: &'a str,
+        params: Value,
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, CdpError>> + 'a {
+        let params = match validate_json_depth(&params) {
+            Ok(()) => Ok(params),
+            Err(error) => {
+                drop_json_iteratively(params);
+                Err(error)
+            }
+        };
+        async move { crate::runtime::run(self.send_inner(session_id, method, params?, timeout)).await? }
     }
 
     async fn send_inner(
@@ -595,6 +707,7 @@ impl CdpClient {
         session_id: Option<&str>,
         method: &str,
         params: Value,
+        timeout: Duration,
     ) -> Result<Value, CdpError> {
         require_runtime()?;
         let id = next_request_id(&self.next_id, method)?;
@@ -648,7 +761,7 @@ impl CdpClient {
             });
         }
 
-        let rx_result = tokio::time::timeout(CALL_TIMEOUT, rx).await;
+        let rx_result = tokio::time::timeout(timeout, rx).await;
         match rx_result {
             Err(_) => Err(CdpError::Timeout {
                 method: method.to_string(),

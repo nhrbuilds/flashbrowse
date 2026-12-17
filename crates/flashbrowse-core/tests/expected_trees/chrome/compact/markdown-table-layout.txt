@@ -1,14 +1,14 @@
 # fb2 | http://127.0.0.1:PORT/markdown-table-layout.html | flashbrowse markdown - table layout
  t 1.
- a #122 First story headline
+ a #123 First story headline
  t 42 points by
- a #123 alice
+ a #124 alice
  t 3 hours ago
- a #124 17 comments
+ a #125 17 comments
  t 2.
- a #125 Second story headline
+ a #126 Second story headline
  t 7 points by
- a #126 bob
+ a #127 bob
  t 1 hour ago
- a #127 2 comments
+ a #128 2 comments
  t Footer note text

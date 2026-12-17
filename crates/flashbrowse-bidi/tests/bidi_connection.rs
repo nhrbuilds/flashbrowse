@@ -77,3 +77,79 @@ async fn live_firefox_bidi_round_trip_and_reattach() -> anyhow::Result<()> {
     firefox.shutdown().await;
     Ok(())
 }
+
+/// One Firefox at a time: each test launches a whole browser, and a loaded
+/// runner cannot feed two at once.
+static FIREFOX_SESSION_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// Attaching must leave the document alone.
+///
+/// A session that attaches to an already running Firefox has no target
+/// context, so it takes the browser's first context as it is. Probing that
+/// context by navigating it to `about:blank` (the earlier liveness check) would
+/// erase the page the caller attached to.
+#[tokio::test]
+async fn live_attach_keeps_the_open_document() -> anyhow::Result<()> {
+    if !firefox_available("live_attach_keeps_the_open_document") {
+        return Ok(());
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+
+    let (mut firefox, client) = launch_connected_firefox(FirefoxLaunchOptions {
+        headless: true,
+        persistent: true,
+        ..Default::default()
+    })
+    .await?;
+
+    session::new(&client).await?;
+    let tree = browsing_context::get_tree(&client, None, None).await?;
+    let ctx = tree.first().expect("initial Firefox tab").context.clone();
+    browsing_context::navigate(
+        &client,
+        &ctx,
+        "data:text/html,<h1 id='kept'>Kept document</h1>",
+        "complete",
+    )
+    .await?;
+
+    let (attached, _) = browsing_context::context_for_attach(&client).await?;
+    assert_eq!(attached, ctx, "the attach keeps the existing tab");
+    let eval = script::evaluate(&client, &attached, "document.body.textContent", false).await?;
+    assert_eq!(
+        eval.value, "Kept document",
+        "the attached document must not have been navigated away"
+    );
+
+    session::end(&client).await?;
+    client.shutdown();
+    firefox.shutdown().await;
+    Ok(())
+}
+
+/// A fresh launch yields a context the session can actually address, after
+/// the read-only liveness probe.
+#[tokio::test]
+async fn live_fresh_startup_yields_a_usable_context() -> anyhow::Result<()> {
+    if !firefox_available("live_fresh_startup_yields_a_usable_context") {
+        return Ok(());
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+
+    let (mut firefox, client) = launch_connected_firefox(FirefoxLaunchOptions {
+        headless: true,
+        ..Default::default()
+    })
+    .await?;
+
+    session::new(&client).await?;
+    let (ctx, _) = browsing_context::context_for_startup(&client).await?;
+    let eval = script::evaluate(&client, &ctx, "1", false).await?;
+    assert_eq!(eval.value, serde_json::json!(1));
+
+    session::end(&client).await?;
+    client.shutdown();
+    firefox.shutdown().await;
+    Ok(())
+}

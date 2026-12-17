@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::CdpError;
-use crate::transport::CdpClient;
+use crate::transport::{CdpClient, STARTUP_TIMEOUT};
 
 /// Params for `Target.createTarget`.
 ///
@@ -176,7 +176,7 @@ pub async fn set_auto_attach(
     flatten: bool,
 ) -> Result<(), CdpError> {
     client
-        .send(
+        .send_with_timeout(
             None,
             "Target.setAutoAttach",
             serde_json::json!({
@@ -184,6 +184,7 @@ pub async fn set_auto_attach(
                 "waitForDebuggerOnStart": wait_for_debugger_on_start,
                 "flatten": flatten,
             }),
+            STARTUP_TIMEOUT,
         )
         .await?;
     Ok(())

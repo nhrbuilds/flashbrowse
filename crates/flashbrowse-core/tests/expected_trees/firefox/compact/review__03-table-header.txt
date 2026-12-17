@@ -1,10 +1,10 @@
 # fb2 | http://127.0.0.1:PORT/review/03-table-header.html | Table
  r Name | Status
  r Name | Status
- r [1] Name | Status pending
-  a #155 Edit
- r [2] | B
-  a #156 Open
-  t Deep cell note
- r Status | Z
-  t Shipped Monday
+ r [154] Name | Status pending
+  a #154 Edit
+ a #155 Open
+ t Deep cell note
+ t B
+ t Shipped Monday
+ t Z

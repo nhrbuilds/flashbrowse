@@ -2,11 +2,8 @@ Title: Grid d8
 URL: http://127.0.0.1:PORT/review/grid-d8.html
 ---
   Row: Owner | Notes
-  Row: [1] | x
-    [189] Link: "Ana"
-    Text: Team lead since 2019
-    Text: x
+  Row: [188] Team lead since 2019 | x
+    [188] Link: "Ana"
   Row: Who | Note
-  Row: [2] | y
-    [190] Link: "Bo"
-    Text: Joined in March
+  Row: [189] Joined in March | y
+    [189] Link: "Bo"

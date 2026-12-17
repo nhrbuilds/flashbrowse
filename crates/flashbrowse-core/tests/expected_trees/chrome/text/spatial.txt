@@ -6,6 +6,6 @@ URL: http://127.0.0.1:PORT/spatial.html
   Text: Red zone
   Text: Green zone
   Text: Zoom
-  [143] Slider: "Zoom" (value="50")
-  [144] Draggable: "Drag me"
+  [144] Slider: "Zoom" (value="50")
+  [145] Draggable: "Drag me"
   Text: Legend: red is bad, green is good.

@@ -1,11 +1,11 @@
 # fb2 | http://127.0.0.1:PORT/icon-button.html | flashbrowse fixture - buttons with nested labels
  h1 Toolbar
  tl Search tools
-  b #40 Search or jump to, type / to search
-  b #41 Open the main menu
+  b #41 Search or jump to, type / to search
+  b #42 Open the main menu
    t Menu
-  b #42 Show notifications
+  b #43 Show notifications
    t Bell
- b #43 Save draft
- b #44 Publish
- a #45 Back to the index
+ b #44 Save draft
+ b #45 Publish
+ a #46 Back to the index

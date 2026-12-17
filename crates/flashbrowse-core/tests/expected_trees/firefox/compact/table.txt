@@ -1,7 +1,7 @@
 # fb2 | http://127.0.0.1:PORT/table.html | flashbrowse fidelity - table
  h1 Table fixture
  t Filter
- sb #148 Filter
+ sb #147 Filter
  r ID | Name | Status
  r 1 | item-01 | ok
  r 2 | item-02 | pending
@@ -55,5 +55,5 @@
  r 49 | item-49 | ok
  r 50 | item-50 | pending
  nv
-  a #149 Previous page
-  a #150 Next page
+  a #148 Previous page
+  a #149 Next page

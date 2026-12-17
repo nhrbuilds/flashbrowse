@@ -3,6 +3,6 @@ URL: http://127.0.0.1:PORT/review/act.html
 ---
   Heading 2: Cart
   Listitem: Widget
-    [172] Button: "Place order"
+    [171] Button: "Place order"
   Text: orders: 0
-  [173] Link: "Next page"
+  [172] Link: "Next page"

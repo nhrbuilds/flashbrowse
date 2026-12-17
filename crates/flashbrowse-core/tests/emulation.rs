@@ -990,7 +990,23 @@ async fn firefox_tap_sends_touch_events_on_a_caller_profile() {
         ..EngineSessionConfig::default()
     };
     let mut session = EngineSession::launch(config).await.expect("launch");
-    session.open(&url).await.expect("open");
+    if let Err(error) = session.open(&url).await {
+        // A caller profile is Firefox's first run: it has no startup
+        // preferences from flashbrowse, and the browser it starts is slower
+        // than one flashbrowse launched with its own. A first navigation can
+        // therefore outlast its budget on a loaded machine, and the retry runs
+        // on the warm browser. Only a navigation timeout is retried; any other
+        // failure is the failure under test.
+        match &error {
+            CoreError::Bidi(flashbrowse_bidi::BidiError::Timeout { method })
+                if method == "browsingContext.navigate" => {}
+            other => panic!("open: {other:?}"),
+        }
+        session
+            .open(&url)
+            .await
+            .expect("open on the warmed browser");
+    }
 
     session
         .mouse(&MouseCommand::Tap { x: 100.0, y: 90.0 })

@@ -7,4 +7,4 @@ URL: http://127.0.0.1:PORT/table-rows.html
   Row: 1.8.0 | --engine firefox | Native WebDriver BiDi sessions
   Row: 1.8.2 | --resource-policy | One tree on both engines
   Row: 1.9.0 | --tree-format compact | A smaller payload for the same nodes
-  [147] Link: "Back to the index"
+  [146] Link: "Back to the index"

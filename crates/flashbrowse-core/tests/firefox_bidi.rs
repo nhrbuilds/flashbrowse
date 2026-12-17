@@ -4,18 +4,20 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Ipv6Addr, SocketAddrV6, TcpListener};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::time::Duration;
 
+mod common;
+
 use flashbrowse_core::actions::ScrollDirection;
 use flashbrowse_core::{
     BrowserEngine, CoreError, DialogPolicy, EmulationOptions, EngineSession, EngineSessionConfig,
     GeolocationOptions, PdfExportOptions, ResourcePolicy, RouteRule, ScreenshotOptions,
-    SessionConfig, ViewportOptions, WaitCondition,
+    SessionConfig, SnapshotOptions, Target, ViewportOptions, WaitCondition,
 };
 
 fn firefox_available() -> bool {
@@ -68,27 +70,38 @@ fn start_test_server() -> (String, Arc<AtomicBool>) {
     listener.set_nonblocking(true).expect("set nonblocking");
     let port = listener.local_addr().unwrap().port();
     let stop = Arc::new(AtomicBool::new(false));
+    // `localhost` resolves to `::1` first on Windows and on this host, and a
+    // test navigates a frame to `localhost` for a second origin. A v4-only
+    // listener is then reachable only by the browser's fallback, so serve
+    // both families on the same port.
+    if let Ok(v6) = TcpListener::bind(SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0)) {
+        v6.set_nonblocking(true).expect("set nonblocking");
+        let stop_flag = stop.clone();
+        std::thread::spawn(move || accept_loop(v6, port, stop_flag));
+    }
     let stop_flag = stop.clone();
-
-    std::thread::spawn(move || {
-        while !stop_flag.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    // One worker per connection. A browser preconnects and
-                    // sends nothing on some of those sockets, so the read
-                    // must not sit on the accept loop: it would hold up every
-                    // request that follows it.
-                    std::thread::spawn(move || serve_request(stream, port));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    std::thread::spawn(move || accept_loop(listener, port, stop_flag));
 
     (format!("http://127.0.0.1:{port}"), stop)
+}
+
+/// Accept until asked to stop, one worker per connection.
+///
+/// A browser preconnects and sends nothing on some of those sockets, so the
+/// read must not sit on the accept loop: it would hold up every request that
+/// follows it.
+fn accept_loop(listener: TcpListener, port: u16, stop_flag: Arc<AtomicBool>) {
+    while !stop_flag.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                std::thread::spawn(move || serve_request(stream, port));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => break,
+        }
+    }
 }
 
 /// Answer one request and record the path it served.
@@ -511,8 +524,158 @@ fn route_response(
 </html>"#.to_vec(),
             "",
         ),
-        "/storage" => (
+        "/extraction-edges" => (
             "200 OK",
+            "text/html; charset=utf-8",
+            br##"<!doctype html>
+<html>
+<head>
+  <title>Extraction edges</title>
+  <style>
+    .hidden-pseudo::before { content: "HIDDEN_PSEUDO_TEXT"; visibility: hidden; }
+    .svg_css_leak { fill: red; }
+  </style>
+</head>
+<body>
+  <svg width="20" height="20" aria-label="Inline graphic">
+    <style>.svg_css_leak { fill: red; }</style>
+    <text x="0" y="10">SVG_VISIBLE_TEXT</text>
+  </svg>
+  <div inert>
+    <button>Inert button</button>
+    <p>INERT_SECRET_TEXT</p>
+  </div>
+  <p class="hidden-pseudo">Visible after hidden pseudo</p>
+  <label><input type="checkbox" aria-label="Accept terms"><span>Accept</span> <span>extra</span></label>
+  <div role="slider" aria-valuenow="42" aria-valuetext="Forty two">Volume</div>
+  <table>
+    <tr><th scope="row">Row head</th><td>Row value</td></tr>
+  </table>
+  <table>
+    <tr><td><span>Layout cell text</span></td><td>Layout second</td></tr>
+  </table>
+  <table style="border:1px solid #000">
+    <tr><td>Bordered cell one</td><td>Bordered cell two</td></tr>
+  </table>
+  <table border="1">
+    <tr><td>Attribute border one</td><td>Attribute border two</td></tr>
+  </table>
+  <section aria-label="Billing"><p>Billing body</p></section>
+  <header><p>PAGE_HEADER_TEXT</p></header>
+  <main><header><p>MAIN_HEADER_TEXT</p></header></main>
+  <button role="combobox">Choose a country</button>
+  <pre>alpha
+beta</pre>
+</body>
+</html>"##
+                .to_vec(),
+            "",
+        ),
+        "/deep-nest" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            br##"<!doctype html>
+<html>
+<head><title>Deep nest</title></head>
+<body>
+  <h1>Deep Nest</h1>
+  <div id="root"></div>
+  <script>
+    // Deeper than the walk reads, so the tree has to say what it left out.
+    let node = document.getElementById('root');
+    for (let i = 0; i < 130; i += 1) {
+      const child = document.createElement('div');
+      node.appendChild(child);
+      node = child;
+    }
+    node.textContent = 'DEEPEST_SECRET_TEXT';
+  </script>
+</body>
+</html>"##
+                .to_vec(),
+            "",
+        ),
+        "/deep-shadow" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            br##"<!doctype html>
+<html>
+<head><title>Deep shadow</title></head>
+<body>
+  <h1>Deep Shadow</h1>
+  <div id="root"></div>
+  <script>
+    // The depth cut falls here. The only visible text below it sits in two
+    // shadow trees: one that renders its own text and takes no light
+    // children, and one whose slot renders an assigned node instead of its
+    // fallback. Counting the light tree alone sees neither shadow text, and
+    // counting the fallback beside the assigned node sees one text too many.
+    let node = document.getElementById('root');
+    for (let i = 0; i < 130; i += 1) {
+      const child = document.createElement('div');
+      node.appendChild(child);
+      node = child;
+    }
+    const textHost = document.createElement('div');
+    node.appendChild(textHost);
+    const textShadow = textHost.attachShadow({ mode: 'open' });
+    textShadow.innerHTML = '<p>SHADOW_ONLY_TEXT</p><slot></slot>';
+
+    const slottedHost = document.createElement('div');
+    node.appendChild(slottedHost);
+    const slottedShadow = slottedHost.attachShadow({ mode: 'open' });
+    slottedShadow.innerHTML = '<slot>SHADOW_FALLBACK_TEXT</slot>';
+    const assigned = document.createElement('span');
+    assigned.textContent = 'SHADOW_ASSIGNED_TEXT';
+    slottedHost.appendChild(assigned);
+  </script>
+</body>
+</html>"##
+                .to_vec(),
+            "",
+        ),
+        "/frame-selector" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            br##"<!doctype html>
+<html>
+<head><title>Frame selector</title></head>
+<body>
+  <button class="dup">Parent duplicate button</button>
+  <button id="in-frame-target">Parent own button</button>
+  <iframe src="/frame-selector-child" title="Selector frame"></iframe>
+</body>
+</html>"##
+                .to_vec(),
+            "",
+        ),
+        "/frame-selector-child" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            br#"<!doctype html><p>Child frame text</p><button class="dup" id="frame-only">Child duplicate button</button>"#.to_vec(),
+            "",
+        ),
+        "/geometry-frame" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            br##"<!doctype html>
+<html>
+<head><title>Geometry frame</title></head>
+<body style="margin:0">
+  <iframe src="/geometry-frame-child" title="Geometry frame"
+          style="position:absolute;left:120px;top:80px;width:320px;height:220px;border:0"></iframe>
+</body>
+</html>"##
+                .to_vec(),
+            "",
+        ),
+        "/geometry-frame-child" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            br#"<!doctype html><html><body style="margin:0"><button id="frame-button" style="position:absolute;left:10px;top:10px;width:100px;height:40px">Frame button</button></body></html>"#.to_vec(),
+            "",
+        ),
+        "/storage" => (            "200 OK",
             "text/html; charset=utf-8",
             br#"<!doctype html><title>Storage Page</title><h1>Storage Test</h1><p id="out"></p>"#.to_vec(),
             "Set-Cookie: ff_cookie=cookie_val; Path=/\r\n",
@@ -1714,4 +1877,393 @@ async fn firefox_marked_captures_and_selects_stay_correct_over_many_rounds() {
 
     stop.store(true, Ordering::Relaxed);
     session.shutdown().await;
+}
+
+/// The shapes where the Firefox DOM walk used to disagree with Chromium's
+/// accessibility tree: an SVG stylesheet, an inert subtree, a hidden
+/// pseudo-element, a wrapping label that names its control with `aria-label`,
+/// an ARIA slider value, a row header, a layout table, a named section, a
+/// page-level and a nested header, a custom combobox and a `<pre>` block.
+///
+/// Both engines are checked when Chrome is available: the point is that the
+/// same page renders the same way, not merely that Firefox emits some text.
+#[tokio::test]
+async fn firefox_extraction_edges_match_chromium() {
+    if !firefox_available() {
+        eprintln!("skipping firefox_extraction_edges_match_chromium: Firefox not found");
+        return;
+    }
+    let (base, stop) = start_test_server();
+    let (cfg, _root) = ff_config(ResourcePolicy::FullRender);
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
+    let url = format!("{base}/extraction-edges");
+    let tree = session.open(&url).await.expect("open extraction edges");
+
+    // An SVG `<style>` is a stylesheet, not page text: its `tagName` is
+    // lowercase, so a case-sensitive skip set let the rules through.
+    assert!(
+        !tree.contains("svg_css_leak"),
+        "an inline SVG stylesheet leaked into the tree:\n{tree}"
+    );
+    assert!(
+        tree.contains("SVG_VISIBLE_TEXT"),
+        "the SVG text itself was lost:\n{tree}"
+    );
+
+    // An inert subtree is not rendered, not focusable and not in Chromium's
+    // tree.
+    assert!(
+        !tree.contains("INERT_SECRET_TEXT") && !tree.contains("Inert button"),
+        "inert content leaked into the tree:\n{tree}"
+    );
+
+    // A pseudo-element with `visibility: hidden` draws nothing.
+    assert!(
+        !tree.contains("HIDDEN_PSEUDO_TEXT"),
+        "a hidden pseudo-element leaked into the tree:\n{tree}"
+    );
+    assert!(
+        tree.contains("Visible after hidden pseudo"),
+        "the element after the hidden pseudo was lost:\n{tree}"
+    );
+
+    // The control is named by `aria-label`, so the label's visible words are
+    // not a repeat of that name and must survive.
+    assert!(
+        tree.contains("Accept") && tree.contains("extra"),
+        "the wrapping label's own text was dropped:\n{tree}"
+    );
+
+    // A custom slider states its value in ARIA attributes.
+    assert!(
+        tree.contains("value=\"42\""),
+        "the ARIA value of the slider was lost:\n{tree}"
+    );
+
+    // A row header keeps its role. A header cell is printed as part of its
+    // row line either way, so the role is read from the raw AX nodes.
+    let raw = session
+        .raw_ax_nodes()
+        .await
+        .expect("read the raw accessibility nodes");
+    assert!(
+        raw.iter().any(|node| node
+            .role
+            .as_ref()
+            .is_some_and(|role| role.as_text() == "rowheader")),
+        "a `<th scope=row>` did not become a row header:\n{tree}"
+    );
+    assert!(
+        !tree.contains("Row: Layout cell text | Layout second"),
+        "a layout table was rendered as a data table:\n{tree}"
+    );
+    assert!(
+        tree.contains("Layout cell text") && tree.contains("Layout second"),
+        "a layout table's text was lost:\n{tree}"
+    );
+    // A CSS border does not make a table a data table for Chromium; the
+    // `border` attribute does.
+    assert!(
+        !tree.contains("Row: Bordered cell one | Bordered cell two"),
+        "a CSS-bordered layout table became a data table:\n{tree}"
+    );
+    assert!(
+        tree.contains("Row: Attribute border one | Attribute border two"),
+        "a table with a border attribute lost its rows:\n{tree}"
+    );
+    assert!(
+        tree.contains("Region: Billing"),
+        "a named section did not become a region:\n{tree}"
+    );
+
+    // A page-level header is a banner; a header inside `<main>` is not, so
+    // exactly one banner line exists and both headers keep their text.
+    let banners = tree
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Banner"))
+        .count();
+    assert_eq!(
+        banners, 1,
+        "the page should have exactly one banner landmark:\n{tree}"
+    );
+    assert!(
+        tree.contains("PAGE_HEADER_TEXT") && tree.contains("MAIN_HEADER_TEXT"),
+        "a header's text was lost:\n{tree}"
+    );
+
+    // A custom combobox reports the text the user reads as its value.
+    assert!(
+        tree.contains("Combobox: \"Choose a country\" (value=\"Choose a country\")"),
+        "the custom combobox value was lost:\n{tree}"
+    );
+
+    // Newlines inside `<pre>` are content.
+    assert!(
+        tree.contains("Text: alpha\\nbeta"),
+        "the newlines of a `<pre>` block were collapsed:\n{tree}"
+    );
+
+    // The same page on Chromium: the trees have to agree once session-scoped
+    // action ids are normalized away.
+    if !flashbrowse_cdp::test_support::skip_no_chrome() {
+        let chrome_config = EngineSessionConfig {
+            base: SessionConfig {
+                engine: BrowserEngine::Chrome,
+                resource_policy: ResourcePolicy::FullRender,
+                ..SessionConfig::default()
+            },
+            ..EngineSessionConfig::default()
+        };
+        let mut chrome = EngineSession::launch(chrome_config)
+            .await
+            .expect("launch Chrome session");
+        let chrome_tree = chrome
+            .open(&url)
+            .await
+            .expect("open extraction edges on Chrome");
+        chrome.shutdown().await;
+        let firefox_normalized = common::parity::normalize_action_ids(&tree);
+        let chrome_normalized = common::parity::normalize_action_ids(&chrome_tree);
+        assert_eq!(
+            firefox_normalized,
+            chrome_normalized,
+            "the engines disagree on the extraction edges:\n{}",
+            common::parity::first_difference(
+                "chrome",
+                &chrome_normalized,
+                "firefox",
+                &firefox_normalized
+            )
+        );
+    }
+
+    session.shutdown().await;
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// The depth cut can fall on a shadow tree. Its visible text is the slot's
+/// assigned node, counted once, and the unrendered fallback is not counted.
+#[tokio::test]
+async fn firefox_a_depth_cut_inside_a_shadow_tree_counts_the_rendered_text() {
+    if !firefox_available() {
+        eprintln!(
+            "skipping firefox_a_depth_cut_inside_a_shadow_tree_counts_the_rendered_text: Firefox not found"
+        );
+        return;
+    }
+    let (base, stop) = start_test_server();
+    let (cfg, _root) = ff_config(ResourcePolicy::FullRender);
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
+    let tree = session
+        .open(&format!("{base}/deep-shadow"))
+        .await
+        .expect("open deep shadow");
+
+    assert!(
+        tree.contains("Deep Shadow"),
+        "the page itself was not read:\n{tree}"
+    );
+    for expected in [
+        "SHADOW_ONLY_TEXT",
+        "SHADOW_ASSIGNED_TEXT",
+        "SHADOW_FALLBACK_TEXT",
+    ] {
+        assert!(
+            !tree.contains(expected),
+            "content below the depth limit was presented as read:\n{tree}"
+        );
+    }
+    assert!(
+        tree.contains("are not in this tree"),
+        "the tree did not state that it left the deep content out:\n{tree}"
+    );
+    let meta = session.snapshot_meta();
+    assert!(
+        meta.omitted_nodes >= 30,
+        "the cut counted too few nodes: {meta:?}"
+    );
+    assert_eq!(
+        meta.omitted_text_nodes, 2,
+        "the cut must count the text its shadow trees render and not the slot fallback: {meta:?}"
+    );
+
+    session.shutdown().await;
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// A page deeper than the walk reads must say how much it left out, in the
+/// tree and in the snapshot meta. Chromium reads its whole tree, so this is
+/// the Firefox-specific half of the accuracy contract.
+#[tokio::test]
+async fn firefox_deep_page_reports_what_the_walk_left_out() {
+    if !firefox_available() {
+        eprintln!("skipping firefox_deep_page_reports_what_the_walk_left_out: Firefox not found");
+        return;
+    }
+    let (base, stop) = start_test_server();
+    let (cfg, _root) = ff_config(ResourcePolicy::FullRender);
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
+    let tree = session
+        .open(&format!("{base}/deep-nest"))
+        .await
+        .expect("open deep nest");
+
+    assert!(
+        tree.contains("Deep Nest"),
+        "the page itself was not read:\n{tree}"
+    );
+    assert!(
+        !tree.contains("DEEPEST_SECRET_TEXT"),
+        "content below the depth limit was presented as read:\n{tree}"
+    );
+    assert!(
+        tree.contains("are not in this tree"),
+        "the tree did not state that it left the deep content out:\n{tree}"
+    );
+    let default_meta = session.snapshot_meta();
+    assert!(default_meta.truncated, "default meta: {default_meta:?}");
+    assert!(
+        default_meta.omitted_nodes > 0,
+        "default meta: {default_meta:?}"
+    );
+    assert!(
+        default_meta.omitted_text_nodes > 0,
+        "default meta: {default_meta:?}"
+    );
+
+    // A render with options reports the same omission in the meta, so a
+    // caller that reads only the counts still learns about it.
+    session.set_snapshot_options(SnapshotOptions {
+        geometry: true,
+        ..SnapshotOptions::default()
+    });
+    let rendered = session.rebuild_tree().await.expect("rebuild with geometry");
+    let meta = session.snapshot_meta();
+    assert!(
+        meta.truncated,
+        "the snapshot meta did not mark the tree as truncated: {meta:?}"
+    );
+    assert!(
+        meta.omitted_nodes > 0,
+        "the snapshot meta counted no omitted nodes: {meta:?}"
+    );
+    assert!(
+        meta.omitted_text_nodes > 0,
+        "the snapshot meta did not count the omitted text: {meta:?}"
+    );
+    assert!(
+        rendered.contains("are not in this tree"),
+        "the re-rendered tree did not carry the omission note:\n{rendered}"
+    );
+
+    session.set_snapshot_options(SnapshotOptions::default());
+    session.shutdown().await;
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// A selector is a query over the page, not over its top document: an element
+/// inside an iframe has to resolve, and a selector that matches in two frames
+/// has to be reported as ambiguous.
+#[tokio::test]
+async fn firefox_selector_targeting_reaches_child_frames() {
+    if !firefox_available() {
+        eprintln!("skipping firefox_selector_targeting_reaches_child_frames: Firefox not found");
+        return;
+    }
+    let (base, stop) = start_test_server();
+    let (cfg, _root) = ff_config(ResourcePolicy::FullRender);
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
+    session
+        .open(&format!("{base}/frame-selector"))
+        .await
+        .expect("open frame selector");
+
+    let resolved = session
+        .resolve_target(&Target::Selector("#frame-only".to_string()))
+        .await
+        .expect("an element inside an iframe is a target of the page");
+    assert_eq!(resolved.role, "button");
+    assert_eq!(resolved.name, "Child duplicate button");
+
+    let ambiguous = session
+        .resolve_target(&Target::Selector(".dup".to_string()))
+        .await
+        .expect_err("a selector that matches in two frames is ambiguous");
+    match ambiguous {
+        CoreError::AmbiguousTarget { candidates, .. } => {
+            assert!(
+                candidates.contains("Parent duplicate button")
+                    && candidates.contains("Child duplicate button"),
+                "both frames' matches must be named: {candidates}"
+            );
+        }
+        other => panic!("expected AmbiguousTarget, got {other:?}"),
+    }
+
+    session.shutdown().await;
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Geometry of an element inside a frame is expressed in the top-level
+/// viewport, and the batched measurement keeps that offset.
+#[tokio::test]
+async fn firefox_batched_geometry_keeps_the_frame_offset() {
+    if !firefox_available() {
+        eprintln!("skipping firefox_batched_geometry_keeps_the_frame_offset: Firefox not found");
+        return;
+    }
+    let (base, stop) = start_test_server();
+    let (cfg, _root) = ff_config(ResourcePolicy::FullRender);
+    let _ff_session_guard = lock_firefox_session().await;
+    let mut session = EngineSession::launch(cfg)
+        .await
+        .expect("launch Firefox session");
+    session
+        .open(&format!("{base}/geometry-frame"))
+        .await
+        .expect("open geometry frame");
+    session.set_snapshot_options(SnapshotOptions {
+        geometry: true,
+        ..SnapshotOptions::default()
+    });
+    let tree = session.rebuild_tree().await.expect("rebuild with geometry");
+    let line = tree
+        .lines()
+        .find(|line| line.contains("Frame button"))
+        .unwrap_or_else(|| panic!("the frame button is not in the tree:\n{tree}"));
+    let (x, y, width, height) = common::parity::parse_geometry(line)
+        .unwrap_or_else(|| panic!("no geometry suffix on {line:?}"));
+    // The iframe sits at 120,80 and the button at 10,10 inside it.
+    assert!(
+        (x - 130.0).abs() <= 1.0,
+        "the frame offset was not added to x: {x} in {line}"
+    );
+    assert!(
+        (y - 90.0).abs() <= 1.0,
+        "the frame offset was not added to y: {y} in {line}"
+    );
+    assert!(
+        (width - 100.0).abs() <= 1.0 && (height - 40.0).abs() <= 1.0,
+        "the button's own box was not measured: {width}x{height} in {line}"
+    );
+    assert_eq!(
+        session.snapshot_meta().geometry_missing,
+        0,
+        "every actionable node of the page was measurable"
+    );
+
+    session.shutdown().await;
+    stop.store(true, Ordering::Relaxed);
 }

@@ -7,6 +7,6 @@
   t Amount
   t 120
   t dollars
-  b #166 Pay
+  b #167 Pay
  li for account Settings
-  a #167 Settings
+  a #168 Settings

@@ -1,7 +1,7 @@
 # fb2 | http://127.0.0.1:PORT/review/grid-d6.html | Grid d6
  r Owner | Notes
- r [1] Team lead since 2019 | x
-  a #183 Ana
+ r [184] Team lead since 2019 | x
+  a #184 Ana
  r Who | Note
- r [2] Joined in March | y
-  a #184 Bo
+ r [185] Joined in March | y
+  a #185 Bo

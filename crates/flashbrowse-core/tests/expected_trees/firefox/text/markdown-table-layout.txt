@@ -1,12 +1,16 @@
 Title: flashbrowse markdown - table layout
 URL: http://127.0.0.1:PORT/markdown-table-layout.html
 ---
-  Row: 1. | [1] 42 points by [2] 3 hours ago [3]
-    [124] Link: "First story headline"
-    [125] Link: "alice"
-    [126] Link: "17 comments"
-  Row: 2. | [4] 7 points by [5] 1 hour ago [6]
-    [127] Link: "Second story headline"
-    [128] Link: "bob"
-    [129] Link: "2 comments"
+  Text: 1.
+  [123] Link: "First story headline"
+  Text: 42 points by
+  [124] Link: "alice"
+  Text: 3 hours ago
+  [125] Link: "17 comments"
+  Text: 2.
+  [126] Link: "Second story headline"
+  Text: 7 points by
+  [127] Link: "bob"
+  Text: 1 hour ago
+  [128] Link: "2 comments"
   Text: Footer note text

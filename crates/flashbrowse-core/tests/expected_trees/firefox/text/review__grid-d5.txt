@@ -2,9 +2,8 @@ Title: Grid d5
 URL: http://127.0.0.1:PORT/review/grid-d5.html
 ---
   Row: Owner | Notes
-  Row: [1] Team lead since 2019 | x
-    [183] Link: "Ana"
-    Text: x
+  Row: [182] Team lead since 2019 | x
+    [182] Link: "Ana"
   Row: Who | Note
-  Row: [2] Joined in March | y
-    [184] Link: "Bo"
+  Row: [183] Joined in March | y
+    [183] Link: "Bo"

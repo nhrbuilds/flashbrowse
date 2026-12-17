@@ -1,5 +1,5 @@
 # fb2 | http://127.0.0.1:PORT/review/14-section-code-deep.html | Section code deep
- t Specifying table cell relations
+ rg Specifying table cell relations
   h2 Specifying table cell relations
   t Example:
   t table

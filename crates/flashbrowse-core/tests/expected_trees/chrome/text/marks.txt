@@ -1,7 +1,7 @@
 Title: Marks fixture
 URL: http://127.0.0.1:PORT/marks.html
 ---
-  [128] Link: "Top link"
+  [129] Link: "Top link"
   Text: spacer
-  [129] Button: "Deep button"
+  [130] Button: "Deep button"
   Text: tail

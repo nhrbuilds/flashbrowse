@@ -3,3 +3,9 @@
 # that rewrote them to CRLF would fail the corpus for a reason that has nothing
 # to do with the tree.
 crates/flashbrowse-core/tests/expected_trees/** text eol=lf
+
+# The driver scripts are embedded with include_str! and one of them is asserted
+# against by its exact text, so they are stored and checked out with LF on every
+# platform. A Windows checkout that rewrote them to CRLF would fail a test for a
+# reason that has nothing to do with the script.
+crates/flashbrowse-core/src/driver/*.js text eol=lf

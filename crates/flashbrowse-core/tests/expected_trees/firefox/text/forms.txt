@@ -3,22 +3,22 @@ URL: http://127.0.0.1:PORT/forms.html
 ---
   Heading 1: Form fixture
   Text: Name
-  [28] Textbox: "Name" (value="Ada")
+  [29] Textbox: "Name" (value="Ada")
   Text: Country
-  [29] Combobox: "Country" (value="Japan")
+  [30] Combobox: "Country" (value="Japan")
     Option: France
     Option: Japan (selected)
-  [30] Checkbox: "Subscribe" (checked)
+  [31] Checkbox: "Subscribe" (checked)
   Group: Plan
     Legend: Plan
-    [31] Radio: "Free"
-    [32] Radio: "Pro" (checked)
+    [32] Radio: "Free"
+    [33] Radio: "Pro" (checked)
   Text: Notes
-  [33] Textbox: "Notes" (value="Initial note text")
-  [34] Button: "Save"
-  [35] Button: "Disabled action" (disabled)
-  [36] Button: "Close dialog"
+  [34] Textbox: "Notes" (value="Initial note text")
+  [35] Button: "Save"
+  [36] Button: "Disabled action" (disabled)
+  [37] Button: "Close dialog"
     Text: X
-  [37] Disclosuretriangle: "Advanced options" (expanded)
+  [38] Disclosuretriangle: "Advanced options" (expanded)
   Text: Advanced body text.
   Text: Visible closing paragraph.

@@ -350,29 +350,41 @@ async fn accept_committed_document(
     }
 }
 
-/// The first pause before creating the context again. Each further pause doubles,
-/// so the waits are 100ms, 200ms, 400ms, 800ms and so on.
+/// The first pause before retrying after a discarded browsing context.
+/// Each further pause doubles: 100ms, 200ms, 400ms, 800ms, 1600ms, up to
+/// [`CREATE_RETRY_MAX_PAUSE`].
 const CREATE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// How long a tab creation keeps retrying while Firefox reports that the context
-/// it would have used was discarded.
-///
-/// Counting attempts is the wrong bound for a browser that is still starting:
-/// Windows CI discarded three creations in a row on a cold, loaded runner (run
-/// 49141341350) after 100ms pauses, because the browser needed seconds to settle
-/// rather than more tries. The budget is spent in doubling pauses, and once it
-/// is gone the discard is reported exactly as it was before.
-const CREATE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+/// Upper bound on a single backoff sleep so a browser that finishes starting
+/// seconds into the startup budget does not sit idle for tens of seconds.
+const CREATE_RETRY_MAX_PAUSE: std::time::Duration = std::time::Duration::from_millis(3_200);
 
-/// True when the only thing wrong is that Firefox no longer has the browsing
-/// context it would create the new tab against.
+/// How long `browsingContext.create` and startup context acquisition keep
+/// retrying while Firefox reports `DiscardedBrowsingContextError`.
+///
+/// Why time, not a count, and why 60s (`STARTUP_TIMEOUT`):
+/// - Gecko's `waitForCurrentWindowGlobal()` in
+///   `remote/shared/messagehandler/transports/BrowsingContextUtils.sys.mjs`
+///   waits only 100ms for `currentWindowGlobal` and throws
+///   `DiscardedBrowsingContextError` even when the context is merely slow to
+///   start rather than actually discarded (Mozilla Bug 1935104, introduced by
+///   Bug 1932916; see also Bug 1918672 and Puppeteer #13360).
+/// - Counting attempts failed on loaded Windows runners: two discards in a row
+///   (run 49120710777), three in a row (run 49141341350), and even a 5s budget
+///   (3.1s effective before the next doubled sleep) failed on two-core Windows
+///   runners (run 49729051778).
+/// - Aligning the budget to [`crate::transport::STARTUP_TIMEOUT`] (60s) lets a
+///   slow browser finish starting while bounding a genuinely broken browser to
+///   the startup deadline, after which the last error is returned unchanged.
+const CREATE_BUDGET: std::time::Duration = crate::transport::STARTUP_TIMEOUT;
+
+/// True when Firefox reports that the browsing context was discarded.
 ///
 /// The error arrives as `no such frame` with a `DiscardedBrowsingContext`
-/// message, and it is nobody's fault: no caller names a reference context, so
-/// the context that went away is Firefox's own default one. A retry is for
-/// exactly this case and nothing else, so a `no such frame` without the
-/// discard, a timeout or an invalid argument still fails as it did before.
-fn is_discarded_context(error: &BidiError) -> bool {
+/// message. Only this error is retried: a `no such frame` without the discard
+/// marker (for example, a caller naming a closed reference context), a timeout,
+/// or an invalid argument fails immediately without retrying.
+pub fn is_discarded_context(error: &BidiError) -> bool {
     matches!(
         error,
         BidiError::ProtocolError { error, message, .. }
@@ -380,41 +392,447 @@ fn is_discarded_context(error: &BidiError) -> bool {
     )
 }
 
-/// Create a context, retrying while Firefox reports it discarded the one it
-/// would have used, until `CREATE_BUDGET` is spent.
+/// Shared bounded retry loop for startup context reads (`getTree`) and tab
+/// creation (`browsingContext.create`).
 ///
-/// A count is the wrong bound: three discards in a row arrived on a cold Windows
-/// runner even though the pause between attempts was already one. Time is what
-/// the browser needs, so the pauses double and the budget decides when to stop.
-/// Nothing else retries, and there is no reference context to re-read between
-/// attempts: no caller names one, so the context Firefox lost is its own default
-/// one and a fresh create is the only request that can work.
-async fn create_with_retry<F, Fut>(mut send: F) -> Result<CreateContextResult, BidiError>
+/// Retries only when `op` returns a `DiscardedBrowsingContext`-marked
+/// `no such frame` error, using exponential backoff (100ms, 200ms, 400ms,
+/// 800ms, 1600ms, capped at 3200ms) until `budget` is spent, then returns the
+/// last error unchanged. Passes the remaining budget into `op` so inner calls
+/// cannot outlast the startup deadline.
+async fn retry_on_discarded_context<T, F, Fut>(
+    budget: std::time::Duration,
+    mut op: F,
+) -> Result<T, BidiError>
 where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<CreateContextResult, BidiError>>,
+    F: FnMut(std::time::Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<T, BidiError>>,
 {
     let started = tokio::time::Instant::now();
     let mut pause = CREATE_RETRY_DELAY;
     loop {
-        match send().await {
+        let remaining = budget.saturating_sub(started.elapsed());
+        match op(remaining).await {
             Ok(result) => return Ok(result),
             Err(error) if is_discarded_context(&error) => {
-                if started.elapsed().saturating_add(pause) > CREATE_BUDGET {
+                let remaining = budget.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
                     return Err(error);
                 }
+                let wait = pause.min(remaining);
                 tracing::warn!(
                     target: "flashbrowse_bidi::protocol::browsing_context",
                     %error,
-                    pause_ms = pause.as_millis(),
-                    "Firefox discarded the browsing context a new tab is created against; retrying"
+                    pause_ms = wait.as_millis(),
+                    "Firefox discarded the browsing context while starting; retrying"
                 );
-                tokio::time::sleep(pause).await;
-                pause = pause.saturating_mul(2);
+                tokio::time::sleep(wait).await;
+                pause = pause.saturating_mul(2).min(CREATE_RETRY_MAX_PAUSE);
             }
             Err(error) => return Err(error),
         }
     }
+}
+
+async fn create_once(client: &BidiClient, body: &Value) -> Result<CreateContextResult, BidiError> {
+    client
+        .send_typed::<Value, CreateContextResult>("browsingContext.create", body)
+        .await
+}
+
+/// Build the `browsingContext.create` payload for attempt `attempt`.
+///
+/// In Gecko (`remote/webdriver-bidi/modules/root/browsingContext.sys.mjs`):
+/// - `case "tab"` with default `background: false` calls
+///   `#waitForVisibilityState(selectedTab.browsingContext, "hidden")` on the
+///   window's currently selected tab. When Firefox's initial startup tab is
+///   unaddressable (no `currentWindowGlobal`, which is also why `getTree`
+///   returned empty), every foreground `tab` retry queries that same broken
+///   `selectedTab` and throws `DiscardedBrowsingContextError` for the entire
+///   60s budget (observed in Windows CI run 49750655120).
+/// - Passing `background: true` skips both `#waitForVisibilityState` IPC calls
+///   (`"hidden"` on the old tab and `"visible"` on the new tab), which bypasses
+///   the 100ms `waitForCurrentWindowGlobal` timeout (Mozilla Bug 1935104)
+///   completely while staying in the window the session already has.
+/// - `case "window"` opens a fresh browser window and never touches the
+///   window's `selectedTab`, so it is the last resort once a background tab in
+///   the existing window still cannot be created.
+///
+/// The escalation is ordered cheapest-first for a reason: a new window is a
+/// more invasive recovery than a background tab, and every extra window a
+/// session opens is another top-level context the caller did not ask for.
+fn create_body_for_attempt(
+    attempt: usize,
+    context_type: &str,
+    user_context: Option<&str>,
+    reference_context: Option<&str>,
+) -> Value {
+    let can_fall_back_to_window = context_type == "tab" && reference_context.is_none();
+    let effective_type = if attempt >= 2 && can_fall_back_to_window {
+        "window"
+    } else {
+        context_type
+    };
+    let mut params = serde_json::Map::from_iter([("type".into(), json!(effective_type))]);
+    if attempt >= 1 || effective_type != context_type {
+        params.insert("background".into(), json!(true));
+    }
+    if let Some(uc) = user_context {
+        params.insert("userContext".into(), json!(uc));
+    }
+    if let Some(rc) = reference_context {
+        params.insert("referenceContext".into(), json!(rc));
+    }
+    Value::Object(params)
+}
+
+/// Say which escalated payload a retried create is about to send.
+///
+/// A silent escalation is indistinguishable from the untouched first attempt
+/// in a CI log, so the one line that explains a slow startup would be missing
+/// exactly when it is needed.
+fn warn_on_create_escalation(attempt: usize, body: &Value) {
+    if attempt == 0 {
+        return;
+    }
+    tracing::warn!(
+        target: "flashbrowse_bidi::protocol::browsing_context",
+        attempt,
+        payload = %body,
+        "escalating the browsingContext.create payload after a discarded context"
+    );
+}
+
+/// Replacement tabs one startup may create.
+///
+/// A confirmed dead context is excluded and the next candidate is used, so the
+/// create path is the recovery of last resort. Two covers a browser whose first
+/// tree is empty and whose first replacement is then discarded, and it stops a
+/// browser that keeps discarding from being handed tab after tab.
+/// Steps one startup takes before the budget is treated as spent.
+///
+/// The count is a second bound beside the deadline: it makes a tree that keeps
+/// yielding dead contexts terminate even if every step is instant, which no
+/// deadline alone guarantees.
+const MAX_STARTUP_STEPS: usize = 16;
+
+/// The floor of one startup call, so a nearly spent budget still asks once.
+const MIN_STARTUP_CALL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What the startup acquisition should do with the tree it just read.
+#[derive(Debug)]
+enum StartupStep<'a> {
+    /// Use this tree entry.
+    Use(&'a ContextInfo),
+    /// No entry is usable: create a replacement tab.
+    Create,
+    /// No entry is usable and no replacement may be created.
+    Exhausted,
+}
+
+/// What the startup already knows: which contexts are confirmed dead, and how
+/// many replacements it has created.
+///
+/// A stale first entry is the reason this exists. Firefox publishes a startup
+/// tab and can replace it moments later, and `browsingContext.getTree` keeps
+/// returning the dead id at the top of the list. Selecting "the first entry"
+/// again on every retry therefore retries the same dead context until the
+/// budget runs out, which is what CI runs 49763670639 and 49788844644 showed
+/// (`verify.rs:223` failing at launch with `DiscardedBrowsingContextError`).
+#[derive(Debug, Default)]
+struct StartupState {
+    excluded: std::collections::HashSet<String>,
+    creates: usize,
+}
+
+impl StartupState {
+    /// `remaining` is what is left of the one absolute startup budget. A
+    /// replacement is created whenever it still covers a create plus the probe
+    /// that follows: the bound is time, not a count, because a loaded runner
+    /// needs more attempts, not more tabs. The step bound stays as the runaway
+    /// guard for a tree that keeps yielding dead ids instantly.
+    fn next<'a>(&self, tree: &'a [ContextInfo], remaining: std::time::Duration) -> StartupStep<'a> {
+        if let Some(found) = tree
+            .iter()
+            .find(|candidate| !self.excluded.contains(&candidate.context))
+        {
+            return StartupStep::Use(found);
+        }
+        if remaining >= MIN_STARTUP_CALL.saturating_mul(2) {
+            return StartupStep::Create;
+        }
+        StartupStep::Exhausted
+    }
+
+    /// Remember that this context is gone, so it is never selected again.
+    fn exclude(&mut self, context: &str) {
+        self.excluded.insert(context.to_string());
+    }
+}
+
+/// Whether a context can still be addressed, without touching its document.
+///
+/// A constant `script.evaluate` is the cheapest command that answers with
+/// `DiscardedBrowsingContextError` on a dead context, and it has no effect on
+/// the document: no navigation, no focus, no scroll, no reload. Navigating the
+/// candidate to `about:blank` was the earlier probe and it was wrong twice. It
+/// erased the page of every attach that has no target context, and against a
+/// stale first entry it failed forever while the tree kept offering that id.
+pub async fn probe_context(
+    client: &BidiClient,
+    context: &str,
+    timeout: std::time::Duration,
+) -> Result<(), BidiError> {
+    crate::protocol::script::evaluate_with_timeout(client, context, "1", false, timeout)
+        .await
+        .map(|_| ())
+}
+
+/// The pause before re-reading a tree that failed for a transient reason.
+fn startup_backoff(step: usize) -> std::time::Duration {
+    CREATE_RETRY_DELAY
+        .saturating_mul(1u32 << step.min(5) as u32)
+        .min(CREATE_RETRY_MAX_PAUSE)
+}
+
+/// The protocol calls one startup makes.
+///
+/// They are a trait so the decision loop can be driven by a scripted sequence
+/// (a stale first id, ids that change on every read, an empty tree, a mixed
+/// tree) in a test, instead of being asserted only through a real browser that
+/// fails once in fifty runs on Windows.
+trait StartupOps {
+    fn read_tree(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> impl std::future::Future<Output = Result<Vec<ContextInfo>, BidiError>>;
+    fn probe(
+        &mut self,
+        context: &str,
+        timeout: std::time::Duration,
+    ) -> impl std::future::Future<Output = Result<(), BidiError>>;
+    fn create(
+        &mut self,
+        body: Value,
+    ) -> impl std::future::Future<Output = Result<String, BidiError>>;
+}
+
+/// The real browser behind [`StartupOps`].
+struct BidiStartup<'a> {
+    client: &'a BidiClient,
+}
+
+impl StartupOps for BidiStartup<'_> {
+    async fn read_tree(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<ContextInfo>, BidiError> {
+        get_tree_with_timeout(self.client, None, Some(0), timeout).await
+    }
+
+    async fn probe(
+        &mut self,
+        context: &str,
+        timeout: std::time::Duration,
+    ) -> Result<(), BidiError> {
+        probe_context(self.client, context, timeout).await
+    }
+
+    async fn create(&mut self, body: Value) -> Result<String, BidiError> {
+        Ok(create_once(self.client, &body).await?.context)
+    }
+}
+
+/// Acquire the context a session works in.
+///
+/// One absolute budget covers the whole acquisition: every tree read, every
+/// probe and every create spends from the same deadline, so no retry inside can
+/// outlast the startup window. `probe` is what separates a browser this session
+/// launched from one it attached to: a probe is read-only, but a caller's
+/// already-open document is not the session's to touch at all.
+async fn acquire_context<O: StartupOps>(
+    ops: &mut O,
+    probe: bool,
+) -> Result<(String, Option<String>), BidiError> {
+    let started = tokio::time::Instant::now();
+    let mut state = StartupState::default();
+    let mut last_error: Option<BidiError> = None;
+    // Every attempt in order, so a final failure can say whether Firefox kept
+    // offering one dead id (a stale entry) or a new one each read (a browser
+    // that keeps replacing its tab). Those need different fixes, and the
+    // distinction was previously guesswork.
+    let mut attempts: Vec<(usize, String, &'static str)> = Vec::new();
+    for step in 0..MAX_STARTUP_STEPS {
+        let remaining = CREATE_BUDGET.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            tracing::warn!(
+                target: "flashbrowse_bidi::protocol::browsing_context",
+                elapsed_ms = started.elapsed().as_millis(),
+                excluded = state.excluded.len(),
+                creates = state.creates,
+                "the startup budget is spent before a usable context appeared"
+            );
+            break;
+        }
+        let call_timeout = remaining.max(MIN_STARTUP_CALL);
+        let tree = match ops.read_tree(call_timeout).await {
+            Ok(tree) => tree,
+            // The read itself hit a dead context. That says nothing about the
+            // next read, so it is retried within the same budget.
+            Err(error) if is_discarded_context(&error) => {
+                attempts.push((step, "<tree read>".to_string(), "tree-discarded"));
+                tracing::warn!(
+                    target: "flashbrowse_bidi::protocol::browsing_context",
+                    step,
+                    %error,
+                    "the startup tree read was discarded; re-reading"
+                );
+                last_error = Some(error);
+                tokio::time::sleep(startup_backoff(step)).await;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let ids: Vec<&str> = tree.iter().map(|entry| entry.context.as_str()).collect();
+        tracing::debug!(
+            target: "flashbrowse_bidi::protocol::browsing_context",
+            step,
+            ids = ?ids,
+            excluded = state.excluded.len(),
+            creates = state.creates,
+            elapsed_ms = started.elapsed().as_millis(),
+            "startup context tree"
+        );
+
+        let remaining = CREATE_BUDGET.saturating_sub(started.elapsed());
+        match state.next(&tree, remaining) {
+            StartupStep::Exhausted => {
+                tracing::warn!(
+                    target: "flashbrowse_bidi::protocol::browsing_context",
+                    step,
+                    ids = ?ids,
+                    excluded = state.excluded.len(),
+                    creates = state.creates,
+                    "every startup context was discarded and no replacement is left"
+                );
+                break;
+            }
+            StartupStep::Create => {
+                let body = create_body_for_attempt(state.creates, "tab", None, None);
+                warn_on_create_escalation(state.creates, &body);
+                state.creates = state.creates.saturating_add(1);
+                match ops.create(body).await {
+                    Ok(context_id) => {
+                        if !probe {
+                            return Ok((context_id, None));
+                        }
+                        match ops.probe(&context_id, call_timeout).await {
+                            Ok(()) => return Ok((context_id, None)),
+                            Err(error) if is_discarded_context(&error) => {
+                                attempts.push((step, context_id.clone(), "created-discarded"));
+                                tracing::warn!(
+                                    target: "flashbrowse_bidi::protocol::browsing_context",
+                                    step,
+                                    context = %context_id,
+                                    "the replacement tab was discarded too; excluding it"
+                                );
+                                state.exclude(&context_id);
+                                last_error = Some(error);
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Err(error) if is_discarded_context(&error) => {
+                        attempts.push((step, "<create>".to_string(), "create-discarded"));
+                        last_error = Some(error);
+                        tokio::time::sleep(startup_backoff(step)).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            StartupStep::Use(candidate) => {
+                let context_id = candidate.context.clone();
+                let user_context = candidate.user_context.clone();
+                if !probe {
+                    return Ok((context_id, user_context));
+                }
+                match ops.probe(&context_id, call_timeout).await {
+                    Ok(()) => {
+                        tracing::debug!(
+                            target: "flashbrowse_bidi::protocol::browsing_context",
+                            step,
+                            context = %context_id,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "startup context is addressable"
+                        );
+                        return Ok((context_id, user_context));
+                    }
+                    // Confirmed dead: skip it at once, no sleep, and it is
+                    // never selected again.
+                    Err(error) if is_discarded_context(&error) => {
+                        attempts.push((step, context_id.clone(), "probe-discarded"));
+                        tracing::warn!(
+                            target: "flashbrowse_bidi::protocol::browsing_context",
+                            step,
+                            context = %context_id,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "the startup context was discarded; excluding it"
+                        );
+                        state.exclude(&context_id);
+                        last_error = Some(error);
+                    }
+                    // Slow is not dead. The context is kept and re-probed
+                    // inside the same budget.
+                    Err(error @ BidiError::Timeout { .. }) => {
+                        attempts.push((step, context_id.clone(), "probe-timeout"));
+                        tracing::warn!(
+                            target: "flashbrowse_bidi::protocol::browsing_context",
+                            step,
+                            context = %context_id,
+                            %error,
+                            "the startup probe timed out; re-probing"
+                        );
+                        last_error = Some(error);
+                        tokio::time::sleep(startup_backoff(step)).await;
+                    }
+                    // A protocol error is a genuine failure of this startup,
+                    // not something another attempt can fix.
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    tracing::warn!(
+        target: "flashbrowse_bidi::protocol::browsing_context",
+        attempts = ?attempts,
+        elapsed_ms = started.elapsed().as_millis(),
+        "startup context acquisition failed; the attempts above are in order"
+    );
+    Err(last_error.unwrap_or(BidiError::Timeout {
+        method: "browsingContext.getTree".to_string(),
+    }))
+}
+
+/// The context for a browser this session launched.
+///
+/// A fresh launch owns the browser, so a context it cannot address is replaced:
+/// candidates are probed read-only and a dead one is excluded rather than
+/// selected again.
+pub async fn context_for_startup(
+    client: &BidiClient,
+) -> Result<(String, Option<String>), BidiError> {
+    acquire_context(&mut BidiStartup { client }, true).await
+}
+
+/// The context of a browser this session attached to.
+///
+/// An attached browser already has a document the caller may be looking at, so
+/// nothing here navigates, probes or replaces it: the first addressable context
+/// is taken as it is.
+pub async fn context_for_attach(
+    client: &BidiClient,
+) -> Result<(String, Option<String>), BidiError> {
+    acquire_context(&mut BidiStartup { client }, false).await
 }
 
 pub async fn create(
@@ -423,16 +841,12 @@ pub async fn create(
     user_context: Option<&str>,
     reference_context: Option<&str>,
 ) -> Result<String, BidiError> {
-    let mut params = serde_json::Map::from_iter([("type".into(), json!(context_type))]);
-    if let Some(uc) = user_context {
-        params.insert("userContext".into(), json!(uc));
-    }
-    if let Some(rc) = reference_context {
-        params.insert("referenceContext".into(), json!(rc));
-    }
-    let body = Value::Object(params);
-    let resp = create_with_retry(|| {
-        client.send_typed::<Value, CreateContextResult>("browsingContext.create", &body)
+    let mut attempt: usize = 0;
+    let resp = retry_on_discarded_context(CREATE_BUDGET, |_| {
+        let body = create_body_for_attempt(attempt, context_type, user_context, reference_context);
+        warn_on_create_escalation(attempt, &body);
+        attempt = attempt.saturating_add(1);
+        async move { create_once(client, &body).await }
     })
     .await?;
     Ok(resp.context)
@@ -597,8 +1011,9 @@ pub async fn print(
 #[cfg(test)]
 mod tests {
     use super::{
-        create_with_retry, is_discarded_context, parse_context_tree, BidiError,
-        CreateContextResult, CREATE_BUDGET,
+        acquire_context, create_body_for_attempt, is_discarded_context, parse_context_tree,
+        retry_on_discarded_context, BidiError, ContextInfo, CreateContextResult, StartupOps,
+        CREATE_BUDGET,
     };
     use serde_json::{json, Value};
 
@@ -659,9 +1074,9 @@ mod tests {
         );
     }
 
-    fn discarded() -> BidiError {
+    fn discarded(method: &str) -> BidiError {
         BidiError::ProtocolError {
-            method: "browsingContext.create".to_string(),
+            method: method.to_string(),
             error: "no such frame".to_string(),
             message: "DiscardedBrowsingContextError: BrowsingContext does no longer exist"
                 .to_string(),
@@ -674,9 +1089,287 @@ mod tests {
         }
     }
 
+    fn context(id: &str) -> ContextInfo {
+        ContextInfo {
+            context: id.to_string(),
+            url: "about:blank".to_string(),
+            user_context: None,
+            original_opener: None,
+            parent: None,
+            children: Vec::new(),
+        }
+    }
+
+    type TreeScript = Box<dyn FnMut() -> Result<Vec<ContextInfo>, BidiError>>;
+    type ProbeScript = Box<dyn FnMut(&str) -> Result<(), BidiError>>;
+    type CreateScript = Box<dyn FnMut() -> Result<String, BidiError>>;
+
+    /// A startup whose protocol answers are scripted, so the decision loop can
+    /// be driven through the sequences a real browser produces only rarely.
+    struct Scripted {
+        tree: TreeScript,
+        probe: ProbeScript,
+        create: CreateScript,
+        probed: Vec<String>,
+        reads: usize,
+        created: usize,
+    }
+
+    impl Scripted {
+        fn new(tree: Vec<ContextInfo>) -> Self {
+            Self {
+                tree: Box::new(move || Ok(tree.clone())),
+                probe: Box::new(|_| Ok(())),
+                create: Box::new(|| Ok("created-1".to_string())),
+                probed: Vec::new(),
+                reads: 0,
+                created: 0,
+            }
+        }
+
+        fn with_probe(
+            mut self,
+            probe: impl FnMut(&str) -> Result<(), BidiError> + 'static,
+        ) -> Self {
+            self.probe = Box::new(probe);
+            self
+        }
+
+        fn with_create(
+            mut self,
+            create: impl FnMut() -> Result<String, BidiError> + 'static,
+        ) -> Self {
+            self.create = Box::new(create);
+            self
+        }
+    }
+
+    impl StartupOps for Scripted {
+        async fn read_tree(
+            &mut self,
+            _timeout: std::time::Duration,
+        ) -> Result<Vec<ContextInfo>, BidiError> {
+            self.reads += 1;
+            (self.tree)()
+        }
+
+        async fn probe(
+            &mut self,
+            context: &str,
+            _timeout: std::time::Duration,
+        ) -> Result<(), BidiError> {
+            self.probed.push(context.to_string());
+            (self.probe)(context)
+        }
+
+        async fn create(&mut self, _body: Value) -> Result<String, BidiError> {
+            self.created += 1;
+            (self.create)()
+        }
+    }
+
+    fn protocol_error(error: &str, message: &str) -> BidiError {
+        BidiError::ProtocolError {
+            method: "script.evaluate".to_string(),
+            error: error.to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    /// The regression this loop exists for: Firefox keeps returning the dead
+    /// startup tab at the top of the tree, and selecting "the first entry"
+    /// again on every retry retried the same dead id until the budget ran out.
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_first_entry_is_excluded_instead_of_selected_again() {
+        let mut ops = Scripted::new(vec![context("dead"), context("live")]).with_probe(|id| {
+            if id == "dead" {
+                Err(discarded("script.evaluate"))
+            } else {
+                Ok(())
+            }
+        });
+        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        assert_eq!(context_id, "live");
+        assert_eq!(
+            ops.probed,
+            vec!["dead".to_string(), "live".to_string()],
+            "the dead id must be probed once and never selected again"
+        );
+        assert_eq!(ops.created, 0, "a live sibling means no replacement tab");
+    }
+
+    /// An empty tree is the documented create path, and a created tab that
+    /// answers is used without a second create.
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_tree_creates_one_replacement() {
+        let mut ops = Scripted::new(Vec::new()).with_create(|| Ok("created-1".to_string()));
+        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        assert_eq!(context_id, "created-1");
+        assert_eq!(ops.created, 1);
+    }
+
+    /// A browser that keeps discarding is bounded by the budget, not by a
+    /// count: it keeps trying while time is left and then reports the last
+    /// real error, never looping forever and never probing one id twice.
+    #[tokio::test(start_paused = true)]
+    async fn a_tree_of_dead_contexts_is_bounded() {
+        let counter = std::cell::Cell::new(0);
+        let mut ops = Scripted::new(vec![context("dead")])
+            .with_probe(|_| Err(discarded("script.evaluate")))
+            .with_create(move || {
+                counter.set(counter.get() + 1);
+                Ok(format!("created-{}", counter.get()))
+            });
+        let error = acquire_context(&mut ops, true)
+            .await
+            .expect_err("nothing usable");
+        assert!(is_discarded_context(&error), "unexpected error: {error:?}");
+        assert!(
+            ops.created > 2,
+            "the budget, not a count of two, bounds the recovery: {} creates",
+            ops.created
+        );
+        let mut unique = ops.probed.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ops.probed.len(), "no id is probed twice");
+    }
+
+    /// A slow runner needs attempts, not a limit of two: with budget left, a
+    /// third replacement that answers is used instead of giving up.
+    #[tokio::test(start_paused = true)]
+    async fn enough_budget_recovers_after_many_discards() {
+        let counter = std::cell::Cell::new(0);
+        let mut ops = Scripted::new(vec![context("dead")])
+            .with_probe(|id| {
+                if id == "created-3" {
+                    Ok(())
+                } else {
+                    Err(discarded("script.evaluate"))
+                }
+            })
+            .with_create(move || {
+                counter.set(counter.get() + 1);
+                Ok(format!("created-{}", counter.get()))
+            });
+        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        assert_eq!(context_id, "created-3");
+        assert_eq!(
+            ops.created, 3,
+            "two discards were not the end of the budget"
+        );
+    }
+
+    /// A genuine protocol error is not a discard and is never retried.
+    #[tokio::test(start_paused = true)]
+    async fn a_non_discard_probe_error_is_returned_at_once() {
+        let mut ops = Scripted::new(vec![context("closed")]).with_probe(|_| {
+            Err(protocol_error(
+                "no such frame",
+                "BrowsingContext closed by the user",
+            ))
+        });
+        let error = acquire_context(&mut ops, true)
+            .await
+            .expect_err("the error is genuine");
+        assert!(!is_discarded_context(&error), "unexpected error: {error:?}");
+        assert_eq!(ops.probed.len(), 1, "one probe, no retry");
+        assert_eq!(ops.created, 0, "no replacement is minted for it");
+    }
+
+    /// Ids that change on every read cannot extend the loop past its step cap.
+    #[tokio::test(start_paused = true)]
+    async fn changing_ids_do_not_loop_forever() {
+        let counter = std::cell::Cell::new(0);
+        let mut ops = Scripted::new(Vec::new())
+            .with_probe(|_| Err(discarded("script.evaluate")))
+            .with_create(|| Ok(String::new()));
+        ops.tree = Box::new(move || {
+            counter.set(counter.get() + 1);
+            Ok(vec![context(&format!("tab-{}", counter.get()))])
+        });
+        ops.create = Box::new(|| Err(discarded("browsingContext.create")));
+        let error = acquire_context(&mut ops, true)
+            .await
+            .expect_err("nothing usable");
+        assert!(is_discarded_context(&error), "unexpected error: {error:?}");
+        assert!(
+            ops.reads <= super::MAX_STARTUP_STEPS,
+            "{} reads exceeds the step cap",
+            ops.reads
+        );
+    }
+
+    /// An attach must not touch the document at all: the first context is
+    /// taken as it is, with no probe and no navigation, so an existing URL
+    /// cannot change.
+    #[tokio::test(start_paused = true)]
+    async fn attach_takes_the_first_context_without_probing() {
+        let mut ops = Scripted::new(vec![context("existing")])
+            .with_probe(|_| panic!("an attach must never probe"));
+        let (context_id, _) = acquire_context(&mut ops, false).await.expect("a context");
+        assert_eq!(context_id, "existing");
+        assert_eq!(ops.reads, 1);
+        assert!(ops.probed.is_empty());
+        assert_eq!(ops.created, 0);
+    }
+
+    /// A mixed tree is resolved to the first live entry in tree order.
+    #[tokio::test(start_paused = true)]
+    async fn a_mixed_tree_prefers_the_first_live_entry() {
+        let mut ops = Scripted::new(vec![context("dead"), context("live-1"), context("live-2")])
+            .with_probe(|id| {
+                if id == "dead" {
+                    Err(discarded("script.evaluate"))
+                } else {
+                    Ok(())
+                }
+            });
+        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        assert_eq!(context_id, "live-1");
+        assert_eq!(ops.probed, vec!["dead".to_string(), "live-1".to_string()]);
+    }
+
+    /// A probe that times out is a slow browser, not a dead context: the same
+    /// id is kept and re-probed instead of being excluded.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_probe_is_retried_rather_than_excluded() {
+        let calls = std::cell::Cell::new(0);
+        let mut ops = Scripted::new(vec![context("slow")]).with_probe(move |_| {
+            calls.set(calls.get() + 1);
+            if calls.get() < 3 {
+                Err(BidiError::Timeout {
+                    method: "script.evaluate".to_string(),
+                })
+            } else {
+                Ok(())
+            }
+        });
+        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        assert_eq!(context_id, "slow");
+        assert_eq!(ops.probed, vec!["slow".to_string(); 3]);
+        assert_eq!(ops.created, 0);
+    }
+
+    /// A genuine protocol error is the caller's to see, not a retry target.
+    #[tokio::test(start_paused = true)]
+    async fn a_genuine_protocol_error_is_propagated() {
+        let mut ops = Scripted::new(vec![context("tab")])
+            .with_probe(|_| Err(protocol_error("invalid argument", "type is not supported")));
+        let error = acquire_context(&mut ops, true)
+            .await
+            .expect_err("a genuine error must fail the startup");
+        assert!(
+            matches!(error, BidiError::ProtocolError { ref error, .. } if error == "invalid argument"),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(ops.created, 0);
+    }
+
     #[test]
     fn a_discarded_context_is_the_only_retryable_error() {
-        assert!(is_discarded_context(&discarded()));
+        assert!(is_discarded_context(&discarded("browsingContext.create")));
+        assert!(is_discarded_context(&discarded("browsingContext.getTree")));
         assert!(!is_discarded_context(&BidiError::Timeout {
             method: "browsingContext.create".to_string()
         }));
@@ -688,7 +1381,7 @@ mod tests {
         assert!(!is_discarded_context(&BidiError::ProtocolError {
             method: "browsingContext.create".to_string(),
             error: "no such frame".to_string(),
-            message: "no such frame".to_string(),
+            message: "Browsing Context with id 4398bedc not found".to_string(),
         }));
     }
 
@@ -696,12 +1389,12 @@ mod tests {
     async fn a_create_retries_once_when_the_context_was_discarded() {
         let started = tokio::time::Instant::now();
         let mut attempts = 0;
-        let result = create_with_retry(|| {
+        let result = retry_on_discarded_context(CREATE_BUDGET, |_| {
             attempts += 1;
             let attempt = attempts;
             async move {
                 if attempt == 1 {
-                    Err(discarded())
+                    Err(discarded("browsingContext.create"))
                 } else {
                     Ok(created("ctx-2"))
                 }
@@ -720,10 +1413,10 @@ mod tests {
     #[tokio::test]
     async fn a_create_does_not_retry_another_error() {
         let mut attempts = 0;
-        let error = create_with_retry(|| {
+        let error = retry_on_discarded_context(CREATE_BUDGET, |_| {
             attempts += 1;
             async {
-                Err(BidiError::Timeout {
+                Err::<CreateContextResult, _>(BidiError::Timeout {
                     method: "browsingContext.create".to_string(),
                 })
             }
@@ -742,10 +1435,10 @@ mod tests {
     #[tokio::test]
     async fn a_no_such_frame_without_the_discard_marker_is_sent_once() {
         let mut sends = 0;
-        let error = create_with_retry(|| {
+        let error = retry_on_discarded_context(CREATE_BUDGET, |_| {
             sends += 1;
             async {
-                Err(BidiError::ProtocolError {
+                Err::<CreateContextResult, _>(BidiError::ProtocolError {
                     method: "browsingContext.create".to_string(),
                     error: "no such frame".to_string(),
                     message: "Browsing Context with id 4398bedc not found".to_string(),
@@ -761,26 +1454,33 @@ mod tests {
         );
     }
 
-    /// The marker is what buys the further sends, and the budget is what ends
-    /// them: a browser that keeps discarding is reported once the pauses 100,
-    /// 200, 400, 800 and 1600 have been spent.
+    /// Exponential backoff starts at 100, 200, 400, 800, 1600, 3200ms and stops
+    /// at the exact budget deadline, returning the real discard error.
     #[tokio::test(start_paused = true)]
     async fn a_no_such_frame_with_the_discard_marker_is_sent_until_the_budget_is_spent() {
         let started = tokio::time::Instant::now();
-        let mut sends = 0;
-        let error = create_with_retry(|| {
-            sends += 1;
-            async { Err(discarded()) }
+        let mut timestamps = Vec::new();
+        let error = retry_on_discarded_context(CREATE_BUDGET, |_| {
+            timestamps.push(started.elapsed());
+            async { Err::<CreateContextResult, _>(discarded("browsingContext.create")) }
         })
         .await
         .expect_err("a browser that keeps discarding is reported");
         assert!(is_discarded_context(&error));
         assert_eq!(
-            sends, 6,
-            "one send, then one per pause that fits the budget"
+            &timestamps[..7],
+            &[
+                std::time::Duration::from_millis(0),
+                std::time::Duration::from_millis(100),
+                std::time::Duration::from_millis(300),
+                std::time::Duration::from_millis(700),
+                std::time::Duration::from_millis(1500),
+                std::time::Duration::from_millis(3100),
+                std::time::Duration::from_millis(6300),
+            ],
+            "backoff must double 100, 200, 400, 800, 1600, 3200ms"
         );
-        assert_eq!(started.elapsed(), std::time::Duration::from_millis(3100));
-        assert!(started.elapsed() <= CREATE_BUDGET);
+        assert_eq!(started.elapsed(), CREATE_BUDGET);
     }
 
     /// Two discards in a row were observed in Windows CI, so the retry has to
@@ -789,12 +1489,12 @@ mod tests {
     async fn two_discards_are_absorbed_and_the_third_send_creates_the_tab() {
         let started = tokio::time::Instant::now();
         let mut attempts = 0;
-        let result = create_with_retry(|| {
+        let result = retry_on_discarded_context(CREATE_BUDGET, |_| {
             attempts += 1;
             let attempt = attempts;
             async move {
                 if attempt < 3 {
-                    Err(discarded())
+                    Err(discarded("browsingContext.create"))
                 } else {
                     Ok(created("ctx-3"))
                 }
@@ -809,36 +1509,69 @@ mod tests {
         assert_eq!(started.elapsed(), std::time::Duration::from_millis(300));
     }
 
-    /// The bound is what a browser that cannot create tabs meets: it is reported
-    /// rather than looped.
-    /// Three discards arrived on a cold Windows runner (run 49141341350), which
-    /// is what makes a pause long enough a matter of time rather than count: a
-    /// browser that needs about a second to settle still creates the tab.
+    /// A cold Windows runner can take more than the old 5s budget before
+    /// `waitForCurrentWindowGlobal` succeeds (Mozilla Bug 1935104, CI run
+    /// 49729051778). The shared loop absorbs discards across both `getTree`
+    /// and `browsingContext.create` until the browser settles inside the
+    /// startup budget.
     #[tokio::test(start_paused = true)]
-    async fn a_browser_that_settles_within_a_second_creates_the_tab() {
+    async fn startup_retry_absorbs_slow_get_tree_and_create_discards_past_five_seconds() {
         let started = tokio::time::Instant::now();
         let mut sends = 0;
-        let result = create_with_retry(|| {
+        let result = retry_on_discarded_context(CREATE_BUDGET, |_| {
             sends += 1;
-            let settled = tokio::time::Instant::now().duration_since(started)
-                >= std::time::Duration::from_secs(1);
+            let elapsed = started.elapsed();
+            let attempt = sends;
             async move {
-                if settled {
-                    Ok(created("ctx-settled"))
+                if attempt == 1 {
+                    Err(discarded("browsingContext.getTree"))
+                } else if elapsed < std::time::Duration::from_secs(10) {
+                    Err(discarded("browsingContext.create"))
                 } else {
-                    Err(discarded())
+                    Ok(("ctx-settled".to_string(), None::<String>))
                 }
             }
         })
         .await;
         assert_eq!(
-            result
-                .expect("a browser that settles is not reported")
-                .context,
-            "ctx-settled"
+            result.expect("a browser that settles inside STARTUP_TIMEOUT succeeds"),
+            ("ctx-settled".to_string(), None)
         );
+        assert!(started.elapsed() >= std::time::Duration::from_secs(10));
         assert!(started.elapsed() <= CREATE_BUDGET);
-        assert!(sends > 3, "the count bound of three would have failed here");
+        assert!(sends > 6, "old 5s budget would have stopped at 6 sends");
+    }
+
+    /// On repeated `DiscardedBrowsingContextError` replies, creation escalates
+    /// from a foreground `tab` to a background `tab` (skipping Gecko's 100ms
+    /// `#waitForVisibilityState` IPC), and only then to a background `window`
+    /// (which also stops consulting the broken initial `selectedTab`).
+    #[test]
+    fn create_payload_escalates_past_selected_tab_and_visibility_waits() {
+        assert_eq!(
+            create_body_for_attempt(0, "tab", None, None),
+            json!({ "type": "tab" })
+        );
+        assert_eq!(
+            create_body_for_attempt(1, "tab", None, None),
+            json!({ "type": "tab", "background": true })
+        );
+        assert_eq!(
+            create_body_for_attempt(2, "tab", None, None),
+            json!({ "type": "window", "background": true })
+        );
+        assert_eq!(
+            create_body_for_attempt(1, "tab", Some("uc-1"), None),
+            json!({ "type": "tab", "background": true, "userContext": "uc-1" })
+        );
+        assert_eq!(
+            create_body_for_attempt(1, "window", None, None),
+            json!({ "type": "window", "background": true })
+        );
+        assert_eq!(
+            create_body_for_attempt(0, "tab", None, Some("ref-1")),
+            json!({ "type": "tab", "referenceContext": "ref-1" })
+        );
     }
 
     /// The budget is what a browser that cannot create tabs meets: it is reported
@@ -847,14 +1580,17 @@ mod tests {
     async fn the_budget_reports_the_discard_instead_of_looping() {
         let started = tokio::time::Instant::now();
         let mut attempts = 0;
-        let error = create_with_retry(|| {
+        let error = retry_on_discarded_context(CREATE_BUDGET, |_| {
             attempts += 1;
-            async { Err(discarded()) }
+            async { Err::<CreateContextResult, _>(discarded("browsingContext.create")) }
         })
         .await
         .expect_err("a browser that cannot create tabs fails the session");
         assert!(is_discarded_context(&error));
-        assert!(attempts >= 3, "it retried, {attempts} sends");
+        assert!(
+            attempts >= 10,
+            "it retried across the startup budget, {attempts} sends"
+        );
         assert!(started.elapsed() <= CREATE_BUDGET);
     }
 }

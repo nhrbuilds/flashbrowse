@@ -3,5 +3,5 @@ URL: http://127.0.0.1:PORT/combobox-iframe.html
 ---
   Text: Before
   Iframe: Frame with the combobox
-    [13] Combobox: "Choose a country"
+    [13] Combobox: "Choose a country" (value="Choose a country")
   Text: After

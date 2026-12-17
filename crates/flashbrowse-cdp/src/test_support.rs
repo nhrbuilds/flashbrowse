@@ -78,3 +78,41 @@ pub fn skip_no_chrome() -> bool {
 pub fn skip_environmental(reason: &str) {
     eprintln!("SKIP (environmental): {reason}");
 }
+
+/// Whether a test whose premise is the full Chrome (renderer process
+/// separation) must fail instead of skipping.
+///
+/// `FLASHBROWSE_REQUIRE_FULL_CHROME` enables strictness; the same values as
+/// [`require_test_deps`] leave it off. The managed `chrome-headless-shell` has
+/// no renderer process separation, so the out-of-process premise cannot hold
+/// there and the test would skip on the browser flashbrowse ships. CI sets this
+/// in the runs that provision the full build, so the coverage those runs exist
+/// for cannot silently disappear when the provisioning drifts.
+pub fn require_full_chrome() -> bool {
+    match std::env::var("FLASHBROWSE_REQUIRE_FULL_CHROME") {
+        Ok(value) => {
+            let v = value.trim();
+            !(v.is_empty() || v == "0" || v.eq_ignore_ascii_case("false"))
+        }
+        Err(_) => false,
+    }
+}
+
+/// Skip this test because the browser in use cannot isolate a cross-site
+/// frame, `reason`.
+///
+/// Lenient on a developer machine and on the managed browser, where the
+/// premise genuinely cannot hold, and a failure when
+/// `FLASHBROWSE_REQUIRE_FULL_CHROME` is set, which is what the CI runs that
+/// provision the full Chrome do. A capability skip that stays silent in the
+/// run that exists to assert it is the same green-with-no-coverage problem
+/// [`skip`] solves for a missing dependency.
+pub fn skip_without_process_isolation(reason: &str) {
+    if require_full_chrome() {
+        panic!(
+            "the browser in use cannot isolate a cross-site frame: {reason} \
+             (FLASHBROWSE_REQUIRE_FULL_CHROME is set, so a skipped assertion is a failure)"
+        );
+    }
+    eprintln!("SKIP (browser capability): {reason}");
+}

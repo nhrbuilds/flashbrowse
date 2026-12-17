@@ -19,7 +19,7 @@
 //! cannot drift apart again.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Shutdown, TcpListener};
+use std::net::{Ipv6Addr, Shutdown, SocketAddrV6, TcpListener, TcpStream};
 use std::time::Duration;
 
 use flashbrowse_cdp::protocol::target;
@@ -82,37 +82,46 @@ for (const option of listbox.querySelectorAll('[role="option"]')) {
 </script>
 </body></html>"#;
 
-/// Minimal single-body HTTP server. Drains the request head before responding,
-/// matching the other integration tests.
-fn spawn_server(body: String) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().unwrap().port();
+fn serve_connection(mut stream: TcpStream, body: String) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    if let Ok(cloned) = stream.try_clone() {
+        let mut reader = BufReader::new(cloned);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            line.clear();
+        }
+    }
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+fn spawn_listener(listener: TcpListener, body: String) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let body = body.clone();
-            std::thread::spawn(move || {
-                let mut stream = stream;
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                if let Ok(cloned) = stream.try_clone() {
-                    let mut reader = BufReader::new(cloned);
-                    let mut line = String::new();
-                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                        if line == "\r\n" || line == "\n" {
-                            break;
-                        }
-                        line.clear();
-                    }
-                }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
-                let _ = stream.flush();
-                let _ = stream.shutdown(Shutdown::Write);
-            });
+            std::thread::spawn(move || serve_connection(stream, body));
         }
     });
+}
+
+/// Minimal single-body HTTP server. Drains the request head before responding
+/// and binds `[::1]` alongside `127.0.0.1` when available so `localhost` on
+/// Windows does not pay an IPv6 loopback retry timeout before falling back.
+fn spawn_server(body: String) -> u16 {
+    let v4 = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = v4.local_addr().unwrap().port();
+    if let Ok(v6) = TcpListener::bind(SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0)) {
+        spawn_listener(v6, body.clone());
+    }
+    spawn_listener(v4, body);
     port
 }
 
@@ -212,7 +221,11 @@ src=\"{child_url}\"></iframe><p>After</p></body></html>"
     // The premise of this test is an out-of-process frame. Its target is
     // created when the frame is, which can be after the page settled, so
     // wait for it for a moment before deciding the premise does not hold.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // A full Chrome that has just been provisioned separates the frame into
+    // its own process on a loaded runner well after five seconds, so the probe
+    // waits long enough to see it. The assertion below still fails the test
+    // when the frame never gets its own target.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut out_of_process = false;
     while !out_of_process {
         let targets = target::get_targets(&session.client())
@@ -236,7 +249,7 @@ src=\"{child_url}\"></iframe><p>After</p></body></html>"
         // tree, which is the case the sibling test covers. The assertion
         // itself runs against the full Chrome, where the frame is out of
         // process.
-        flashbrowse_cdp::test_support::skip_environmental(&format!(
+        flashbrowse_cdp::test_support::skip_without_process_isolation(&format!(
             "the browser in use ({}) cannot put the cross-site child frame in another process, so the out-of-process premise of this assertion does not hold",
             browser_in_use()
         ));
@@ -259,7 +272,10 @@ src=\"{child_url}\"></iframe><p>After</p></body></html>"
 /// Name the browser the session would launch, so a skipped assertion says
 /// which binary could not provide an out-of-process frame.
 fn browser_in_use() -> String {
-    match flashbrowse_cdp::find_chrome(None) {
+    let variant = flashbrowse_cdp::ChromeVariant::from_env();
+    let found = flashbrowse_cdp::find_chrome_for(None, variant)
+        .or_else(|_| flashbrowse_cdp::find_chrome(None));
+    match found {
         Ok(path) => path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())

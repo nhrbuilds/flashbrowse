@@ -3,5 +3,5 @@
  t Parent text before the frame.
  fr Inner frame
   t Inside frame text.
-  b #38 Frame button
+  b #39 Frame button
  t Parent text after the frame.

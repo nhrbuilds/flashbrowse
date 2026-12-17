@@ -7,4 +7,5 @@
 //! uses part of it.
 
 pub mod fault_server;
+pub mod parity;
 pub mod pdf_inspect;
