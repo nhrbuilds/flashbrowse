@@ -338,6 +338,7 @@ pub fn record(r: &MetricRecord) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    rotate_metrics(&path, METRICS_MAX_BYTES);
     if let Ok(line) = serde_json::to_string(r) {
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
@@ -356,6 +357,38 @@ pub fn record(r: &MetricRecord) {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+/// The size the metrics trail is rotated at: 10 MiB, one backup generation.
+///
+/// Every tool call appends a record, so an unattended MCP server used to
+/// grow the trail without bound; past the cap the trail is renamed to
+/// `metrics.jsonl.1` (replacing the previous generation) and a fresh trail
+/// starts.
+const METRICS_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// The path of the backup generation of a metrics trail.
+fn metrics_backup_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("jsonl.1")
+}
+
+/// Rename an oversized trail to the backup generation and start fresh.
+///
+/// `max_bytes` is a parameter so a test can use a small cap. The rename is
+/// atomic; the worst a race between two processes can do is lose one
+/// rotation, never a record that was already appended.
+fn rotate_metrics(path: &std::path::Path, max_bytes: u64) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    if metadata.len() < max_bytes {
+        return;
+    }
+    let backup = metrics_backup_path(path);
+    // Windows does not replace an existing destination with rename. Remove
+    // the older generation first so every later rotation still happens.
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::rename(path, backup);
 }
 
 /// Keep the metrics trail readable by its owner only.
@@ -380,19 +413,84 @@ pub(crate) fn restrict_metrics_permissions(path: &std::path::Path) {
 }
 
 /// Read the most recent records (oldest first).
+///
+/// The reader walks at most two generations (the current trail and its one
+/// backup) and keeps only the last `limit` parsed records, so `stats` reads
+/// the tail of a bounded trail instead of parsing an unbounded file whole.
 pub fn read_records(limit: usize) -> Vec<MetricRecord> {
-    let path = metrics_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    if limit == 0 {
         return Vec::new();
-    };
-    let mut out: Vec<MetricRecord> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
-    if out.len() > limit {
-        out = out.split_off(out.len().saturating_sub(limit));
+    }
+    let path = metrics_path();
+    let mut out = read_records_from(&path, limit);
+    if out.len() < limit {
+        let missing = limit.saturating_sub(out.len());
+        let older = read_records_from(&metrics_backup_path(&path), missing);
+        out.splice(0..0, older);
     }
     out
+}
+
+/// The last `limit` records of one trail file (oldest first).
+fn read_records_from(path: &std::path::Path, limit: usize) -> Vec<MetricRecord> {
+    use std::collections::VecDeque;
+    use std::io::{Read, Seek, SeekFrom};
+
+    if limit == 0 {
+        return Vec::new();
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(length) = file.seek(SeekFrom::End(0)) else {
+        return Vec::new();
+    };
+    let mut position = length;
+    let mut tail = Vec::new();
+    let mut records: VecDeque<MetricRecord> = VecDeque::new();
+    while records.len() < limit {
+        let chunk_size = position.min(8192) as usize;
+        let start = position.saturating_sub(chunk_size as u64);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return Vec::new();
+        }
+        let mut chunk = vec![0u8; chunk_size];
+        let Ok(read) = file.read(&mut chunk) else {
+            return Vec::new();
+        };
+        chunk.truncate(read);
+        chunk.extend_from_slice(&tail);
+        let mut end = chunk.len();
+        while let Some(relative) = chunk
+            .get(..end)
+            .unwrap_or(&[])
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+        {
+            let line_start = relative.saturating_add(1);
+            let line = chunk.get(line_start..end).unwrap_or(&[]);
+            if !line.is_empty() {
+                if let Ok(record) = serde_json::from_slice(line) {
+                    records.push_front(record);
+                    if records.len() == limit {
+                        break;
+                    }
+                }
+            }
+            end = relative;
+        }
+        tail = chunk.get(..end).unwrap_or(&[]).to_vec();
+        position = start;
+        if position == 0 {
+            if !tail.is_empty() && records.len() < limit {
+                if let Ok(record) = serde_json::from_slice(&tail) {
+                    records.push_front(record);
+                }
+            }
+            break;
+        }
+    }
+    records.into_iter().collect()
 }
 
 /// Aggregated statistics over a set of records.
@@ -695,5 +793,111 @@ mod tests {
         let s = Stats::from(&[]);
         assert_eq!(s.count, 0);
         assert_eq!(s.p95_ms, 0);
+    }
+
+    fn write_trail(path: &std::path::Path, records: &[MetricRecord]) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("open the trail");
+        for record in records {
+            let line = serde_json::to_string(record).expect("serialize the record");
+            writeln!(file, "{line}").expect("append the record");
+        }
+    }
+
+    #[test]
+    fn an_oversized_trail_is_rotated_into_one_backup() {
+        let dir =
+            std::env::temp_dir().join(format!("flashbrowse-metrics-rotate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the temp directory");
+        let path = dir.join("metrics.jsonl");
+        let backup = super::metrics_backup_path(&path);
+        let records: Vec<MetricRecord> = (1..=3)
+            .map(|i| MetricRecord::new("open", "https://x", i))
+            .collect();
+        write_trail(&path, &records);
+        // Under the cap: nothing moves.
+        super::rotate_metrics(&path, u64::MAX);
+        assert!(path.exists());
+        // Past the cap: the trail becomes the one backup and the next write
+        // starts a fresh trail.
+        super::rotate_metrics(&path, 1);
+        assert!(!path.exists(), "the rotated trail must start fresh");
+        assert!(backup.exists(), "the backup generation must exist");
+        let kept = super::read_records_from(&backup, 10);
+        assert_eq!(kept.len(), 3);
+        write_trail(&path, &records);
+        super::rotate_metrics(&path, 1);
+        assert!(!path.exists(), "the second rotation starts fresh too");
+        assert_eq!(super::read_records_from(&backup, 10).len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tail_reader_keeps_the_last_limit_records_oldest_first() {
+        let dir =
+            std::env::temp_dir().join(format!("flashbrowse-metrics-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the temp directory");
+        let current = dir.join("metrics.jsonl");
+        let backup = super::metrics_backup_path(&current);
+        let older: Vec<MetricRecord> = (1..=3)
+            .map(|i| MetricRecord::new("open", "backup", i))
+            .collect();
+        let newer: Vec<MetricRecord> = (4..=6)
+            .map(|i| MetricRecord::new("open", "current", i))
+            .collect();
+        write_trail(&backup, &older);
+        write_trail(&current, &newer);
+        // The current generation holds the newest records; within one file
+        // the reader keeps the last `limit` and reports them oldest first.
+        assert_eq!(
+            super::read_records_from(&current, 2)
+                .iter()
+                .map(|r| r.ms)
+                .collect::<Vec<_>>(),
+            vec![5, 6]
+        );
+        // Fewer records than the limit reach into the backup generation.
+        let mut merged = super::read_records_from(&backup, 5);
+        merged.extend(super::read_records_from(&current, 5));
+        let merged: Vec<u64> = merged.iter().map(|r| r.ms).collect();
+        assert_eq!(merged, vec![1, 2, 3, 4, 5, 6]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tail_reader_crosses_chunks_and_skips_a_torn_final_line() {
+        let dir = std::env::temp_dir().join(format!(
+            "flashbrowse-metrics-tail-chunks-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create the temp directory");
+        let path = dir.join("metrics.jsonl");
+        let records: Vec<MetricRecord> = (1..=100)
+            .map(|i| MetricRecord::new("open", "https://example.com/some-long-url", i))
+            .collect();
+        write_trail(&path, &records);
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("append torn line");
+        write!(file, "{{\"ms\":").expect("write torn line");
+        assert_eq!(
+            super::read_records_from(&path, 2)
+                .iter()
+                .map(|record| record.ms)
+                .collect::<Vec<_>>(),
+            vec![99, 100]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_zero_limit_reads_nothing() {
+        assert!(super::read_records(0).is_empty());
     }
 }

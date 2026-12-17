@@ -496,6 +496,12 @@ pub async fn run(options: DoctorOptions<'_>) -> anyhow::Result<bool> {
     } = options;
     let mut checks: Vec<Check> = Vec::new();
 
+    // The orphan snapshot is taken BEFORE the launch checks below: the
+    // browsers those probes launch are flashbrowse-managed too, and a scan
+    // taken after them used to report the doctor's own probe browsers as
+    // orphans.
+    let orphan_snapshot = snapshot_orphan_candidates();
+
     // --- browsers --------------------------------------------------------
     let chromium = chromium_check(
         chrome_path.as_ref(),
@@ -650,15 +656,31 @@ pub async fn run(options: DoctorOptions<'_>) -> anyhow::Result<bool> {
                 .count()
         })
         .unwrap_or(0);
+    // A quarantined record is the residue of a corrupt write that used to
+    // wedge the id; the number is worth one glance, not a warning.
+    let quarantined = std::fs::read_dir(sessions_dir())
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".json.corrupt"))
+                .count()
+        })
+        .unwrap_or(0);
+    let mut sessions_detail =
+        format!("{sessions} stored (flashbrowse close --session-id <id> to stop)");
+    if quarantined > 0 {
+        sessions_detail.push_str(&format!(
+            "; {quarantined} corrupt record(s) quarantined as .json.corrupt"
+        ));
+    }
     checks.push(Check {
         name: "sessions",
         ok: true,
         level: if sessions > 0 { "warn" } else { "ok" },
-        detail: format!("{sessions} stored (flashbrowse close --session-id <id> to stop)"),
+        detail: sessions_detail,
     });
 
     // --- orphaned browsers ----------------------------------------------
-    let orphans = count_orphan_browsers();
+    let orphans = count_orphan_browsers_from(&orphan_snapshot);
     checks.push(Check {
         name: "orphan-browsers",
         ok: orphans == 0,
@@ -850,19 +872,37 @@ fn chrome_cmdline_has_flashbrowse_profile(cmdline: &str) -> bool {
         || (lower.contains("firefox") && lower.contains("flashbrowse-ff-"))
 }
 
-fn count_orphan_browsers() -> usize {
+/// One flashbrowse-managed browser process a scan matched.
+#[derive(Debug, Clone)]
+struct OrphanCandidate {
+    pid: u32,
+    cmdline: String,
+}
+
+/// One `ps` scan of the flashbrowse-managed browsers.
+///
+/// This is a snapshot, not a verdict: the checks that launch probe browsers
+/// run after it, so a browser doctor started itself is never in the
+/// snapshot and can never be reported as an orphan.
+fn snapshot_orphan_candidates() -> Vec<OrphanCandidate> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let Ok(out) = std::process::Command::new("ps")
-            .args(["-eo", "args"])
+            .args(["-eo", "pid,args"])
             .output()
         else {
-            return 0;
+            return Vec::new();
         };
         String::from_utf8_lossy(&out.stdout)
             .lines()
-            .filter(|l| chrome_cmdline_has_flashbrowse_profile(l))
-            .count()
+            .filter_map(|line| {
+                let (pid, args) = line.trim().split_once(char::is_whitespace)?;
+                let pid = pid.trim().parse::<u32>().ok()?;
+                let cmdline = args.to_string();
+                chrome_cmdline_has_flashbrowse_profile(&cmdline)
+                    .then_some(OrphanCandidate { pid, cmdline })
+            })
+            .collect()
     }
     #[cfg(target_os = "windows")]
     {
@@ -876,21 +916,121 @@ fn count_orphan_browsers() -> usize {
                 // Match on the image name, not just the command line: the
                 // powershell.exe running this query (and any other tool whose
                 // arguments mention "flashbrowse-" and "chrome") must not count.
-                "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ((($_.Name -like 'chrome*' -or $_.Name -like 'chromium*') -and $_.CommandLine -match 'flashbrowse-') -or ($_.Name -like 'firefox*' -and $_.CommandLine -match 'flashbrowse-ff-')) } | Measure-Object | Select-Object -ExpandProperty Count",
+                "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ((($_.Name -like 'chrome*' -or $_.Name -like 'chromium*') -and $_.CommandLine -match 'flashbrowse-') -or ($_.Name -like 'firefox*' -and $_.CommandLine -match 'flashbrowse-ff-')) } | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
             ])
             .output();
         match out {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse::<usize>()
-                .unwrap_or(0),
-            _ => 0,
+                .lines()
+                .filter_map(|line| {
+                    let (pid, args) = line.trim().split_once(char::is_whitespace)?;
+                    let pid = pid.trim().parse::<u32>().ok()?;
+                    Some(OrphanCandidate {
+                        pid,
+                        cmdline: args.to_string(),
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
-        0
+        Vec::new()
     }
+}
+
+/// The pids of this process and every ancestor of it.
+///
+/// A browser this process (or something above it, such as the agent host
+/// that started doctor) is responsible for is not an orphan.
+fn self_and_ancestry_pids() -> std::collections::HashSet<u32> {
+    let mut pids = std::collections::HashSet::new();
+    pids.insert(std::process::id());
+    // Only the Unix readers can name a parent, so the walk exists only there
+    // and the set holds this process alone on a platform without one.
+    #[cfg(unix)]
+    {
+        let mut pid = std::process::id();
+        for _ in 0..64 {
+            match parent_pid(pid) {
+                Some(parent) => pid = parent,
+                None => break,
+            }
+            if !pids.insert(pid) {
+                break;
+            }
+        }
+    }
+    pids
+}
+
+/// The parent pid of `pid`, best effort.
+#[cfg(target_os = "linux")]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // After the process name (which can contain spaces) the fields are
+    // "state ppid ...", so read from the last ')' backwards.
+    let after_name = stat.rsplit_once(')').map(|(_, rest)| rest)?;
+    after_name.split_whitespace().nth(1)?.parse::<u32>().ok()
+}
+
+/// The parent pid of `pid`, best effort (macOS `ps`).
+#[cfg(all(unix, not(target_os = "linux")))]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u32>()
+        .ok()
+}
+
+/// Whether a matched command line still names a profile directory on disk.
+///
+/// A browser whose profile directory was already removed is exiting or
+/// dead: `close` removes the owned profile, so a `ps` line read a moment
+/// too late must not count as an orphan. A line with no profile-shaped
+/// token cannot be checked either way and is kept.
+fn profile_dir_still_exists(cmdline: &str) -> bool {
+    let tokens: Vec<&str> = cmdline.split_whitespace().collect();
+    let mut profile_dirs = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some(dir) = token.strip_prefix("--user-data-dir=") {
+            profile_dirs.push(dir);
+        }
+        if *token == "--profile" || *token == "-profile" || *token == "-P" {
+            if let Some(next) = tokens.get(index.saturating_add(1)) {
+                profile_dirs.push(next);
+            }
+        }
+    }
+    if profile_dirs.is_empty() {
+        return true;
+    }
+    profile_dirs
+        .iter()
+        .any(|dir| std::path::Path::new(dir).exists())
+}
+
+/// Count the orphans in a snapshot: not this process or its ancestry, and
+/// still holding a profile directory on disk.
+fn count_orphan_browsers_from(candidates: &[OrphanCandidate]) -> usize {
+    let mine = self_and_ancestry_pids();
+    candidates
+        .iter()
+        .filter(|candidate| !mine.contains(&candidate.pid))
+        .filter(|candidate| profile_dir_still_exists(&candidate.cmdline))
+        .count()
+}
+
+/// Count the flashbrowse-managed browsers that look orphaned right now.
+#[cfg(test)]
+fn count_orphan_browsers() -> usize {
+    count_orphan_browsers_from(&snapshot_orphan_candidates())
 }
 
 #[cfg(test)]
@@ -988,8 +1128,11 @@ mod tests {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-mod cmdline_tests {
-    use super::chrome_cmdline_has_flashbrowse_profile;
+mod orphan_tests {
+    use super::{
+        chrome_cmdline_has_flashbrowse_profile, count_orphan_browsers, count_orphan_browsers_from,
+        profile_dir_still_exists, self_and_ancestry_pids, OrphanCandidate,
+    };
 
     #[test]
     fn recognizes_flashbrowse_chrome_cmdline() {
@@ -1002,6 +1145,55 @@ mod cmdline_tests {
         assert!(!chrome_cmdline_has_flashbrowse_profile(
             "/usr/bin/chrome --user-data-dir=/tmp/my-profile"
         ));
+    }
+
+    #[test]
+    fn a_profile_directory_that_is_gone_is_not_an_orphan() {
+        assert!(profile_dir_still_exists(
+            "/usr/bin/chrome --user-data-dir=/tmp"
+        ));
+        assert!(!profile_dir_still_exists(
+            "/usr/bin/chrome --user-data-dir=/tmp/flashbrowse-doctor-missing-dir"
+        ));
+        assert!(!profile_dir_still_exists(
+            "/usr/bin/firefox --headless --profile /tmp/flashbrowse-ff-doctor-missing-dir"
+        ));
+        // Nothing profile-shaped: the match cannot be verified and is kept.
+        assert!(profile_dir_still_exists("/usr/bin/chrome flashbrowse-x"));
+    }
+
+    #[test]
+    fn the_current_process_is_its_own_ancestor() {
+        let mine = self_and_ancestry_pids();
+        assert!(mine.contains(&std::process::id()));
+    }
+
+    #[test]
+    fn a_probe_browser_is_not_counted_as_an_orphan() {
+        // A process that matches the cmdline pattern but whose profile
+        // directory does not exist is what the doctor's own launched-and-
+        // closed probe browsers look like in a ps scan read too late.
+        let before = count_orphan_browsers();
+        let decoys = vec![
+            OrphanCandidate {
+                pid: u32::MAX - 1,
+                cmdline: "/usr/bin/chrome-headless-shell --user-data-dir=/tmp/flashbrowse-doctor-missing-a"
+                    .to_string(),
+            },
+            OrphanCandidate {
+                pid: u32::MAX - 2,
+                cmdline: "/usr/bin/firefox --headless --profile /tmp/flashbrowse-ff-doctor-missing-b"
+                    .to_string(),
+            },
+            // This process itself is excluded by the ancestry check even
+            // though the cmdline pattern matches.
+            OrphanCandidate {
+                pid: std::process::id(),
+                cmdline: "/usr/bin/chrome-headless-shell --user-data-dir=/tmp".to_string(),
+            },
+        ];
+        assert_eq!(count_orphan_browsers_from(&decoys), 0);
+        assert_eq!(count_orphan_browsers(), before);
     }
 }
 

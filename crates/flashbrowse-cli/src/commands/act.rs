@@ -9,12 +9,62 @@ use std::path::PathBuf;
 
 use flashbrowse_core::{
     actions::ScrollDirection, BrowserEngine, EngineSession, EngineSessionConfig, SessionConfig,
+    SnapshotOptions, StealthProfile,
 };
 
 use super::session_file::{
-    effective_resource_policy, read_session, update_session_action_space, update_session_target,
+    effective_resource_policy, read_session, update_session_after_action, SettledIdentity,
 };
 use flashbrowse_core::observability;
+
+/// What the command line contributes to one `act` run, beyond the action.
+///
+/// Browser paths and the engine behave exactly as before. The connection
+/// settings are `Some` only when the user explicitly passed the flag on
+/// this `act` command, and an explicitly typed flag wins over the session
+/// record; `None` falls back to the settings the session was opened with.
+#[derive(Debug, Default, Clone)]
+pub struct ActOverrides {
+    /// Explicit Chrome path (`--chrome-path` / `CHROME_PATH`).
+    pub chrome_path: Option<PathBuf>,
+    /// Explicit Firefox path (`--firefox-path` / `FIREFOX_PATH`).
+    pub firefox_path: Option<PathBuf>,
+    /// `Some` only when the user typed `--engine` on this command line.
+    pub requested_engine: Option<BrowserEngine>,
+    /// Extra certificate authorities for an encrypted `wss://` endpoint.
+    pub wss_ca_file: Option<PathBuf>,
+    /// Whether the endpoint is attached without certificate validation.
+    pub wss_insecure: Option<bool>,
+    /// Stealth User-Agent/platform profile.
+    pub stealth_profile: Option<StealthProfile>,
+}
+
+/// The connection settings one `act` re-attach runs with.
+///
+/// CLI override > session record > default. The record is what the session
+/// was opened with, so it is what a re-attach needs; the override exists for
+/// the command line that carries a new value for the same endpoint.
+fn resolve_connection_settings(
+    overrides: &ActOverrides,
+    record_wss_ca_file: Option<String>,
+    record_wss_insecure: bool,
+    record_stealth_profile: Option<String>,
+) -> (Option<PathBuf>, bool, StealthProfile) {
+    let wss_ca_file = overrides
+        .wss_ca_file
+        .clone()
+        .or_else(|| record_wss_ca_file.map(PathBuf::from));
+    let wss_insecure = overrides.wss_insecure.unwrap_or(false) || record_wss_insecure;
+    let stealth_profile = overrides
+        .stealth_profile
+        .or_else(|| {
+            record_stealth_profile
+                .as_deref()
+                .and_then(|profile| profile.parse::<StealthProfile>().ok())
+        })
+        .unwrap_or_default();
+    (wss_ca_file, wss_insecure, stealth_profile)
+}
 
 #[derive(Debug)]
 enum ActionRequest {
@@ -99,17 +149,17 @@ async fn perform_action(
 
 /// Perform one action (`click|tap|fill|hover|press_key|scroll`) on `[action_id]`.
 ///
-/// `requested_engine` is `Some` only when the user typed `--engine` on the
-/// command line; the session record stays authoritative, so a mismatch is a
-/// user error worth reporting instead of silently running the other engine.
+/// The CLI-provided values (`ActOverrides`) behave exactly as the previous
+/// per-argument form did; the connection settings among them are `Some` only
+/// when the user typed the flag on this command line, and the session record
+/// stays the fallback.
 pub async fn run(
     session_id: String,
     action_id: u32,
     action: String,
     value: Option<String>,
-    chrome_path: Option<PathBuf>,
-    firefox_path: Option<PathBuf>,
-    requested_engine: Option<BrowserEngine>,
+    overrides: ActOverrides,
+    options: SnapshotOptions,
 ) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     let target = format!("{session_id}#{action_id}:{action}");
@@ -121,7 +171,7 @@ pub async fn run(
             return Err(anyhow::anyhow!(msg));
         }
     };
-    if let Some(requested) = requested_engine {
+    if let Some(requested) = overrides.requested_engine {
         if requested != persisted.engine {
             let msg = format!(
                 "--engine {} does not match session '{session_id}', which was opened with {}",
@@ -141,14 +191,32 @@ pub async fn run(
         }
     };
 
+    let (wss_ca_file, wss_insecure, stealth_profile) = resolve_connection_settings(
+        &overrides,
+        persisted.wss_ca_file.clone(),
+        persisted.wss_insecure,
+        persisted.stealth_profile.clone(),
+    );
     let config = EngineSessionConfig {
         base: SessionConfig {
             engine: persisted.engine,
-            chrome_path,
+            chrome_path: overrides.chrome_path.clone(),
             resource_policy: effective_resource_policy(&persisted),
+            // The TLS and stealth settings the session was opened with, with
+            // a flag typed on this command line winning over the record: a
+            // `wss://` session used to re-attach without the CA file `open`
+            // accepted and then failed the handshake.
+            wss_ca_file,
+            wss_insecure,
+            stealth_profile,
+            // The document the previous process left settled. When the
+            // attached document still reports this identity, the popup
+            // settle wait is skipped; a popup, a new tab or a reload has a
+            // new identity and waits in full.
+            settled_identity: persisted.settled_identity.clone(),
             ..SessionConfig::default()
         },
-        firefox_path,
+        firefox_path: overrides.firefox_path.clone(),
         ..EngineSessionConfig::default()
     };
     let result: anyhow::Result<String> = async {
@@ -159,6 +227,7 @@ pub async fn run(
             &config,
         )
         .await?;
+        session.set_snapshot_options(options);
 
         // The IDs `open` printed have to resolve here. The action ID blocks
         // of that run are stored in the session file, so the tree is rebuilt
@@ -168,24 +237,54 @@ pub async fn run(
             session.rebuild_tree().await?;
         }
 
+        // The identity of the document this process attached to. Attach
+        // either proved it settled (the stored hint matched) or waited for it,
+        // so this document has had its quiet window. An action can navigate,
+        // and the document it lands on has had only the short post-action
+        // settle: recording that one would let the next process skip a wait it
+        // needs. The comparison below is what tells the two apart.
+        let before_identity = session.document_identity_hint().await;
         let action_result = perform_action(&mut session, action_id, request).await;
-        let update_result = match (&action_result, persisted.engine) {
-            (Ok(_), BrowserEngine::Firefox) => {
-                update_session_target(&session_id, session.target_id(), session.current_url())
+        // Everything a finished act has to persist goes into one
+        // read-modify-write: the Firefox target identity, the settled
+        // document identity for the next re-attach, and the action ID
+        // blocks. A failed action persists nothing new.
+        let (target_update, identity_update, space_update) = match &action_result {
+            Ok(_) => {
+                let identity = session.document_identity_hint().await;
+                // A navigation during the action leaves a document this
+                // process never settled, so the hint is cleared and the next
+                // attach waits in full. A re-read that fails proves nothing
+                // either, and clearing is the safe direction.
+                let identity_update =
+                    if before_identity.time_origin.is_some() && identity == before_identity {
+                        SettledIdentity::Set(identity)
+                    } else {
+                        SettledIdentity::Clear
+                    };
+                let target_update = match persisted.engine {
+                    BrowserEngine::Firefox => Some((
+                        session.target_id().to_string(),
+                        session.current_url().to_string(),
+                    )),
+                    _ => None,
+                };
+                let space_update = session.action_space_snapshot();
+                (target_update, identity_update, Some(space_update))
             }
-            _ => Ok(()),
-        };
-        // The action moved the session forward in the ID space, so the
-        // blocks have to be stored again for the next run.
-        let space_result = match &action_result {
-            Ok(_) => update_session_action_space(&session_id, session.action_space_snapshot()),
-            Err(_) => Ok(()),
+            Err(_) => (None, SettledIdentity::Leave, None),
         };
         // End the BiDi session after every attached act, including invalid
         // action ids and browser errors, so the next CLI process can attach.
         session.shutdown().await;
-        update_result?;
-        space_result?;
+        update_session_after_action(
+            &session_id,
+            target_update
+                .as_ref()
+                .map(|(target_id, target_url)| (target_id.as_str(), target_url.as_str())),
+            identity_update,
+            space_update,
+        )?;
         action_result
     }
     .await;
@@ -207,7 +306,8 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_action, ActionRequest};
+    use super::{parse_action, resolve_connection_settings, ActOverrides, ActionRequest};
+    use std::path::PathBuf;
 
     #[test]
     fn invalid_actions_fail_before_any_browser_attach() {
@@ -226,5 +326,60 @@ mod tests {
             parse_action("click", None),
             Ok(ActionRequest::Click)
         ));
+    }
+
+    #[test]
+    fn an_explicit_flag_wins_over_the_session_record() {
+        let (ca, insecure, stealth) = resolve_connection_settings(
+            &ActOverrides {
+                chrome_path: None,
+                firefox_path: None,
+                requested_engine: None,
+                wss_ca_file: Some(PathBuf::from("/tmp/override-ca.pem")),
+                wss_insecure: Some(true),
+                stealth_profile: Some(flashbrowse_core::StealthProfile::Windows),
+            },
+            Some("/etc/record-ca.pem".to_string()),
+            false,
+            Some("host-native".to_string()),
+        );
+        assert_eq!(ca, Some(PathBuf::from("/tmp/override-ca.pem")));
+        assert!(insecure);
+        assert_eq!(stealth, flashbrowse_core::StealthProfile::Windows);
+    }
+
+    #[test]
+    fn without_an_override_the_record_settings_apply() {
+        // M2: `act` used to drop --wss-ca-file/--wss-insecure/--stealth-profile
+        // on re-attach, so a persistent wss:// session failed its handshake.
+        let (ca, insecure, stealth) = resolve_connection_settings(
+            &ActOverrides::default(),
+            Some("/etc/record-ca.pem".to_string()),
+            true,
+            Some("windows".to_string()),
+        );
+        assert_eq!(ca, Some(PathBuf::from("/etc/record-ca.pem")));
+        assert!(insecure);
+        assert_eq!(stealth, flashbrowse_core::StealthProfile::Windows);
+    }
+
+    #[test]
+    fn a_record_without_connection_settings_falls_back_to_defaults() {
+        let (ca, insecure, stealth) =
+            resolve_connection_settings(&ActOverrides::default(), None, false, None);
+        assert_eq!(ca, None);
+        assert!(!insecure);
+        assert_eq!(stealth, flashbrowse_core::StealthProfile::HostNative);
+    }
+
+    #[test]
+    fn an_unparsable_recorded_profile_falls_back_to_the_default() {
+        let (_, _, stealth) = resolve_connection_settings(
+            &ActOverrides::default(),
+            None,
+            false,
+            Some("not-a-profile".to_string()),
+        );
+        assert_eq!(stealth, flashbrowse_core::StealthProfile::HostNative);
     }
 }

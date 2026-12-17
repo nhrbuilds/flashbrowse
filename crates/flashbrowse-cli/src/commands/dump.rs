@@ -20,6 +20,41 @@ pub struct DumpRequest {
     pub out_path: Option<std::path::PathBuf>,
 }
 
+/// The scope and rendering options a non-tree format would have to ignore.
+///
+/// Markdown, raw and fidelity carry no rendered tree: the option used to be
+/// accepted and the whole page came back with exit 0, which is
+/// indistinguishable from a scope that matched everything and wrote it. A
+/// refusal names every option at once, so a caller fixing one does not
+/// discover the next on the following run.
+fn inert_tree_options(format: &str, options: &SnapshotOptions) -> Option<String> {
+    if !matches!(format, "markdown" | "raw" | "fidelity") {
+        return None;
+    }
+    let mut inert: Vec<&str> = Vec::new();
+    if options.target.is_some() {
+        inert.push("--target");
+    }
+    if options.section.is_some() {
+        inert.push("--section");
+    }
+    if options.outline {
+        inert.push("--outline");
+    }
+    if options.auto_outline_tokens.is_some() {
+        inert.push("--auto-outline-tokens");
+    }
+    if inert.is_empty() {
+        return None;
+    }
+    let verb = if inert.len() == 1 {
+        "applies to"
+    } else {
+        "apply to"
+    };
+    Some(format!("{} {verb}", inert.join(" and ")))
+}
+
 /// Emit Markdown, a compressed tree, a raw CDP AX tree, or a same-open
 /// raw-and-rendered bundle for fidelity diagnostics.
 /// Format is validated BEFORE launch so a typo costs zero browsers (H7).
@@ -46,10 +81,10 @@ pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::R
     // scoped tree, so the option can only be ignored there: it used to be
     // accepted and the whole page came back with exit 0, which is
     // indistinguishable from a scope that matched everything.
-    if options.target.is_some() && matches!(format.as_str(), "markdown" | "raw" | "fidelity") {
+    if let Some(detail) = inert_tree_options(&format, &options) {
         return Err(anyhow::anyhow!(
-            "--target applies to the tree formats (axtree, axtree-nested); --format {format} \
-             writes the whole page and cannot render one action id. Nothing was written."
+            "{detail} the tree formats (axtree, axtree-nested); --format {format} writes the whole \
+             page and renders no tree. Nothing was written."
         ));
     }
     let url = match normalize_url(&url) {
@@ -77,9 +112,14 @@ pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::R
         };
         let out = match format.as_str() {
             "markdown" => {
-                if options.geometry || options.max_depth.is_some() {
+                if options.geometry
+                    || options.max_depth.is_some()
+                    || options.outline
+                    || options.auto_outline_tokens.is_some()
+                    || options.section.is_some()
+                {
                     crate::write_stderr(format_args!(
-                        "flashbrowse: note: --geometry and --max-depth apply to the tree formats (axtree, axtree-nested). The Markdown payload carries the full page text."
+                        "flashbrowse: note: tree scope and rendering options apply to the tree formats (axtree, axtree-nested). The Markdown payload carries the full page text."
                     ));
                 }
                 let doc = session.extract_markdown_document().await?;
@@ -137,6 +177,11 @@ pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::R
                 if snapshot_meta.target_missing {
                     if let Some(target) = options.target {
                         return Err(flashbrowse_core::CoreError::ActionNotFound(target));
+                    }
+                    if let Some(section) = options.section {
+                        return Err(flashbrowse_core::CoreError::TargetNotFound {
+                            query: format!("s{section}"),
+                        });
                     }
                 }
                 text
@@ -218,12 +263,16 @@ pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::R
             ));
         }
     }
-    // A depth-limited tree is an incomplete extraction, so --strict has to
-    // fail on it: the payload is missing the text below the limit.
+    // A depth-limited or outline tree is an incomplete extraction, so
+    // --strict fails even though the payload states every omission.
     if strict && snapshot_meta.truncated {
+        let reason = if snapshot_meta.outline {
+            "outline mode".to_string()
+        } else {
+            format!("depth limit {}", options.max_depth.unwrap_or_default())
+        };
         failures.push(format!(
-            "the tree was depth-limited to depth {}, and {} nodes were omitted",
-            options.max_depth.unwrap_or_default(),
+            "the tree used {reason}, and {} nodes were omitted",
             snapshot_meta.omitted_nodes
         ));
     }
@@ -259,4 +308,49 @@ pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::R
         },
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inert_tree_options;
+    use flashbrowse_core::SnapshotOptions;
+
+    /// Every tree option is refused on a format that renders no tree.
+    #[test]
+    fn a_non_tree_format_refuses_every_scope_option() {
+        let options = SnapshotOptions {
+            target: Some(2),
+            ..SnapshotOptions::default()
+        };
+        assert!(inert_tree_options("raw", &options).is_some());
+        let options = SnapshotOptions {
+            section: Some(2),
+            ..SnapshotOptions::default()
+        };
+        let refusal = inert_tree_options("raw", &options).expect("a refusal");
+        assert_eq!(refusal, "--section applies to");
+        let both = SnapshotOptions {
+            target: Some(1),
+            section: Some(2),
+            ..SnapshotOptions::default()
+        };
+        assert_eq!(
+            inert_tree_options("raw", &both).as_deref(),
+            Some("--target and --section apply to")
+        );
+        let options = SnapshotOptions {
+            outline: true,
+            ..SnapshotOptions::default()
+        };
+        assert!(inert_tree_options("fidelity", &options).is_some());
+        let options = SnapshotOptions {
+            auto_outline_tokens: Some(4000),
+            ..SnapshotOptions::default()
+        };
+        assert!(inert_tree_options("markdown", &options).is_some());
+        // The tree formats render a tree, so the same options apply there.
+        assert!(inert_tree_options("axtree", &options).is_none());
+        assert!(inert_tree_options("axtree-nested", &options).is_none());
+        assert!(inert_tree_options("raw", &SnapshotOptions::default()).is_none());
+    }
 }

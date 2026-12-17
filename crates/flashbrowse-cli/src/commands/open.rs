@@ -56,6 +56,14 @@ pub async fn run(
     let owned_profile =
         config.user_data_dir.is_none() && config.cdp_url.is_none() && config.bidi_url.is_none();
     config.persistent = session_id.is_some();
+    // The connection settings the session is opened with: the config moves
+    // into the launch, and the record written below still needs them.
+    let connection = crate::commands::session_file::AttachContext {
+        wss_ca_file: config.base.wss_ca_file.clone(),
+        wss_insecure: config.base.wss_insecure,
+        stealth_profile: config.base.stealth_profile,
+        settled_identity: None,
+    };
     let mut session = EngineSession::launch(config).await?;
     session.set_snapshot_options(options);
     let result = session.open(&url).await;
@@ -83,6 +91,14 @@ pub async fn run(
                     let metadata = session.detached_metadata();
                     let target_url = (metadata.engine == BrowserEngine::Firefox)
                         .then(|| session.current_url().to_string());
+                    // The document this run settled is what a later `act`
+                    // compares against: the same identity skips the popup
+                    // settle wait on re-attach, anything new waits in full.
+                    let settled_identity = session.document_identity_hint().await;
+                    let context = crate::commands::session_file::AttachContext {
+                        settled_identity: Some(settled_identity),
+                        ..connection
+                    };
                     // The tree is written before the browser detaches, so a
                     // write that cannot land can still close the browser: the
                     // old order left a persistent browser running with no
@@ -103,6 +119,7 @@ pub async fn run(
                         owned_profile,
                         target_url.as_deref(),
                         Some(action_space),
+                        context,
                     )?;
                     let detached = match session.detach_async().await {
                         Ok(detached) => detached,
