@@ -253,8 +253,12 @@ impl CdpClient {
         Self::connect(chrome.browser_ws_url()).await
     }
 
-    /// Connect over `\0`-delimited POSIX DevTools pipes (`--remote-debugging-pipe`).
-    #[cfg(unix)]
+    /// Connect over the `\0`-delimited DevTools framing on a byte stream.
+    ///
+    /// That framing is what `--remote-debugging-pipe` speaks on POSIX, and it
+    /// is also what an in-memory pair speaks, which is how a test drives a
+    /// scripted browser. Nothing in here is platform specific, so it is
+    /// available everywhere; only the launcher's pipe handles are Unix.
     pub async fn connect_pipe<R, W>(pipe_rx: R, pipe_tx: W) -> Result<Self, CdpError>
     where
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -263,7 +267,6 @@ impl CdpClient {
         crate::runtime::run(Self::connect_pipe_inner(pipe_rx, pipe_tx)).await?
     }
 
-    #[cfg(unix)]
     async fn connect_pipe_inner<R, W>(pipe_rx: R, pipe_tx: W) -> Result<Self, CdpError>
     where
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
