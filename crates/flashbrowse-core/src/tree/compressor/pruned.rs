@@ -1,15 +1,50 @@
 use super::*;
 
+/// True when an actionable control sits above `start`.
+///
+/// Chromium exposes an editable inner wrapper inside ordinary text fields;
+/// numbering that wrapper would add a second control for the same box.
+fn has_actionable_ancestor(
+    parent_of: &FastMap<&str, &str>,
+    role_of: &FastMap<&str, String>,
+    index: &FastMap<&str, &AXNode>,
+    start: &str,
+) -> bool {
+    let mut cur = start;
+    while let Some(parent) = parent_of.get(cur) {
+        let role = role_of.get(*parent).map(String::as_str).unwrap_or("");
+        if ACTIONABLE_ROLES.contains(&role) && index.get(*parent).is_some_and(|node| !node.ignored)
+        {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
 pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNode>, ActionMap) {
+    if let Some(compressed) = super::pruned_dense::compress_dense(nodes, dedupe) {
+        return compressed;
+    }
+    compress_pruned_sparse(nodes, dedupe)
+}
+
+pub(super) fn compress_pruned_sparse(
+    nodes: &[AXNode],
+    dedupe: bool,
+) -> (Vec<SemanticNode>, ActionMap) {
     let mut out: Vec<SemanticNode> = Vec::with_capacity(nodes.len() / 2);
     let mut map: ActionMap = HashMap::new();
     let mut next_id = Some(1u32);
 
     // Indexes (single pass, no per-node re-computation in the hot loop).
-    let mut parent_of: HashMap<&str, &str> = HashMap::new();
-    let mut role_of: HashMap<&str, String> = HashMap::with_capacity(nodes.len());
-    let mut children_of: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut index: HashMap<&str, &AXNode> = HashMap::with_capacity(nodes.len());
+    let mut parent_of: FastMap<&str, &str> = fast_map(0);
+    let mut role_of: FastMap<&str, String> = fast_map(nodes.len());
+    let mut children_of: FastMap<&str, Vec<&str>> = fast_map(0);
+    let mut index: FastMap<&str, &AXNode> = fast_map(nodes.len());
+    // Accessible names are computed once. The pruning rules ask for an
+    // ancestor's name at every parent step, and recomputing it there was the
+    // dominant cost of compression on deep and table-heavy pages.
     // A duplicate `nodeId` only breaks ownership when a colliding node can
     // reach the output. Chromium repeats ids for `InlineTextBox` layout noise,
     // which is dropped unconditionally; bailing on that wiped every action ID.
@@ -27,8 +62,33 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
                 .push(child.as_str());
         }
     }
+    // Chromium returns the AX tree breadth-first; restore document order so
+    // the agent reads the page the way it is laid out.
+    let ordered = document_order(nodes, &children_of, &parent_of, &index);
+
+    // A contenteditable host with no role of its own. Chromium sets the
+    // `editable` property on the inner editor wrappers of ordinary text
+    // fields too, so only a generic node with no actionable ancestor is the
+    // control an agent types into.
+    let mut editable_hosts: FastSet<&str> = fast_set(0);
+    for n in &ordered {
+        if n.ignored || !is_editable(n) {
+            continue;
+        }
+        let role = role_of
+            .get(n.node_id.as_str())
+            .map(String::as_str)
+            .unwrap_or("");
+        if !matches!(role, "generic" | "genericcontainer") {
+            continue;
+        }
+        if !has_actionable_ancestor(&parent_of, &role_of, &index, n.node_id.as_str()) {
+            editable_hosts.insert(n.node_id.as_str());
+        }
+    }
+
     // Parent roles that render their own name (so child StaticText is a dupe).
-    let mut name_bearing_parent: HashMap<&str, bool> = HashMap::with_capacity(nodes.len());
+    let mut name_bearing_parent: FastMap<&str, bool> = fast_map(nodes.len());
     for n in nodes {
         let role = role_of
             .get(n.node_id.as_str())
@@ -36,26 +96,27 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
             .unwrap_or("");
         name_bearing_parent.insert(
             n.node_id.as_str(),
-            NAME_FROM_CHILDREN_ROLES.contains(&role) || role == "statictext",
+            NAME_FROM_CHILDREN_ROLES.contains(&role)
+                || role == "statictext"
+                // A contenteditable host renders the name derived from its
+                // own text children, so those children are duplicates of it.
+                || (editable_hosts.contains(n.node_id.as_str()) && ax_name_cow(n).is_empty()),
         );
     }
 
-    let mut seen: HashSet<&str> = HashSet::with_capacity(nodes.len());
+    let mut seen: FastSet<&str> = fast_set(nodes.len());
 
-    // Chromium returns the AX tree breadth-first; restore document order so
-    // the agent reads the page the way it is laid out.
     let Some(depths) = forest_depths(nodes, &parent_of) else {
         return render_unlinked_nodes(nodes);
     };
-    let ordered = document_order(nodes, &children_of, &parent_of);
 
     // Bottom-up pass: identify visible non-ARIA elements with explicit click
     // handlers (`clickable: true`), avoiding wrappers around already-actionable
     // descendants and recording which StaticText nodes they absorb.
-    let mut clickable_non_aria: HashMap<&str, String> = HashMap::new();
-    let mut suppressed_by_clickable: HashSet<&str> = HashSet::new();
+    let mut clickable_non_aria: FastMap<&str, String> = fast_map(0);
+    let mut suppressed_by_clickable: FastSet<&str> = fast_set(0);
     {
-        let mut subtree_has_actionable: HashSet<&str> = HashSet::new();
+        let mut subtree_has_actionable: FastSet<&str> = fast_set(0);
         for node in ordered.iter().rev() {
             let id = node.node_id.as_str();
             let role = role_of.get(id).map(String::as_str).unwrap_or("");
@@ -81,11 +142,10 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
             {
                 let own = ax_name(node);
                 if !own.is_empty() {
-                    let (_, sources) = derive_name_with_sources(id, &children_of, &index);
+                    let (_, sources) = derive_name_with_sources(id, &children_of, &index, &role_of);
                     for src in sources {
-                        if let Some(src_node) = index.get(src) {
-                            let src_text = ax_name(src_node);
-                            if !src_text.is_empty() && own.contains(&src_text) {
+                        if let Some(src_text) = index.get(src).map(|node| ax_name_cow(node)) {
+                            if !src_text.is_empty() && own.contains(src_text.as_ref()) {
                                 suppressed_by_clickable.insert(src);
                             }
                         }
@@ -93,7 +153,8 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
                     clickable_non_aria.insert(id, own);
                     subtree_has_actionable.insert(id);
                 } else {
-                    let (derived, sources) = derive_name_with_sources(id, &children_of, &index);
+                    let (derived, sources) =
+                        derive_name_with_sources(id, &children_of, &index, &role_of);
                     if !derived.is_empty() {
                         for src in sources {
                             suppressed_by_clickable.insert(src);
@@ -113,9 +174,9 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
     // The IDs must be known before the tree is rendered, because a table
     // row renders an actionable cell as `[N]` (referencing the link's own
     // numbered line) instead of repeating its text.
-    let mut id_of_node: HashMap<&str, u32> = HashMap::new();
+    let mut id_of_node: FastMap<&str, u32> = fast_map(0);
     {
-        let mut pass_seen: HashSet<&str> = HashSet::with_capacity(nodes.len());
+        let mut pass_seen: FastSet<&str> = fast_set(nodes.len());
         for node in &ordered {
             if node.ignored {
                 continue;
@@ -129,6 +190,16 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
                 .unwrap_or("");
             if !ACTIONABLE_ROLES.contains(&role)
                 && !clickable_non_aria.contains_key(node.node_id.as_str())
+                && !editable_hosts.contains(node.node_id.as_str())
+            {
+                continue;
+            }
+            // An unnamed link renders no line and its map entry is removed
+            // later, so numbering it would leave a dangling reference in a
+            // table row. Its content is walked as visible text instead.
+            if role == "link"
+                && ax_name_cow(node).is_empty()
+                && derive_name(node.node_id.as_str(), &children_of, &index, &role_of).is_empty()
             {
                 continue;
             }
@@ -150,13 +221,8 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
     //
     // Table rows are rendered as ONE line (`a | b | c`), so the cell nodes
     // themselves must not be emitted again.
-    let mut row_texts: HashMap<&str, String> = HashMap::new();
-    let mut covered_by_row: HashSet<&str> = HashSet::new();
-    // A covered cell never emits its own line: the row line is the only thing
-    // that prints it, and that line is built with a bounded walk. Pass 1.5
-    // therefore has to ask what the row actually prints, not what the cell's
-    // derived name would have been.
-    let mut covering_row_text: HashMap<&str, String> = HashMap::new();
+    let mut row_texts: FastMap<&str, (String, Vec<InlineActionRef>)> = fast_map(0);
+    let mut covered_by_row: FastSet<&str> = fast_set(0);
     for node in &ordered {
         if node.ignored {
             continue;
@@ -168,7 +234,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         if role != "row" {
             continue;
         }
-        let Some(text) = row_text(node, &role_of, &index, &children_of, &id_of_node) else {
+        let Some((text, refs)) = row_text(node, &role_of, &index, &children_of, &id_of_node) else {
             continue;
         };
         if text.trim().is_empty() {
@@ -178,11 +244,31 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
             let crole = role_of.get(cid.as_str()).map(String::as_str).unwrap_or("");
             if ROW_CELL_ROLES.contains(&crole) {
                 covered_by_row.insert(cid.as_str());
-                covering_row_text.insert(cid.as_str(), text.clone());
             }
         }
-        row_texts.insert(node.node_id.as_str(), text);
+        row_texts.insert(node.node_id.as_str(), (text, refs));
     }
+    // A covered cell never emits its own line: the row line is the only thing
+    // that prints it, and that line is built with a bounded walk. Pass 1.5
+    // therefore has to ask what the row actually prints, not what the cell's
+    // derived name would have been. The text is borrowed from the row, so the
+    // ancestor walks do not copy it once per parent step.
+    let covering_row_text: FastMap<&str, &str> = row_texts
+        .iter()
+        .flat_map(|(row, (text, _))| {
+            let text = text.as_str();
+            let mut cells: Vec<(&str, &str)> = Vec::new();
+            if let Some(node) = index.get(row) {
+                for cid in &node.child_ids {
+                    let crole = role_of.get(cid.as_str()).map(String::as_str).unwrap_or("");
+                    if ROW_CELL_ROLES.contains(&crole) {
+                        cells.push((cid.as_str(), text));
+                    }
+                }
+            }
+            cells
+        })
+        .collect();
 
     // ---- Pass 1.5: text an ancestor's line already carries ---------------
     //
@@ -195,7 +281,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
     //
     // Actionable descendants are never marked here: `derive_name_with_sources`
     // stops at them, and their identifier has to keep working.
-    let mut carried_by_ancestor: HashSet<&str> = HashSet::new();
+    let mut carried_by_ancestor: FastSet<&str> = fast_set(0);
     for node in ordered.iter().filter(|_| dedupe) {
         if node.ignored {
             continue;
@@ -213,7 +299,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         }
         let mut name = ax_name(node);
         if name.is_empty() && derives_name_from_children(role) {
-            name = derive_name(id, &children_of, &index);
+            name = derive_name(id, &children_of, &index, &role_of);
         }
         // What this carrier actually prints. A row-covered cell prints nothing
         // of its own: the row line stands in for it, and that line is built by
@@ -221,21 +307,20 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         // unbounded derived name here marked text as carried that the row line
         // never printed, so a deep cell lost its text entirely.
         let printed: &str = match covering_row_text.get(id) {
-            Some(row_line) => row_line.as_str(),
+            Some(row_line) => row_line,
             None => name.as_str(),
         };
         if printed.len() < 3 {
             continue;
         }
-        let (_, sources) = derive_name_with_sources(id, &children_of, &index);
+        let (_, sources) = derive_name_with_sources(id, &children_of, &index, &role_of);
         for src in sources {
             if src == id {
                 continue;
             }
-            let Some(src_node) = index.get(src) else {
+            let Some(text) = index.get(src).map(|node| ax_name_cow(node)) else {
                 continue;
             };
-            let text = ax_name(src_node);
             // Three characters is the same floor `ancestor_contains` uses: a
             // shorter match says nothing about ownership.
             if text.len() >= 3 && word_contains(printed, &text) {
@@ -256,22 +341,33 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         if covered_by_row.contains(node.node_id.as_str()) {
             continue;
         }
+        let editable = editable_hosts.contains(node.node_id.as_str());
         let role = role_of
             .get(node.node_id.as_str())
             .map(String::as_str)
             .unwrap_or("");
+        // A contenteditable host with no role of its own is a textbox: it is
+        // the control an agent types into, and it has to be addressable.
+        let role = if editable && !ACTIONABLE_ROLES.contains(&role) {
+            "textbox"
+        } else {
+            role
+        };
         let mut name = ax_name(node);
-        if name.is_empty() && derives_name_from_children(role) {
+        if name.is_empty() && (derives_name_from_children(role) || editable) {
             // Chromium reports an empty accessible name for some links
             // whose text is owned by child nodes. Derive it so the agent
             // can see what the element actually opens.
-            name = derive_name(node.node_id.as_str(), &children_of, &index);
+            name = derive_name(node.node_id.as_str(), &children_of, &index, &role_of);
         }
 
         // An image that repeats an ancestor's accessible name (an icon link
         // whose only content is the image) adds a duplicate line, not content.
+        // A clickable image is not decoration: it is a target, and pass 1
+        // numbered it, so dropping it would leak an ID nothing renders.
         if role == "image"
             && !name.is_empty()
+            && !clickable_non_aria.contains_key(node.node_id.as_str())
             && ancestor_contains(
                 &parent_of,
                 &index,
@@ -308,6 +404,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
                 };
                 out.push(SemanticNode {
                     action_id: Some(*id),
+                    inline_refs: Vec::new(),
                     role: emit_role,
                     name: clickable_name.clone(),
                     extras: ax_extras(node, role),
@@ -330,10 +427,24 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
                 // assembled from them. A paragraph or heading named by
                 // `aria-label` does not carry the child's words, so dropping
                 // the child would drop the only copy of that text.
-                if name_bearing_parent.get(pid).copied().unwrap_or(false)
+                // An ignored parent is never rendered, so its name cannot
+                // stand in for the child's text.
+                let parent_ignored = index.get(pid).is_some_and(|parent| parent.ignored);
+                if !parent_ignored
+                    && name_bearing_parent.get(pid).copied().unwrap_or(false)
                     && index
                         .get(pid)
-                        .is_some_and(|parent| word_contains(&ax_name(parent), name.as_str()))
+                        .is_some_and(|parent| word_contains(&ax_name_cow(parent), name.as_str()))
+                {
+                    continue;
+                }
+                // A contenteditable host derives its name from these direct
+                // text children, so the child is a duplicate of it.
+                if !parent_ignored
+                    && editable_hosts.contains(*pid)
+                    && index
+                        .get(pid)
+                        .is_none_or(|parent| ax_name_cow(parent).is_empty())
                 {
                     continue;
                 }
@@ -341,13 +452,22 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
                 // carries this text. Firefox exposes a blocked image's
                 // `alt` as `::before` content, so the image and its text
                 // child would otherwise print the same words twice.
-                if let Some(parent) = index.get(pid) {
+                //
+                // The parent must be a carrier whose name is assembled from
+                // its children: a `dialog`, `figure` or `group` carries a
+                // label it was given, and sharing a short word with it is a
+                // coincidence, not a second copy.
+                if !parent_ignored {
                     let prole = role_of.get(pid).map(String::as_str).unwrap_or("");
-                    let pname = ax_name(parent);
-                    if !name.is_empty()
+                    let pname = index
+                        .get(pid)
+                        .map(|parent| ax_name_cow(parent))
+                        .unwrap_or_default();
+                    if name.len() >= 3
                         && !pname.is_empty()
                         && word_contains(&pname, name.as_str())
                         && ancestor_name_is_rendered(prole)
+                        && name_is_concatenated_from_children(prole)
                     {
                         continue;
                     }
@@ -398,9 +518,10 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         // The row's own accessible name is empty in Chromium, so without
         // this the cell text would be lost entirely.
         if role == "row" {
-            if let Some(text) = row_texts.get(node.node_id.as_str()) {
+            if let Some((text, refs)) = row_texts.get(node.node_id.as_str()) {
                 out.push(SemanticNode {
                     action_id: None,
+                    inline_refs: refs.clone(),
                     level: None,
                     role: "row".to_string(),
                     name: text.clone(),
@@ -418,6 +539,12 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         // A table's accessible name is the concatenation of all its rows;
         // the rows are emitted individually -> drop the duplicate.
         if role == "table" && !node.child_ids.is_empty() {
+            continue;
+        }
+        // The root shell's name is the document title, which the header
+        // already carries. Dropping it here keeps a body paragraph that
+        // happens to repeat the title instead of dropping that instead.
+        if role == "rootwebarea" {
             continue;
         }
         // `rowgroup` only groups rows - the rows carry the content.
@@ -447,6 +574,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         if LANDMARK_ROLES.contains(&role) && !node.child_ids.is_empty() {
             out.push(SemanticNode {
                 action_id: None,
+                inline_refs: Vec::new(),
                 level: None,
                 role: role.to_string(),
                 name: name.clone(),
@@ -514,7 +642,14 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
             continue;
         }
 
-        let extras = ax_extras(node, role);
+        let mut extras = ax_extras(node, role);
+        if editable {
+            // A contenteditable host's name is its own text, so rendering
+            // the same string as `value="..."` prints it twice. A host with
+            // an author label keeps its value: that is different text.
+            let same_value = format!("value=\"{name}\"");
+            extras.retain(|extra| extra != &same_value);
+        }
 
         // Actionable + backend handle -> numbered line.
         if is_actionable_role {
@@ -533,6 +668,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
             if let Some(id) = id_of_node.get(node.node_id.as_str()) {
                 out.push(SemanticNode {
                     action_id: Some(*id),
+                    inline_refs: Vec::new(),
                     role: role.to_string(),
                     name,
                     extras,
@@ -561,6 +697,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
         }
         out.push(SemanticNode {
             action_id: None,
+            inline_refs: Vec::new(),
             level: ax_level(node),
             role: role.to_string(),
             name,
@@ -595,7 +732,7 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
     // that mistake: a line is only a duplicate when an actual ancestor prints
     // it.
     if dedupe {
-        let emitted: HashMap<&str, &SemanticNode> =
+        let emitted: FastMap<&str, &SemanticNode> =
             out.iter().map(|n| (n.node_id.as_str(), n)).collect();
         let mut drop: Vec<bool> = vec![false; out.len()];
         for (i, n) in out.iter().enumerate() {
@@ -649,7 +786,19 @@ pub(super) fn compress_pruned(nodes: &[AXNode], dedupe: bool) -> (Vec<SemanticNo
     // node in the raw tree: a wrapper the renderer dropped must not push
     // everything below it one level deeper.
     let rendered = {
-        let emitted: HashSet<&str> = out.iter().map(|n| n.node_id.as_str()).collect();
+        let mut emitted: FastSet<&str> = out.iter().map(|n| n.node_id.as_str()).collect();
+        // The root shell is no longer emitted, but it still sat above every
+        // line in the rendered tree before it was dropped. Counting it keeps
+        // the indentation of every other line unchanged.
+        for node in &ordered {
+            let role = role_of
+                .get(node.node_id.as_str())
+                .map(String::as_str)
+                .unwrap_or("");
+            if role == "rootwebarea" {
+                emitted.insert(node.node_id.as_str());
+            }
+        }
         rendered_depths(&ordered, &parent_of, &emitted)
     };
     for node in out.iter_mut() {

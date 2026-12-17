@@ -84,6 +84,14 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
   };
 
+  // The words an element's own text nodes carry, not its descendants'.
+  const ownTextWords = (el) => {
+    let words = 0;
+    for (const node of el.childNodes || []) {
+      if (node.nodeType === 3) words += wordsOf(node.nodeValue || '').length;
+    }
+    return words;
+  };
   const wordsOf = (s) => {
     const m = s.toLowerCase().match(/[\p{L}\p{N}]+/gu);
     return m || [];
@@ -114,6 +122,56 @@ pub const EXTRACT_SCRIPT: &str = r#"
     } catch (_) {
       return true;
     }
+  };
+  // `visibility:hidden` hides an element's own text, but a descendant can
+  // turn visibility back on. `display:none` hides the whole subtree, and a
+  // hidden child of a visible parent is handled by `isVisible` alone.
+  const hidesOwnTextOnly = (el) => {
+    try {
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'option' || tag === 'optgroup') return false;
+      if (el.hasAttribute('hidden')) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none') return false;
+      return cs.visibility === 'hidden' || cs.visibility === 'collapse';
+    } catch (_) {
+      return false;
+    }
+  };
+  // The children of a block or an option are separate words, not one run.
+  const separates = (node) => {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = (node.tagName || '').toLowerCase();
+    const role = (node.getAttribute('role') || '').toLowerCase();
+    return tag === 'option' || tag === 'optgroup' || BLOCK_TAGS.has(tag) || BLOCK_ROLES.has(role);
+  };
+  // Visible text of a subtree, in reading order. Hidden text, scripts and
+  // styles are left out, which is what `<pre>` needs as much as a paragraph.
+  const visibleText = (el) => {
+    let out = '';
+    const walk = (node) => {
+      if (node.nodeType === 3) {
+        out += node.nodeValue || '';
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = (node.tagName || '').toLowerCase();
+      if (SKIP_TAGS.has(tag)) return;
+      if (node.getAttribute('aria-hidden') === 'true') return;
+      if (!isVisible(node)) return;
+      for (const child of node.childNodes) walk(child);
+    };
+    for (const child of el.childNodes) walk(child);
+    return out;
+  };
+  // A fence longer than any run of backticks in the code, so code that
+  // contains a fence of its own stays one block.
+  const fenced = (text) => {
+    let longest = 0;
+    const runs = text.match(/`+/g) || [];
+    for (const run of runs) longest = Math.max(longest, run.length);
+    const fence = '`'.repeat(Math.max(3, longest + 1));
+    return fence + '\n' + text.replace(/\s+$/, '') + '\n' + fence;
   };
   const flexContainers = new WeakSet();
   const isFlexContainer = (el) => {
@@ -251,18 +309,37 @@ pub const EXTRACT_SCRIPT: &str = r#"
     const rows = [];
     const spanning = new Map();
     for (let r = 0; r < rowEls.length; r++) {
+      const rowEl = rowEls[r];
+      if (rowEl.getAttribute('aria-hidden') === 'true') {
+        hiddenSkipped += 1;
+        noteAriaHidden(rowEl);
+        continue;
+      }
+      if (!isVisible(rowEl)) {
+        hiddenSkipped += 1;
+        hiddenWords += wordsOf(rowEl.textContent || '').length;
+        continue;
+      }
       const row = [];
       const ensure = (i) => {
         while (row.length <= i) row.push('');
       };
       let col = 0;
+      let visibleCells = 0;
       const taken = spanning.get(r);
-      for (const cell of tableCellEls(rowEls[r])) {
+      const cells = tableCellEls(rowEl);
+      for (const cell of cells) {
+        if (cell.getAttribute('aria-hidden') === 'true') {
+          hiddenSkipped += 1;
+          noteAriaHidden(cell);
+          continue;
+        }
         if (!isVisible(cell)) {
           hiddenSkipped += 1;
           hiddenWords += wordsOf(cell.textContent || '').length;
           continue;
         }
+        visibleCells += 1;
         const colspan = Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
         const rowspan = Math.max(1, parseInt(cell.getAttribute('rowspan') || '1', 10) || 1);
         while (taken && taken.has(col)) {
@@ -285,6 +362,9 @@ pub const EXTRACT_SCRIPT: &str = r#"
         }
         col += colspan;
       }
+      // A row whose every cell was hidden renders nothing; emitting it
+      // would add a bogus `|  |` line to the table.
+      if (cells.length > 0 && visibleCells === 0) continue;
       rows.push(row);
     }
     let width = 0;
@@ -303,6 +383,16 @@ pub const EXTRACT_SCRIPT: &str = r#"
       const tag = (child.tagName || '').toLowerCase();
       const role = (child.getAttribute('role') || '').toLowerCase();
       if (tag === 'caption' || role === 'caption') {
+        if (child.getAttribute('aria-hidden') === 'true') {
+          hiddenSkipped += 1;
+          noteAriaHidden(child);
+          continue;
+        }
+        if (!isVisible(child)) {
+          hiddenSkipped += 1;
+          hiddenWords += wordsOf(child.textContent || '').length;
+          continue;
+        }
         const text = normSpace(collectInline(child)).trim();
         if (text) return text;
       }
@@ -369,7 +459,28 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
     if (!isVisible(child)) {
       hiddenSkipped += 1;
-      hiddenWords += wordsOf(child.textContent || '').length;
+      // Count only the words this branch actually leaves out. A
+      // `visibility:hidden` element hides its own text and re-admits a
+      // descendant that turns visibility back on, so counting its whole
+      // subtree reported words the payload carries, and a nested hidden
+      // element was counted once per level it sat under.
+      hiddenWords += hidesOwnTextOnly(child)
+        ? ownTextWords(child)
+        : wordsOf(child.textContent || '').length;
+      // Only the hidden element's own text is hidden; a descendant can
+      // override `visibility:hidden` with `visibility:visible`.
+      if (hidesOwnTextOnly(child)) {
+        let visible = '';
+        for (const grandchild of child.children) {
+          if (grandchild.getAttribute('aria-hidden') === 'true') {
+            hiddenSkipped += 1;
+            noteAriaHidden(grandchild);
+            continue;
+          }
+          visible += collectNode(grandchild);
+        }
+        return visible;
+      }
       return '';
     }
     if (EMPH_TAGS.has(tag) || STRONG_TAGS.has(tag)) {
@@ -411,8 +522,13 @@ pub const EXTRACT_SCRIPT: &str = r#"
     // browser puts a line between them.
     const separated = isFlexContainer(el);
     for (let i = 0; i < children.length; i++) {
-      out += collectNode(children[i]);
-      if (separated && i + 1 < children.length) out += ' ';
+      const child = children[i];
+      // Block children inside an inline run (`<a><h2>Title</h2><p>Body</p></a>`)
+      // are separate boxes: without a space their words run together.
+      if (out && separates(child) && !/[ \t\n]$/.test(out)) out += ' ';
+      out += collectNode(child);
+      if (separates(child)) out += ' ';
+      else if (separated && i + 1 < children.length) out += ' ';
     }
     return resolveLabels(out);
   };
@@ -456,7 +572,23 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
     if (!isVisible(child)) {
       hiddenSkipped += 1;
-      hiddenWords += wordsOf(child.textContent || '').length;
+      // The same accounting as the inline collector: the words this branch
+      // leaves out, counted once.
+      hiddenWords += hidesOwnTextOnly(child)
+        ? ownTextWords(child)
+        : wordsOf(child.textContent || '').length;
+      // A descendant of a `visibility:hidden` element can turn visibility
+      // back on; its text is visible and belongs in the payload.
+      if (hidesOwnTextOnly(child)) {
+        for (const grandchild of child.children) {
+          if (grandchild.getAttribute('aria-hidden') === 'true') {
+            hiddenSkipped += 1;
+            noteAriaHidden(grandchild);
+            continue;
+          }
+          renderNode(grandchild, ctx, buf, blockParent);
+        }
+      }
       return;
     }
     const role = (child.getAttribute('role') || '').toLowerCase();
@@ -536,8 +668,12 @@ pub const EXTRACT_SCRIPT: &str = r#"
     // two items run into each other.
     const separated = node.nodeType === 1 && isFlexContainer(node);
     for (let i = 0; i < children.length; i++) {
-      renderNode(children[i], ctx, buf, blockParent);
-      if (separated && i + 1 < children.length) buf.push(' ');
+      const child = children[i];
+      const separating = separates(child);
+      if (separating && buf.length) buf.push(' ');
+      renderNode(child, ctx, buf, blockParent);
+      if (separating) buf.push(' ');
+      else if (separated && i + 1 < children.length) buf.push(' ');
     }
   };
   const renderBlock = (el, ctx) => {
@@ -600,8 +736,11 @@ pub const EXTRACT_SCRIPT: &str = r#"
     }
 
     if (tag === 'pre' || tag === 'code') {
-      const text = el.textContent || '';
-      if (text.trim()) pushBlock(ctx.out, 'pre', '```\n' + text.replace(/\s+$/, '') + '\n```');
+      // The code block is text a reader sees, so hidden subtrees and
+      // `<style>`/`<script>` inside it stay out, and the fence is longer
+      // than any run of backticks in the code itself.
+      const text = visibleText(el);
+      if (text.trim()) pushBlock(ctx.out, 'pre', fenced(text));
       return;
     }
 
@@ -707,7 +846,11 @@ pub const EXTRACT_SCRIPT: &str = r#"
   // built, so it is resolved here instead of leaking into the output.
   markdown = resolveLabels(markdown);
 
-  const plain = markdown.replace(/\\(.)/g, '$1');
+  // The synthetic `# Title` heading and link destinations are not page
+  // text: counting them would let the title or a URL stand in for body words
+  // the extractor never wrote.
+  const bodyMarkdown = parts.length > 1 ? parts.slice(1).join('\n') : '';
+  const plain = bodyMarkdown.replace(/\\(.)/g, '$1').replace(/\]\([^)]*\)/g, ']');
   const browserText = (document.body && document.body.innerText) || '';
   const refCounts = new Map();
   for (const w of wordsOf(browserText)) refCounts.set(w, (refCounts.get(w) || 0) + 1);
@@ -745,8 +888,9 @@ pub const EXTRACT_SCRIPT: &str = r#"
   const mdIndex = new Map();
   for (let i = 0; i < mdWords.length; i++) {
     const w = mdWords[i];
-    if (!mdIndex.has(w)) mdIndex.set(w, []);
-    mdIndex.get(w).push(i);
+    const entry = mdIndex.get(w);
+    if (entry) entry.list.push(i);
+    else mdIndex.set(w, { list: [i], pos: 0 });
   }
   const mdUsed = [];
   for (let i = 0; i < mdWords.length; i++) mdUsed.push(false);
@@ -786,9 +930,12 @@ pub const EXTRACT_SCRIPT: &str = r#"
   let matched = 0;
   const unmatched = [];
   for (const w of refWords) {
-    const list = mdIndex.get(w);
-    if (list && list.length > 0) {
-      mdUsed[list.shift()] = true;
+    // A cursor, not `shift()`: consuming the next free occurrence is O(1),
+    // and a long article no longer spends quadratic time here.
+    const entry = mdIndex.get(w);
+    if (entry && entry.pos < entry.list.length) {
+      mdUsed[entry.list[entry.pos]] = true;
+      entry.pos += 1;
       matched += 1;
     } else {
       unmatched.push(w);
@@ -1079,23 +1226,26 @@ pub fn word_coverage(markdown: &str, reference: &str) -> Coverage {
             }
         }
     }
+    let ref_words = words(reference);
+    let browser_words = ref_words.len();
     let mut matched = 0usize;
     let mut missing: Vec<String> = Vec::new();
     let mut unmatched: Vec<String> = Vec::new();
-    for word in words(reference) {
+    // Each word's occurrences are visited in index order with a cursor, so
+    // consuming one is O(1); rescanning the list per occurrence was
+    // quadratic on a long page.
+    let mut cursor: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for word in ref_words {
         let mut taken = false;
-        if let Some(list) = md_index.get_mut(&word) {
-            let free = list
-                .iter()
-                .position(|i| !used.get(*i).copied().unwrap_or(true));
-            if let Some(pos) = free {
-                if let Some(index) = list.get(pos).copied() {
-                    if let Some(slot) = used.get_mut(index) {
-                        *slot = true;
-                    }
-                    matched = matched.saturating_add(1);
-                    taken = true;
+        if let Some(list) = md_index.get(&word) {
+            let next = cursor.entry(word.clone()).or_insert(0);
+            if let Some(index) = list.get(*next).copied() {
+                *next = next.saturating_add(1);
+                if let Some(slot) = used.get_mut(index) {
+                    *slot = true;
                 }
+                matched = matched.saturating_add(1);
+                taken = true;
             }
         }
         if !taken {
@@ -1135,7 +1285,7 @@ pub fn word_coverage(markdown: &str, reference: &str) -> Coverage {
         }
     }
     Coverage {
-        browser_words: words(reference).len(),
+        browser_words,
         matched_words: matched,
         missing,
     }

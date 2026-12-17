@@ -187,6 +187,7 @@ fn decode_compact(rendered: &str) -> Vec<Decoded> {
 fn sn(id: Option<u32>, role: &str, name: &str, depth: usize) -> SemanticNode {
     SemanticNode {
         action_id: id,
+        inline_refs: Vec::new(),
         role: role.to_string(),
         name: name.to_string(),
         extras: Vec::new(),

@@ -20,6 +20,7 @@
 
 mod full;
 mod pruned;
+mod pruned_dense;
 
 use std::sync::OnceLock;
 
@@ -30,11 +31,78 @@ use pruned::compress_pruned;
 #[path = "compressor/tests.rs"]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use flashbrowse_cdp::protocol::accessibility::{AXNode, AXValue};
 
-use super::node::{ActionMap, SemanticNode};
+/// A small, fast hasher for the compressor's string-keyed maps.
+///
+/// Compression walks the same node ids many times, and SipHash spends most of
+/// the profile hashing them. This is a multiplicative hasher over 8-byte
+/// chunks: the maps are internal and keyed by ids this build produced, so
+/// collision resistance against an attacker is not a property they need.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FastHasher(u64);
+
+impl FastHasher {
+    const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::SEED);
+    }
+}
+
+impl Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.add(u64::from_le_bytes(*chunk));
+        }
+        let mut tail = 0u64;
+        for (shift, byte) in remainder.iter().enumerate() {
+            let shift = u32::try_from(shift).unwrap_or(0).wrapping_mul(8);
+            tail |= u64::from(*byte).wrapping_shl(shift);
+        }
+        self.add(tail);
+        self.add(bytes.len() as u64);
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.add(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.add(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.add(value);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+}
+
+pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FastHasher>>;
+pub(crate) type FastSet<T> = std::collections::HashSet<T, BuildHasherDefault<FastHasher>>;
+
+/// An empty [`FastMap`] with room for `capacity` entries.
+pub(crate) fn fast_map<K, V>(capacity: usize) -> FastMap<K, V> {
+    FastMap::with_capacity_and_hasher(capacity, BuildHasherDefault::default())
+}
+
+/// An empty [`FastSet`] with room for `capacity` entries.
+pub(crate) fn fast_set<T>(capacity: usize) -> FastSet<T> {
+    FastSet::with_capacity_and_hasher(capacity, BuildHasherDefault::default())
+}
+
+use super::node::{ActionMap, InlineActionRef, SemanticNode};
 
 /// Roles that get a sequential action ID when they carry a backend node.
 const ACTIONABLE_ROLES: &[&str] = &[
@@ -181,29 +249,134 @@ fn ax_string(opt: Option<&AXValue>) -> String {
 
 /// Role string from `AXValue` (`role.value` is a JSON string).
 fn ax_role(node: &AXNode) -> String {
-    let role = ax_string(node.role.as_ref()).trim().to_ascii_lowercase();
-    normalize_role(node, &role)
+    ax_role_cow(node).into_owned()
 }
 
-/// Map a browser role onto the role the tree reports.
-///
-/// Chromium reports some controls with an internal role that says nothing
-/// to an agent: a colour input is a `ColorWell`, and a file input is an
-/// ordinary `button`. The tree names the control after what it does, so
-/// the caller can tell a file input from a button that runs code.
-fn normalize_role(node: &AXNode, role: &str) -> String {
-    match role {
-        "colorwell" => "color".to_string(),
-        // A file input reads as an ordinary button. The page knows it is a
-        // file input, so the tree says so.
-        "button" if node.prop_bool("fileInput") => "fileinput".to_string(),
-        other => other.to_string(),
+fn ax_role_cow(node: &AXNode) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    fn known(role: &str) -> Option<&'static str> {
+        match role {
+            "StaticText" => Some("statictext"),
+            "RootWebArea" => Some("rootwebarea"),
+            "InlineTextBox" => Some("inlinetextbox"),
+            "ListMarker" => Some("listmarker"),
+            "LayoutTable" => Some("layouttable"),
+            "LayoutTableCell" => Some("layouttablecell"),
+            "LayoutTableRow" => Some("layouttablerow"),
+            "ColorWell" => Some("color"),
+            _ => None,
+        }
+    }
+
+    let raw: Cow<'_, str> = match node.role.as_ref().and_then(|value| value.value.as_ref()) {
+        Some(serde_json::Value::String(role)) => Cow::Borrowed(role.as_str()),
+        _ => Cow::Owned(ax_string(node.role.as_ref())),
+    };
+    if raw.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        if let Some(role) = known(raw.trim()) {
+            return Cow::Borrowed(role);
+        }
+    }
+    let lowered: Cow<'_, str> = match raw {
+        Cow::Borrowed(role) => {
+            let role = role.trim();
+            if role.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                Cow::Owned(role.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(role)
+            }
+        }
+        Cow::Owned(role) => {
+            let role = role.trim();
+            if role.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                Cow::Owned(role.to_ascii_lowercase())
+            } else {
+                Cow::Owned(role.to_string())
+            }
+        }
+    };
+    match lowered.as_ref() {
+        "colorwell" => Cow::Owned("color".to_string()),
+        "button" if node.prop_bool("fileInput") => Cow::Owned("fileinput".to_string()),
+        _ => lowered,
     }
 }
 
+/// True when the node is a text-editing host.
+///
+/// A bare `<div contenteditable>` reaches the tree as `role: generic` with an
+/// `editable` property, so a role-only check never numbers it and an agent
+/// cannot address it even though typing into it works.
+fn is_editable(node: &AXNode) -> bool {
+    matches!(
+        node.prop_string("editable").as_deref(),
+        Some("plaintext") | Some("richtext")
+    )
+}
+
 /// Accessible name, trimmed.
+///
+/// The only role whose repeated words are collapsed is `spinbutton`: see
+/// [`collapse_repeated_name`]. Every other name is the page's own text and is
+/// reported exactly as the browser computed it.
 fn ax_name(node: &AXNode) -> String {
-    collapse_repeated_name(ax_string(node.name.as_ref()).trim().to_string())
+    ax_name_cow(node).into_owned()
+}
+
+/// [`ax_name`] without allocating when the name is already a string.
+///
+/// The pruning rules ask for an ancestor's name at every parent step, so the
+/// walk must not allocate one `String` per node it passes. Only a date
+/// part's duplicated name (see [`collapse_repeated_name`]) needs an owned
+/// value.
+fn ax_name_cow<'a>(node: &'a AXNode) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+
+    let raw: Cow<'a, str> = match node.name.as_ref().and_then(|value| value.value.as_ref()) {
+        Some(serde_json::Value::String(text)) => Cow::Borrowed(text.as_str()),
+        _ => Cow::Owned(ax_string(node.name.as_ref())),
+    };
+    let name = match raw {
+        Cow::Borrowed(text) => {
+            let trimmed = text.trim();
+            if trimmed.len() == text.len() {
+                Cow::Borrowed(trimmed)
+            } else {
+                Cow::Owned(trimmed.to_string())
+            }
+        }
+        Cow::Owned(text) => Cow::Owned(text.trim().to_string()),
+    };
+    let spinbutton = node
+        .role
+        .as_ref()
+        .and_then(|value| value.value.as_ref())
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|role| role.eq_ignore_ascii_case("spinbutton"));
+    if spinbutton && repeats_halves(&name) {
+        return Cow::Owned(collapse_repeated_name(name.into_owned()));
+    }
+    name
+}
+
+/// True when the name is two identical halves of whitespace-separated words.
+fn repeats_halves(name: &str) -> bool {
+    // No intermediate `Vec`: this runs for every node's name, and the split
+    // itself was one of the top allocation sites in the profile.
+    let count = name.split_whitespace().count();
+    if count < 2 || !count.is_multiple_of(2) {
+        return false;
+    }
+    let half = count / 2;
+    let mut first = name.split_whitespace();
+    let mut second = name.split_whitespace().skip(half);
+    for _ in 0..half {
+        if first.next() != second.next() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Collapse a name that repeats the same word.
@@ -213,6 +386,10 @@ fn ax_name(node: &AXNode) -> String {
 /// three parts read "Month Month", "Day Day" and "Year Year" once the
 /// field carries a label. The name still says which part it is, but the
 /// repeated word is noise, so it is dropped.
+///
+/// This is a date-input quirk, not a general rule: "New York New York" and
+/// "2026 2026" are legitimate page text, so only a `spinbutton` passes
+/// through here.
 fn collapse_repeated_name(name: String) -> String {
     let parts: Vec<&str> = name.split_whitespace().collect();
     if parts.len() < 2 || !parts.len().is_multiple_of(2) {
@@ -272,7 +449,10 @@ fn ax_extras(node: &AXNode, role: &str) -> Vec<String> {
                 "textbox" | "searchbox" | "combobox" | "slider" | "spinbutton" | "color"
             )
         {
-            out.push(format!("value={t:?}"));
+            // The raw value, quoted once. `{:?}` would escape the control
+            // characters itself and the renderer would escape the result
+            // again, so a newline reached the reader as a literal `\\n`.
+            out.push(format!("value=\"{t}\""));
         }
     }
     out.sort();
@@ -327,10 +507,10 @@ fn word_contains(haystack: &str, needle: &str) -> bool {
 /// name-bearing ancestor is the one that prints the words, whatever sits
 /// between them.
 fn ancestor_renders_text(
-    parent_of: &HashMap<&str, &str>,
-    index: &HashMap<&str, &AXNode>,
-    role_of: &HashMap<&str, String>,
-    covering_row_text: &HashMap<&str, String>,
+    parent_of: &FastMap<&str, &str>,
+    index: &FastMap<&str, &AXNode>,
+    role_of: &FastMap<&str, String>,
+    covering_row_text: &FastMap<&str, &str>,
     start: &str,
     text: &str,
 ) -> bool {
@@ -342,14 +522,20 @@ fn ancestor_renders_text(
         let Some(node) = index.get(parent) else {
             return false;
         };
+        // An ignored node never renders, so a name it carries cannot be the
+        // visible copy a child's text would duplicate.
+        if node.ignored {
+            cur = parent;
+            continue;
+        }
         let prole = role_of.get(parent).map(String::as_str).unwrap_or("");
         // A row-covered cell prints nothing of its own; the row line stands in
         // for it. Ask what that line prints, not what the cell's derived name
         // would have been, or deep text the row line never reached is marked
         // carried and disappears.
         let pname = match covering_row_text.get(parent) {
-            Some(row_line) => row_line.clone(),
-            None => ax_name(node),
+            Some(row_line) => std::borrow::Cow::Borrowed(*row_line),
+            None => ax_name_cow(node),
         };
         // A word, never a substring: `Info` inside `Information` and `120`
         // inside `1200` are different strings to a reader, so removing the
@@ -370,10 +556,10 @@ fn ancestor_renders_text(
 
 /// Whether an ancestor within `depth` levels has a name containing `text`.
 fn ancestor_contains(
-    parent_of: &HashMap<&str, &str>,
-    index: &HashMap<&str, &AXNode>,
-    role_of: &HashMap<&str, String>,
-    covering_row_text: &HashMap<&str, String>,
+    parent_of: &FastMap<&str, &str>,
+    index: &FastMap<&str, &AXNode>,
+    role_of: &FastMap<&str, String>,
+    covering_row_text: &FastMap<&str, &str>,
     start: &str,
     text: &str,
     depth: usize,
@@ -389,12 +575,17 @@ fn ancestor_contains(
         let Some(node) = index.get(parent) else {
             return false;
         };
+        // An ignored ancestor renders nothing: see `ancestor_renders_text`.
+        if node.ignored {
+            cur = parent;
+            continue;
+        }
         let prole = role_of.get(parent).map(String::as_str).unwrap_or("");
         // A row-covered cell prints nothing of its own; see
         // `ancestor_renders_text`.
         let pname = match covering_row_text.get(parent) {
-            Some(row_line) => row_line.clone(),
-            None => ax_name(node),
+            Some(row_line) => std::borrow::Cow::Borrowed(*row_line),
+            None => ax_name_cow(node),
         };
         // Word match and a concatenating carrier: see `ancestor_renders_text`.
         if !pname.is_empty()
@@ -435,7 +626,11 @@ fn ancestor_name_is_rendered(role: &str) -> bool {
 /// `heading` is the opposite case: its name is exactly its children's text
 /// joined, which is why the shallower rule exists at all.
 fn name_is_concatenated_from_children(role: &str) -> bool {
-    NAME_FROM_CHILDREN_ROLES.contains(&role) || derives_name_from_children(role)
+    NAME_FROM_CHILDREN_ROLES.contains(&role)
+        || derives_name_from_children(role)
+        // Firefox exposes an image's alt text as a StaticText child. The
+        // image line already carries those exact words.
+        || role == "image"
 }
 
 /// Roles whose `AXNode.value` is rendered by [`ax_extras`] as `value="..."`.
@@ -456,9 +651,9 @@ fn role_renders_value(role: &str) -> bool {
 /// sets `value` on a contenteditable container's generic node, which is never
 /// printed; treating that as a duplicate dropped the only copy of the text.
 fn ancestor_value_matches(
-    parent_of: &HashMap<&str, &str>,
-    index: &HashMap<&str, &AXNode>,
-    role_of: &HashMap<&str, String>,
+    parent_of: &FastMap<&str, &str>,
+    index: &FastMap<&str, &AXNode>,
+    role_of: &FastMap<&str, String>,
     start: &str,
     text: &str,
     depth: usize,
@@ -474,6 +669,11 @@ fn ancestor_value_matches(
         let Some(node) = index.get(parent) else {
             return false;
         };
+        // An ignored node is never rendered, so its value prints nothing.
+        if node.ignored {
+            cur = parent;
+            continue;
+        }
         let prole = role_of.get(parent).map(String::as_str).unwrap_or("");
         if role_renders_value(prole) {
             if let Some(value) = node.value.as_ref() {
@@ -511,26 +711,46 @@ const DEEP_PART_LIMIT: usize = 6;
 /// children are never affected by this limit.
 const DEEP_VISIT_LIMIT: usize = 64;
 
-/// Collect `derive_name` parts and the `StaticText` node IDs they came from.
-fn derive_name_with_sources<'a>(
+/// Collect the text a node's name is derived from, and where each run came
+/// from.
+///
+/// Descendants that are themselves actionable (a link inside a list item, a
+/// button inside a table cell) are skipped: they are emitted on their own with
+/// an action ID, so including their text here would duplicate it.
+///
+/// Direct `StaticText` children are always kept in full: the compressor
+/// suppresses them as duplicates of this name, so this name is their only
+/// copy (a paragraph whose text runs alternate with many links). The caps
+/// only bound how much deeper descendant text is pulled in.
+///
+/// Hidden `ignored: true` subtrees are skipped. Chromium's `none` wrappers
+/// marked `uninteresting` are different: they are presentational wrappers
+/// whose children are still rendered, so the walk passes through them.
+fn is_transparent_ignored_wrapper(node: &AXNode, role: &str) -> bool {
+    node.ignored
+        && matches!(role, "none" | "presentation")
+        && node
+            .ignored_reasons
+            .as_ref()
+            .is_some_and(|reasons| reasons.iter().any(|reason| reason.name == "uninteresting"))
+}
+
+fn derive_name_parts<'a>(
     node_id: &str,
-    children_of: &HashMap<&str, Vec<&'a str>>,
-    index: &HashMap<&str, &'a AXNode>,
+    children_of: &FastMap<&str, Vec<&'a str>>,
+    index: &FastMap<&str, &'a AXNode>,
+    role_of: &FastMap<&str, String>,
 ) -> (String, Vec<&'a str>) {
     let mut parts: Vec<String> = Vec::with_capacity(4);
     let mut sources: Vec<&'a str> = Vec::with_capacity(4);
     let direct: &[&'a str] = children_of.get(node_id).map(Vec::as_slice).unwrap_or(&[]);
-    // Membership is looked up for every node the walk touches, so it has to
-    // be constant time: a page with many children under one node would
-    // otherwise turn the walk into a quadratic scan.
-    let direct_set: HashSet<&'a str> = direct.iter().copied().collect();
-    let mut stack: Vec<&'a str> = direct.to_vec();
-    stack.reverse();
+    // The stack carries whether a node is a direct child, so the walk needs
+    // no set membership test per node.
+    let mut stack: Vec<(&'a str, bool)> = direct.iter().rev().map(|id| (*id, true)).collect();
     let mut deep_parts: usize = 0;
     let mut deep_visited: usize = 0;
     let mut deep_done = false;
-    while let Some(id) = stack.pop() {
-        let is_direct = direct_set.contains(&id);
+    while let Some((id, is_direct)) = stack.pop() {
         if !is_direct {
             if deep_done {
                 continue;
@@ -542,22 +762,22 @@ fn derive_name_with_sources<'a>(
             }
         }
         let Some(child) = index.get(id) else { continue };
-        if child.ignored {
+        let role = role_of.get(id).map(String::as_str).unwrap_or("");
+        if child.ignored && !is_transparent_ignored_wrapper(child, role) {
             continue;
         }
-        let role = ax_role(child);
-        if ACTIONABLE_ROLES.contains(&role.as_str()) {
+        if ACTIONABLE_ROLES.contains(&role) {
             continue;
         }
         if role == "statictext" {
-            let text = ax_name(child);
+            let text = ax_name_cow(child);
             if !text.is_empty() {
                 if is_direct {
-                    parts.push(text);
+                    parts.push(text.into_owned());
                     sources.push(id);
                 } else if deep_parts < DEEP_PART_LIMIT {
                     deep_parts = deep_parts.saturating_add(1);
-                    parts.push(text);
+                    parts.push(text.into_owned());
                     sources.push(id);
                     if deep_parts >= DEEP_PART_LIMIT {
                         // Deeper text is never used, so the walk stops there
@@ -569,7 +789,7 @@ fn derive_name_with_sources<'a>(
         } else if role != "inlinetextbox" {
             if let Some(kids) = children_of.get(id) {
                 for k in kids.iter().rev() {
-                    stack.push(k);
+                    stack.push((k, false));
                 }
             }
         }
@@ -579,87 +799,73 @@ fn derive_name_with_sources<'a>(
 
 /// Derive a node's text from its descendants (Chromium leaves `name` empty
 /// when the text is owned by child nodes).
-///
-/// Descendants that are themselves actionable (a link inside a list item,
-/// a button inside a table cell) are SKIPPED: they are emitted on their
-/// own with an action ID, so including their text here would duplicate it.
-///
-/// Direct `StaticText` children are always kept in full: the compressor
-/// suppresses them as duplicates of this name, so this name is their only
-/// copy (a paragraph whose text runs alternate with many links). The caps
-/// only bound how much deeper descendant text is pulled in.
 fn derive_name(
     node_id: &str,
-    children_of: &HashMap<&str, Vec<&str>>,
-    index: &HashMap<&str, &AXNode>,
+    children_of: &FastMap<&str, Vec<&str>>,
+    index: &FastMap<&str, &AXNode>,
+    role_of: &FastMap<&str, String>,
 ) -> String {
-    let mut parts: Vec<String> = Vec::with_capacity(4);
-    let direct: &[&str] = children_of.get(node_id).map(Vec::as_slice).unwrap_or(&[]);
-    // Constant time membership: see `derive_name_with_sources`.
-    let direct_set: HashSet<&str> = direct.iter().copied().collect();
-    let mut stack: Vec<&str> = direct.to_vec();
-    stack.reverse();
-    let mut deep_parts: usize = 0;
-    let mut deep_visited: usize = 0;
-    let mut deep_done = false;
-    while let Some(id) = stack.pop() {
-        let is_direct = direct_set.contains(&id);
-        if !is_direct {
-            if deep_done {
-                continue;
-            }
-            deep_visited = deep_visited.saturating_add(1);
-            if deep_visited > DEEP_VISIT_LIMIT {
-                deep_done = true;
-                continue;
-            }
-        }
-        let Some(child) = index.get(id) else { continue };
-        let role = ax_role(child);
-        // An actionable descendant renders itself with an action ID.
-        if ACTIONABLE_ROLES.contains(&role.as_str()) {
-            continue;
-        }
-        if role == "statictext" {
-            let text = ax_name(child);
-            if !text.is_empty() {
-                if is_direct {
-                    parts.push(text);
-                } else if deep_parts < DEEP_PART_LIMIT {
-                    deep_parts = deep_parts.saturating_add(1);
-                    parts.push(text);
-                    if deep_parts >= DEEP_PART_LIMIT {
-                        deep_done = true;
-                    }
-                }
-            }
-        } else if role != "inlinetextbox" {
-            if let Some(kids) = children_of.get(id) {
-                for k in kids.iter().rev() {
-                    stack.push(k);
-                }
-            }
-        }
-    }
-    parts.join(" ").trim().to_string()
+    derive_name_parts(node_id, children_of, index, role_of).0
+}
+
+/// [`derive_name`], also reporting the `StaticText` node IDs it used.
+fn derive_name_with_sources<'a>(
+    node_id: &str,
+    children_of: &FastMap<&str, Vec<&'a str>>,
+    index: &FastMap<&str, &'a AXNode>,
+    role_of: &FastMap<&str, String>,
+) -> (String, Vec<&'a str>) {
+    derive_name_parts(node_id, children_of, index, role_of)
 }
 
 /// Text of a table cell: its accessible name, or the text it owns.
 fn cell_text(
     cell_id: &str,
-    index: &HashMap<&str, &AXNode>,
-    children_of: &HashMap<&str, Vec<&str>>,
+    index: &FastMap<&str, &AXNode>,
+    children_of: &FastMap<&str, Vec<&str>>,
+    role_of: &FastMap<&str, String>,
 ) -> String {
     match index.get(cell_id) {
         Some(node) => {
-            let own = ax_name(node);
+            let own = ax_name_cow(node);
             if own.is_empty() {
-                derive_name(cell_id, children_of, index)
+                derive_name(cell_id, children_of, index, role_of)
             } else {
-                own
+                own.into_owned()
             }
         }
         None => String::new(),
+    }
+}
+
+/// A rendered cell's text and the action references it prints.
+#[derive(Debug, Default)]
+struct RefText {
+    text: String,
+    refs: Vec<InlineActionRef>,
+    sources: Vec<usize>,
+}
+
+impl RefText {
+    fn push_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        self.text.push_str(text);
+    }
+
+    fn push_ref(&mut self, id: u32) {
+        if !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        let offset = self.text.len();
+        self.text.push('[');
+        self.text.push_str(&id.to_string());
+        self.text.push(']');
+        self.refs.push(InlineActionRef { offset, id });
     }
 }
 
@@ -675,12 +881,12 @@ fn cell_text(
 /// text is then used as-is).
 fn cell_text_with_refs(
     cell_id: &str,
-    role_of: &HashMap<&str, String>,
-    index: &HashMap<&str, &AXNode>,
-    children_of: &HashMap<&str, Vec<&str>>,
-    id_of_node: &HashMap<&str, u32>,
-) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
+    role_of: &FastMap<&str, String>,
+    index: &FastMap<&str, &AXNode>,
+    children_of: &FastMap<&str, Vec<&str>>,
+    id_of_node: &FastMap<&str, u32>,
+) -> Option<RefText> {
+    let mut out = RefText::default();
     let mut refs = 0usize;
     collect_refs(
         cell_id,
@@ -688,25 +894,118 @@ fn cell_text_with_refs(
         index,
         children_of,
         id_of_node,
-        &mut parts,
+        &mut out,
         &mut refs,
         0,
     );
     if refs == 0 {
         return None;
     }
-    Some(parts.join(" ").trim().to_string())
+    // An author-given label on the cell (`aria-label`, `title`) is visible
+    // text that nothing else prints: the row line stands in for the covered
+    // cell. A name the browser assembled from the cell's own contents is
+    // already carried by those contents, so only the extra label is added.
+    let own = index
+        .get(cell_id)
+        .map(|node| ax_name_cow(node))
+        .unwrap_or_default();
+    if !own.is_empty() && !cell_name_comes_from_contents(cell_id, &own, role_of, index, children_of)
+    {
+        let mut labelled = RefText::default();
+        labelled.push_text(&own);
+        labelled.text.push(' ');
+        let base = labelled.text.len();
+        for mut reference in out.refs {
+            reference.offset = reference.offset.saturating_add(base);
+            labelled.refs.push(reference);
+        }
+        labelled.text.push_str(&out.text);
+        return Some(labelled);
+    }
+    Some(out)
+}
+
+/// Whether a cell's accessible name is assembled from the text it owns.
+fn cell_name_comes_from_contents(
+    cell_id: &str,
+    own: &str,
+    role_of: &FastMap<&str, String>,
+    index: &FastMap<&str, &AXNode>,
+    children_of: &FastMap<&str, Vec<&str>>,
+) -> bool {
+    let mut content = String::new();
+    let mut budget = 512usize;
+    for kid in children_of.get(cell_id).map(Vec::as_slice).unwrap_or(&[]) {
+        collect_names(
+            kid,
+            role_of,
+            index,
+            children_of,
+            &mut content,
+            0,
+            &mut budget,
+        );
+    }
+    // Every word of the name has to come from the cell's own contents. A
+    // whole-phrase match is too strict: the browser can repeat a word (a
+    // link and its text run), and the phrase then reads differently while
+    // still being the cell's own text.
+    own.split_whitespace()
+        .all(|word| word_contains(&content, word))
+}
+
+/// Collect the accessible names of a subtree, for name-source comparison.
+#[allow(clippy::too_many_arguments)]
+fn collect_names(
+    node_id: &str,
+    role_of: &FastMap<&str, String>,
+    index: &FastMap<&str, &AXNode>,
+    children_of: &FastMap<&str, Vec<&str>>,
+    out: &mut String,
+    depth: usize,
+    budget: &mut usize,
+) {
+    // The wrapper chain between a cell and its text can be deep (the browser
+    // nests a `none` node per layout wrapper), so the walk is bounded by the
+    // number of nodes it may visit, not by depth.
+    if depth > 64 || *budget == 0 {
+        return;
+    }
+    *budget = budget.saturating_sub(1);
+    let role = role_of.get(node_id).map(String::as_str).unwrap_or("");
+    if role == "inlinetextbox" {
+        return;
+    }
+    if let Some(name) = index.get(node_id).map(|node| ax_name_cow(node)) {
+        if !name.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&name);
+        }
+    }
+    for kid in children_of.get(node_id).map(Vec::as_slice).unwrap_or(&[]) {
+        collect_names(
+            kid,
+            role_of,
+            index,
+            children_of,
+            out,
+            depth.saturating_add(1),
+            budget,
+        );
+    }
 }
 
 /// Walk a cell's descendants, collecting text and `[N]` action references.
 #[allow(clippy::too_many_arguments)]
 fn collect_refs(
     node_id: &str,
-    role_of: &HashMap<&str, String>,
-    index: &HashMap<&str, &AXNode>,
-    children_of: &HashMap<&str, Vec<&str>>,
-    id_of_node: &HashMap<&str, u32>,
-    parts: &mut Vec<String>,
+    role_of: &FastMap<&str, String>,
+    index: &FastMap<&str, &AXNode>,
+    children_of: &FastMap<&str, Vec<&str>>,
+    id_of_node: &FastMap<&str, u32>,
+    out: &mut RefText,
     refs: &mut usize,
     depth: usize,
 ) {
@@ -722,8 +1021,25 @@ fn collect_refs(
             continue;
         }
         if ACTIONABLE_ROLES.contains(&role) {
+            let name = index.get(*kid).map(|n| ax_name(n)).unwrap_or_default();
+            // An unnamed link renders no line of its own, so a reference to
+            // it would point at an ID the action map does not carry. Its
+            // subtree is still visible text, so it is walked instead.
+            if role == "link" && name.is_empty() {
+                collect_refs(
+                    kid,
+                    role_of,
+                    index,
+                    children_of,
+                    id_of_node,
+                    out,
+                    refs,
+                    depth.saturating_add(1),
+                );
+                continue;
+            }
             if let Some(id) = id_of_node.get(*kid) {
-                parts.push(format!("[{id}]"));
+                out.push_ref(*id);
                 *refs = refs.saturating_add(1);
             }
             // Do not descend: the link's own label is on its numbered line.
@@ -732,7 +1048,7 @@ fn collect_refs(
         if role == "statictext" {
             let text = index.get(*kid).map(|n| ax_name(n)).unwrap_or_default();
             if !text.is_empty() {
-                parts.push(text);
+                out.push_text(&text);
             }
             continue;
         }
@@ -742,7 +1058,7 @@ fn collect_refs(
             index,
             children_of,
             id_of_node,
-            parts,
+            out,
             refs,
             depth.saturating_add(1),
         );
@@ -755,37 +1071,49 @@ fn collect_refs(
 /// to how a human reads a table. `None` when the row has no cells.
 fn row_text(
     node: &AXNode,
-    role_of: &HashMap<&str, String>,
-    index: &HashMap<&str, &AXNode>,
-    children_of: &HashMap<&str, Vec<&str>>,
-    id_of_node: &HashMap<&str, u32>,
-) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
+    role_of: &FastMap<&str, String>,
+    index: &FastMap<&str, &AXNode>,
+    children_of: &FastMap<&str, Vec<&str>>,
+    id_of_node: &FastMap<&str, u32>,
+) -> Option<(String, Vec<InlineActionRef>)> {
+    let mut out = RefText::default();
     let mut any_cell = false;
     for cid in &node.child_ids {
         let role = role_of.get(cid.as_str()).map(String::as_str).unwrap_or("");
         if !ROW_CELL_ROLES.contains(&role) {
             continue;
         }
+        if any_cell {
+            out.text.push_str(" | ");
+        }
         any_cell = true;
         // Prefer the `[N]` form when the cell holds an action; fall back to
         // the plain text otherwise.
-        let text = cell_text_with_refs(cid.as_str(), role_of, index, children_of, id_of_node)
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| cell_text(cid.as_str(), index, children_of));
-        parts.push(text);
+        match cell_text_with_refs(cid.as_str(), role_of, index, children_of, id_of_node) {
+            Some(cell) => {
+                let base = out.text.len();
+                for mut reference in cell.refs {
+                    reference.offset = reference.offset.saturating_add(base);
+                    out.refs.push(reference);
+                }
+                out.text.push_str(&cell.text);
+            }
+            None => out
+                .text
+                .push_str(&cell_text(cid.as_str(), index, children_of, role_of)),
+        }
     }
     if !any_cell {
         return None;
     }
-    Some(parts.join(" | "))
+    Some((out.text, out.refs))
 }
 
 /// True when a node has a child that carries content (not layout noise).
 ///
 /// `InlineTextBox` is pure layout scaffolding: Chromium gives EVERY
 /// `StaticText` one, so counting it as "has children" would drop all text.
-fn has_meaningful_child(node: &AXNode, role_of: &HashMap<&str, String>) -> bool {
+fn has_meaningful_child(node: &AXNode, role_of: &FastMap<&str, String>) -> bool {
     node.child_ids.iter().any(|cid| {
         let role = role_of.get(cid.as_str()).map(String::as_str).unwrap_or("");
         role != "inlinetextbox" && role != "none"
@@ -804,11 +1132,11 @@ fn has_meaningful_child(node: &AXNode, role_of: &HashMap<&str, String>) -> bool 
 /// unreachable from a root (orphans) are appended in their original order.
 fn document_order<'a>(
     nodes: &'a [AXNode],
-    children_of: &HashMap<&str, Vec<&'a str>>,
-    parent_of: &HashMap<&str, &str>,
+    children_of: &FastMap<&str, Vec<&'a str>>,
+    parent_of: &FastMap<&str, &'a str>,
+    index: &FastMap<&str, &'a AXNode>,
 ) -> Vec<&'a AXNode> {
-    let index: HashMap<&str, &AXNode> = nodes.iter().map(|n| (n.node_id.as_str(), n)).collect();
-    let mut visited: HashSet<&str> = HashSet::with_capacity(nodes.len());
+    let mut visited: FastSet<&str> = fast_set(nodes.len());
     let mut ordered: Vec<&AXNode> = Vec::with_capacity(nodes.len());
 
     // Roots: nodes that are nobody's child.
@@ -926,10 +1254,10 @@ pub fn dedupe_from_value(value: &str) -> Result<bool, String> {
 /// children and one pass is enough.
 fn rendered_depths<'a>(
     ordered: &[&'a AXNode],
-    parent_of: &HashMap<&'a str, &'a str>,
-    emitted: &HashSet<&str>,
-) -> HashMap<&'a str, usize> {
-    let mut base: HashMap<&'a str, usize> = HashMap::with_capacity(ordered.len());
+    parent_of: &FastMap<&'a str, &'a str>,
+    emitted: &FastSet<&str>,
+) -> FastMap<&'a str, usize> {
+    let mut base: FastMap<&'a str, usize> = fast_map(ordered.len());
     for node in ordered {
         let id = node.node_id.as_str();
         let depth = match parent_of.get(id) {
@@ -948,9 +1276,9 @@ fn rendered_depths<'a>(
 /// parent links revisits a node, so the input cannot be a forest.
 fn forest_depths<'a>(
     nodes: &'a [AXNode],
-    parent_of: &HashMap<&'a str, &'a str>,
-) -> Option<HashMap<&'a str, usize>> {
-    let mut depths: HashMap<&str, usize> = HashMap::with_capacity(nodes.len());
+    parent_of: &FastMap<&'a str, &'a str>,
+) -> Option<FastMap<&'a str, usize>> {
+    let mut depths: FastMap<&str, usize> = fast_map(nodes.len());
     let mut path = Vec::new();
     for node in nodes {
         let mut current = node.node_id.as_str();
@@ -992,7 +1320,7 @@ fn role_never_rendered_when_pruned(role: &str) -> bool {
 /// A duplicate is only fatal when at least one colliding node can reach the
 /// output, so a genuinely ambiguous tree still falls back as before.
 fn has_ownership_breaking_duplicate(nodes: &[AXNode], prune: bool) -> bool {
-    let mut rendered_seen: HashMap<&str, bool> = HashMap::with_capacity(nodes.len());
+    let mut rendered_seen: FastMap<&str, bool> = fast_map(nodes.len());
     for node in nodes {
         let rendered = !node.ignored && !(prune && role_never_rendered_when_pruned(&ax_role(node)));
         if let Some(&previous_rendered) = rendered_seen.get(node.node_id.as_str()) {
@@ -1015,6 +1343,7 @@ fn render_unlinked_nodes(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) {
             let role = ax_role(node);
             SemanticNode {
                 action_id: None,
+                inline_refs: Vec::new(),
                 name: ax_name(node),
                 extras: ax_extras(node, &role),
                 level: ax_level(node),

@@ -26,6 +26,7 @@ const PAGE: &str = r##"<!doctype html>
 fn node(id: Option<u32>, role: &str, name: &str, depth: usize) -> SemanticNode {
     SemanticNode {
         action_id: id,
+        inline_refs: Vec::new(),
         role: role.to_string(),
         name: name.to_string(),
         extras: vec![],
@@ -301,6 +302,99 @@ async fn firefox_geometry_matches_the_page_rect() {
     geometry_matches_the_page_rect(BrowserEngine::Firefox).await;
 }
 
+/// A page whose button sits under a transformed ancestor.
+///
+/// The transform is on the parent, which is the case the old measurement
+/// got wrong: it read the box of the button itself and only looked for a
+/// transform on the button.
+const TRANSFORMED: &str = r##"<!doctype html><html><body style="margin:0">
+<div style="position:absolute;left:100px;top:100px;transform:rotate(20deg) scale(1.4);transform-origin:0 0;width:200px;height:120px">
+<button id="spun" style="position:absolute;left:20px;top:30px;width:120px;height:40px">Spun</button>
+</div></body></html>"##;
+
+/// A `data:` url for a page, so a test needs no server.
+fn data_url(html: &str) -> String {
+    let mut out = String::from("data:text/html;charset=utf-8,");
+    for byte in html.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b' '
+            | b'!'
+            | b'('
+            | b')'
+            | b'*'
+            | b'\'' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// A box under a transformed ancestor must describe where the element is
+/// drawn.
+///
+/// The quad is turned by the ancestor's transform, so the box is the
+/// smallest one that holds all four corners. Two corners of the quad would
+/// describe the transformed edges instead, which is not the box a reader or
+/// a click sees.
+#[tokio::test]
+async fn chrome_geometry_follows_a_transformed_ancestor() {
+    if !chrome_available() {
+        return;
+    }
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session
+        .open(&data_url(TRANSFORMED))
+        .await
+        .expect("open the transformed page");
+    session.set_snapshot_options(SnapshotOptions {
+        geometry: true,
+        ..SnapshotOptions::default()
+    });
+    let measured = session.rebuild_tree().await.expect("measured tree");
+    let line = measured
+        .lines()
+        .find(|line| line.contains("Button: \"Spun\""))
+        .unwrap_or_else(|| panic!("the spun button must be in the tree: {measured}"));
+    let (x, y, w, h) = parse_geometry(line).expect("a geometry suffix");
+
+    let reported = session
+        .evaluate("JSON.stringify(document.getElementById('spun').getBoundingClientRect())")
+        .await
+        .expect("rect");
+    let text = reported.as_str().unwrap_or("{}").to_string();
+    let rect: serde_json::Value = serde_json::from_str(&text).expect("rect json");
+    let expect_x = rect.get("x").and_then(|v| v.as_f64()).expect("rect x");
+    let expect_y = rect.get("y").and_then(|v| v.as_f64()).expect("rect y");
+    let expect_w = rect
+        .get("width")
+        .and_then(|v| v.as_f64())
+        .expect("rect width");
+    let expect_h = rect
+        .get("height")
+        .and_then(|v| v.as_f64())
+        .expect("rect height");
+    for (name, measured, expected) in [
+        ("x", x, expect_x),
+        ("y", y, expect_y),
+        ("width", w, expect_w),
+        ("height", h, expect_h),
+    ] {
+        assert!(
+            (measured - expected).abs() <= 1.0,
+            "{name} must agree with the drawn box: {measured} vs {expected} in {line}"
+        );
+    }
+
+    session.shutdown().await;
+}
+
 /// A depth limit on a real page must report what it left out.
 async fn depth_limit_reports_omissions_on_a_page(engine: BrowserEngine) {
     let (url, _stop) = start_server();
@@ -353,4 +447,63 @@ async fn firefox_depth_limit_reports_omissions() {
     }
     let _guard = FIREFOX_SESSION_LOCK.lock().await;
     depth_limit_reports_omissions_on_a_page(BrowserEngine::Firefox).await;
+}
+
+/// A page whose structure changes under a section scope.
+const RENAMED: &str = r##"<!doctype html><html><body>
+<nav><a href="#top">Nav link</a></nav>
+<main><button id="go" onclick="document.querySelector('nav').remove();document.getElementById('out').textContent='action ran'">Go</button><p id="out"></p></main>
+</body></html>"##;
+
+/// A section the action removed answers with the page and a note, not with a
+/// success that carries no tree.
+///
+/// Handles are positional, so the same action also renames every section
+/// after the one it removed. Either way the caller asked for a region of the
+/// page the action produced, and a tree with nothing in it would read as "the
+/// action did nothing".
+#[tokio::test]
+async fn chrome_act_with_a_section_the_action_removed_returns_the_page() {
+    if !chrome_available() {
+        return;
+    }
+    let mut session = launch(BrowserEngine::Chrome).await;
+    session
+        .open(&data_url(RENAMED))
+        .await
+        .expect("open the rename page");
+    // `s1` is the nav, `s2` the main. Removing the nav makes `s2` vanish and
+    // renames main to `s1`.
+    session.set_snapshot_options(SnapshotOptions {
+        section: Some(2),
+        ..SnapshotOptions::default()
+    });
+    let scoped = session.rebuild_tree().await.expect("the scoped tree");
+    assert!(
+        scoped.contains("Go"),
+        "the section holds the button: {scoped}"
+    );
+    let id = scoped
+        .lines()
+        .find_map(|line| {
+            let start = line.find('[')? + 1;
+            let end = line[start..].find(']')? + start;
+            line.contains("Go")
+                .then(|| line[start..end].parse::<u32>().ok())?
+        })
+        .expect("the button carries an action id");
+    let after = session.click(id).await.expect("the click");
+    assert!(
+        after.contains("the whole page"),
+        "a scope the action removed must say so and hand back the page: {after}"
+    );
+    assert!(
+        after.contains("action ran"),
+        "the page the action produced is the tree: {after}"
+    );
+    assert!(
+        !after.contains("nothing is scoped. The action itself ran to completion. The tree above is the whole page.]["),
+        "the note is printed once: {after}"
+    );
+    session.shutdown().await;
 }

@@ -37,7 +37,7 @@ mod commands;
 mod resource_policy;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use flashbrowse_core::SnapshotOptions;
+use flashbrowse_core::{parse_section_handle, SnapshotOptions};
 use std::path::PathBuf;
 
 fn main() -> std::process::ExitCode {
@@ -377,6 +377,11 @@ struct Cli {
     command: Commands,
 }
 
+fn parse_section_arg(value: &str) -> Result<u32, String> {
+    parse_section_handle(value)
+        .ok_or_else(|| format!("invalid section '{value}' (expected s1, s2, ...)"))
+}
+
 /// CLI subcommands.
 #[derive(Debug, Subcommand)]
 enum Commands {
@@ -427,6 +432,15 @@ enum Commands {
         /// how many lines fell outside the scope.
         #[arg(long)]
         target: Option<u32>,
+        /// Render structural sections and headings with exact omission counts.
+        #[arg(long)]
+        outline: bool,
+        /// Return the full tree within this estimated token budget, otherwise an outline.
+        #[arg(long)]
+        auto_outline_tokens: Option<usize>,
+        /// Render only the structural section identified by a handle such as s2.
+        #[arg(long, value_parser = parse_section_arg, conflicts_with = "target")]
+        section: Option<u32>,
         /// Write the tree to this file and print one summary line, instead
         /// of writing the whole tree to stdout.
         #[arg(long)]
@@ -466,6 +480,15 @@ enum Commands {
         /// Text payload for `fill`, key for `press_key`, direction for `scroll`, or file path for `upload`.
         #[arg(long)]
         value: Option<String>,
+        /// Render structural sections and headings with exact omission counts.
+        #[arg(long)]
+        outline: bool,
+        /// Return the full tree within this estimated token budget, otherwise an outline.
+        #[arg(long)]
+        auto_outline_tokens: Option<usize>,
+        /// Render only the structural section identified by a handle such as s2.
+        #[arg(long, value_parser = parse_section_arg)]
+        section: Option<u32>,
     },
     /// Extract Markdown, the compressed AXTree, or the raw CDP AX tree.
     Dump {
@@ -505,6 +528,15 @@ enum Commands {
         /// Render only this action ID and its descendants.
         #[arg(long)]
         target: Option<u32>,
+        /// Render structural sections and headings with exact omission counts.
+        #[arg(long)]
+        outline: bool,
+        /// Return the full tree within this estimated token budget, otherwise an outline.
+        #[arg(long)]
+        auto_outline_tokens: Option<usize>,
+        /// Render only the structural section identified by a handle such as s2.
+        #[arg(long, value_parser = parse_section_arg, conflicts_with = "target")]
+        section: Option<u32>,
         /// Write the payload to this file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -780,6 +812,9 @@ async fn run_cli() -> anyhow::Result<()> {
                 geometry,
                 max_depth,
                 target,
+                outline,
+                auto_outline_tokens,
+                section,
                 out,
             } => {
                 let mut config = base_config;
@@ -791,6 +826,9 @@ async fn run_cli() -> anyhow::Result<()> {
                     max_depth,
                     format: tree_format,
                     target,
+                    outline,
+                    auto_outline_tokens,
+                    section,
                 };
                 commands::open::run(url, session_id, options, out, config).await
             }
@@ -799,15 +837,41 @@ async fn run_cli() -> anyhow::Result<()> {
                 session_id,
                 action,
                 value,
+                outline,
+                auto_outline_tokens,
+                section,
             } => {
                 commands::act::run(
                     session_id,
                     action_id,
                     action,
                     value,
-                    cli.chrome_path,
-                    cli.firefox_path,
-                    engine_explicit.then_some(engine),
+                    commands::act::ActOverrides {
+                        chrome_path: cli.chrome_path.clone(),
+                        firefox_path: cli.firefox_path.clone(),
+                        requested_engine: engine_explicit.then_some(engine),
+                        // The flag carries an environment fallback, and a
+                        // value from it is as explicit as one typed on the
+                        // command line: `open` accepts either, so `act` must
+                        // re-attach with the same one. `flag_was_explicit`
+                        // alone dropped the environment value.
+                        wss_ca_file: (flag_was_explicit(&matches, "wss_ca_file")
+                            || cli.wss_ca_file.is_some())
+                        .then(|| cli.wss_ca_file.clone())
+                        .flatten(),
+                        wss_insecure: (flag_was_explicit(&matches, "wss_insecure")
+                            || env_wss_insecure())
+                        .then_some(true),
+                        stealth_profile: flag_was_explicit(&matches, "stealth_profile")
+                            .then_some(stealth_profile),
+                    },
+                    SnapshotOptions {
+                        outline,
+                        auto_outline_tokens,
+                        section,
+                        format: tree_format,
+                        ..SnapshotOptions::default()
+                    },
                 )
                 .await
             }
@@ -820,6 +884,9 @@ async fn run_cli() -> anyhow::Result<()> {
                 geometry,
                 max_depth,
                 target,
+                outline,
+                auto_outline_tokens,
+                section,
                 out,
             } => {
                 let options = SnapshotOptions {
@@ -827,6 +894,9 @@ async fn run_cli() -> anyhow::Result<()> {
                     max_depth,
                     format: tree_format,
                     target,
+                    outline,
+                    auto_outline_tokens,
+                    section,
                 };
                 commands::dump::run(
                     commands::dump::DumpRequest {
@@ -947,7 +1017,7 @@ fn command_op_name(cmd: &Commands) -> String {
 
 #[cfg(test)]
 mod cli_tests {
-    use super::{build_session_config, Cli};
+    use super::{build_session_config, Cli, Commands};
     use clap::{CommandFactory, FromArgMatches};
 
     /// Parse a command line the way `main` does.
@@ -1020,6 +1090,90 @@ mod cli_tests {
             Some(true),
             "the flag did not reach the session config"
         );
+    }
+
+    #[test]
+    fn outline_flags_work_on_every_tree_returning_command() {
+        for args in [
+            vec![
+                "flashbrowse",
+                "open",
+                "https://example.com",
+                "--outline",
+                "--auto-outline-tokens",
+                "4000",
+                "--section",
+                "s2",
+            ],
+            vec![
+                "flashbrowse",
+                "dump",
+                "https://example.com",
+                "--outline",
+                "--auto-outline-tokens",
+                "4000",
+                "--section",
+                "s2",
+            ],
+            vec![
+                "flashbrowse",
+                "act",
+                "1",
+                "--session-id",
+                "test",
+                "--outline",
+                "--auto-outline-tokens",
+                "4000",
+                "--section",
+                "s2",
+            ],
+        ] {
+            let cli = cli_from(&args);
+            let (outline, budget, section) = match cli.command {
+                Commands::Open {
+                    outline,
+                    auto_outline_tokens,
+                    section,
+                    ..
+                }
+                | Commands::Dump {
+                    outline,
+                    auto_outline_tokens,
+                    section,
+                    ..
+                }
+                | Commands::Act {
+                    outline,
+                    auto_outline_tokens,
+                    section,
+                    ..
+                } => (outline, auto_outline_tokens, section),
+                _ => panic!("wrong command"),
+            };
+            assert!(outline, "{args:?}");
+            assert_eq!(budget, Some(4000), "{args:?}");
+            assert_eq!(section, Some(2), "{args:?}");
+        }
+        assert!(Cli::command()
+            .try_get_matches_from([
+                "flashbrowse",
+                "open",
+                "https://example.com",
+                "--section",
+                "main",
+            ])
+            .is_err());
+        assert!(Cli::command()
+            .try_get_matches_from([
+                "flashbrowse",
+                "open",
+                "https://example.com",
+                "--target",
+                "2",
+                "--section",
+                "s2",
+            ])
+            .is_err());
     }
 
     /// An atomic write publishes the whole file or nothing: a failed write must

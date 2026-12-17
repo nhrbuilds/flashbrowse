@@ -99,6 +99,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
                     "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids), the same as --out on the CLI. A name with a path separator is refused."},
                     "http_auth": {
                         "type": "object",
@@ -135,7 +138,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
-                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
                 },
                 "required": ["action"]
             }
@@ -160,7 +166,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
-                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
                 },
                 "required": ["action", "x", "y"]
             }
@@ -176,6 +185,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
                     "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids). A name with a path separator is refused."}
                 }
             }
@@ -224,7 +236,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
-                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
                 },
                 "required": ["action"]
             }
@@ -254,7 +269,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
-                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
                 },
                 "required": ["action_id", "files"]
             }
@@ -299,7 +317,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
-                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
                 },
                 "required": ["fields"]
             }
@@ -316,7 +337,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
-                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
                 },
                 "required": ["action"]
             }
@@ -331,12 +355,15 @@ pub fn tool_definitions() -> Vec<Value> {
                     "text": {"type": "string", "description": "Wait until this visible text appears"},
                     "selector": {"type": "string", "description": "Wait until this CSS selector matches"},
                     "url": {"type": "string", "description": "Wait until location.href contains this substring"},
-                    "network_idle_ms": {"type": "integer", "minimum": 0, "maximum": 600000, "description": "Wait until network has been idle for this many ms"},
+                    "network_idle_ms": {"type": "integer", "minimum": 0, "maximum": 90000, "description": "Wait until network has been idle for this many ms; at most 90000, which composes with the 120 s outer tools/call budget"},
                     "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "default": 10000, "description": "Max wait duration in ms, at most 30000; a value below 100 is raised to 100"},
                     "geometry": {"type": "boolean", "default": false, "description": "Append a bounding box to every actionable line, in viewport CSS pixels, the same space browser_mouse uses."},
                     "max_depth": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Drop nodes deeper than this level from the tree. The result states how many nodes were omitted."},
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
-                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."}
+                    "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
+                    "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
                 }
             }
         }),
@@ -565,6 +592,18 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
     ]
+}
+
+/// The cached `tools/list` payload.
+///
+/// The definitions are constants of the build, so the payload is built once
+/// and served for every connection instead of rebuilding 25 definition
+/// objects per call.
+pub fn tool_list_payload() -> Value {
+    static PAYLOAD: OnceLock<Value> = OnceLock::new();
+    PAYLOAD
+        .get_or_init(|| serde_json::json!({"tools": tool_definitions()}))
+        .clone()
 }
 
 /// The `inputSchema` of a tool, or an empty object schema for a name no tool
@@ -956,11 +995,28 @@ fn arg_u32(args: &Args, key: &str) -> Result<u32, McpError> {
 /// exactly as it was, byte for byte. A `tree_format` the renderer does not
 /// know is refused here, never silently replaced by the default grammar.
 fn arg_snapshot_options(arguments: &Args) -> Result<SnapshotOptions, McpError> {
+    let target = arg_opt_u32(arguments, "target")?;
+    let section = arg_section(arguments)?;
+    if target.is_some() && section.is_some() {
+        return Err(McpError::InvalidParams(
+            "'target' and 'section' are mutually exclusive".to_string(),
+        ));
+    }
+    let auto_outline_tokens = arg_opt_u64(arguments, "auto_outline_tokens")?
+        .map(|value| {
+            usize::try_from(value).map_err(|_| {
+                McpError::InvalidParams("'auto_outline_tokens' is out of range".to_string())
+            })
+        })
+        .transpose()?;
     Ok(SnapshotOptions {
         geometry: arg_bool(arguments, "geometry")?,
         max_depth: arg_opt_u32(arguments, "max_depth")?,
         format: resolve_format(arg_tree_format(arguments)?, default_tree_format()),
-        target: arg_opt_u32(arguments, "target")?,
+        target,
+        outline: arg_bool(arguments, "outline")?,
+        auto_outline_tokens,
+        section,
     })
 }
 
@@ -978,14 +1034,31 @@ fn resolve_format(explicit: Option<TreeFormat>, server_default: TreeFormat) -> T
 /// did not happen" and does it again, and a form submits twice. `None` means
 /// the scope names an element of the current tree.
 fn refuse_unknown_scope(session: &EngineSession, options: SnapshotOptions) -> Option<ToolResult> {
-    let scope = options.target?;
-    if session.action_map().contains_key(&scope) {
-        return None;
+    if let Some(scope) = options.target {
+        if session.action_map().contains_key(&scope) {
+            return None;
+        }
+        return Some(ToolResult::error(format!(
+            "target [{scope}] is not an action id in the current tree. Nothing was done. \
+             Re-read the tree with browser_snapshot and use an id from it."
+        )));
     }
-    Some(ToolResult::error(format!(
-        "target [{scope}] is not an action id in the current tree. Nothing was done. \
-         Re-read the tree with browser_snapshot and use an id from it."
-    )))
+    if let Some(section) = options.section {
+        // A handle names a region of the tree the caller is looking at. A
+        // fresh session has no tree yet, so there is nothing to check it
+        // against: `browser_open` renders the page it loaded and reports an
+        // unknown handle there, which is what the CLI does with the same
+        // flag. Every other tool runs against a tree, and there a handle that
+        // is not in it is refused before anything moves.
+        if session.last_nodes().is_empty() || session.section_exists(section) {
+            return None;
+        }
+        return Some(ToolResult::error(format!(
+            "section s{section} is not in the current tree. Nothing was done. \
+             Re-read the outline with browser_snapshot and use a handle from it."
+        )));
+    }
+    None
 }
 
 /// Parse an optional non-negative integer that fits in a `u32`.
@@ -1004,6 +1077,17 @@ fn arg_opt_u32(args: &Args, key: &str) -> Result<Option<u32>, McpError> {
             args.name(key)
         ))
     })
+}
+
+fn arg_section(arguments: &Args) -> Result<Option<u32>, McpError> {
+    let Some(value) = arg_opt_string(arguments, "section")? else {
+        return Ok(None);
+    };
+    flashbrowse_core::parse_section_handle(&value)
+        .map(Some)
+        .ok_or_else(|| {
+            McpError::InvalidParams(format!("invalid section '{value}' (expected s1, s2, ...)"))
+        })
 }
 
 /// Parse `tree_format`, failing loudly on a spelling the renderer does not
@@ -1028,6 +1112,12 @@ fn snapshot_report(meta: SnapshotMeta) -> String {
         "geometry_nodes": meta.geometry_nodes,
         "geometry_missing": meta.geometry_missing,
         "omitted_outside_scope": meta.omitted_outside_scope,
+        "target_missing": meta.target_missing,
+        "total_nodes": meta.total_nodes,
+        "total_chars": meta.total_chars,
+        "estimated_tokens": meta.estimated_tokens,
+        "omitted_actionable_nodes": meta.omitted_actionable_nodes,
+        "outline": meta.outline,
     });
     serde_json::to_string(&report).unwrap_or_default()
 }

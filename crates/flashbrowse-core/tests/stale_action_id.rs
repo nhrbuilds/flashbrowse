@@ -126,6 +126,57 @@ async fn a_stale_action_id_does_not_act_on_another_element() {
     session.shutdown().await;
 }
 
+/// A rebuild that fails must leave no action map behind.
+///
+/// The map is rebuilt on every action, so it only ever describes the page
+/// the last rebuild read. A rebuild that cannot read the page used to leave
+/// the previous map in place, and an id from it resolved here and failed
+/// later, somewhere the caller could not connect to the missing tree.
+#[tokio::test]
+async fn a_failed_rebuild_invalidates_the_action_map() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let server = TwoPages::start();
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+    let tree = session.open(&server.url("/a")).await.expect("open page A");
+    let id = first_action_id(&tree).expect("page A must have an action");
+
+    // Close the page out from under the session, so the next rebuild cannot
+    // read a tree.
+    let target_id = flashbrowse_cdp::protocol::target::get_targets(&session.client())
+        .await
+        .expect("Target.getTargets")
+        .target_infos
+        .into_iter()
+        .find(|info| info.kind == "page" && info.url.contains("/a"))
+        .map(|info| info.target_id)
+        .expect("the page target");
+    assert!(
+        flashbrowse_cdp::protocol::target::close_target(&session.client(), &target_id)
+            .await
+            .expect("Target.closeTarget"),
+        "the page target closes"
+    );
+    session
+        .rebuild_tree()
+        .await
+        .expect_err("a rebuild without a page must fail");
+
+    let error = session
+        .click(id)
+        .await
+        .expect_err("an id of a tree that could not be rebuilt must not resolve");
+    assert!(
+        matches!(error, CoreError::ActionNotFound(found) if found == id),
+        "the id must fail as not found, not as a protocol error: {error}"
+    );
+
+    session.shutdown().await;
+}
+
 /// The same document keeps its IDs, so an ID does not go stale on a rebuild.
 #[tokio::test]
 async fn the_same_document_keeps_its_action_ids() {

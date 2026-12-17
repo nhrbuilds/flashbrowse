@@ -67,6 +67,28 @@ pub struct SnapshotOptions {
     /// tree being read, so it is only useful after the page has been seen
     /// once, and the output states how many lines fell outside it.
     pub target: Option<u32>,
+    /// Render structural sections and headings, with exact omission counts.
+    pub outline: bool,
+    /// Render the full tree within this token budget, otherwise its outline.
+    pub auto_outline_tokens: Option<usize>,
+    /// Render the structural section identified by its one-based `sN` handle.
+    pub section: Option<u32>,
+}
+
+/// Parse a structural section handle such as `s2` into its one-based index.
+pub fn parse_section_handle(value: &str) -> Option<u32> {
+    let digits = value.strip_prefix('s')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // `s01` names the same section as `s1` to a human and a different string
+    // to a schema, and the MCP schema refuses it. One value that works on one
+    // surface and fails on the other is the drift this parser exists to stop,
+    // so the leading zero is refused here too.
+    if digits.len() > 1 && digits.starts_with('0') {
+        return None;
+    }
+    digits.parse::<u32>().ok().filter(|section| *section > 0)
 }
 
 impl SnapshotOptions {
@@ -79,6 +101,9 @@ impl SnapshotOptions {
             && self.max_depth.is_none()
             && self.format == TreeFormat::Text
             && self.target.is_none()
+            && !self.outline
+            && self.auto_outline_tokens.is_none()
+            && self.section.is_none()
     }
 }
 
@@ -116,10 +141,20 @@ pub struct SnapshotMeta {
     pub omitted_outside_scope: usize,
     /// True when `target` did not name a node in the current tree.
     pub target_missing: bool,
+    /// Renderable lines in the unscoped full tree.
+    pub total_nodes: usize,
+    /// Characters in the unscoped full tree, including its header.
+    pub total_chars: usize,
+    /// The full tree's estimated token count, `total_chars.div_ceil(4)`.
+    pub estimated_tokens: usize,
+    /// Actionable lines hidden by outline mode or another scope.
+    pub omitted_actionable_nodes: usize,
+    /// True when this payload is an outline rather than the full tree.
+    pub outline: bool,
 }
 #[cfg(test)]
 mod tests {
-    use super::TreeFormat;
+    use super::{parse_section_handle, SnapshotOptions, TreeFormat};
 
     /// The CLI and the MCP server accept exactly the same two names.
     ///
@@ -137,5 +172,22 @@ mod tests {
                 "{rejected:?} must not be accepted on any surface"
             );
         }
+    }
+
+    #[test]
+    fn section_handles_are_strict_and_outline_is_opt_in() {
+        assert_eq!(parse_section_handle("s1"), Some(1));
+        assert_eq!(parse_section_handle("s42"), Some(42));
+        for rejected in [
+            "s0", "s01", "s007", "S1", "s", "s-1", "1", "section1", "s1x",
+        ] {
+            assert_eq!(parse_section_handle(rejected), None, "{rejected}");
+        }
+        assert!(SnapshotOptions::default().is_default());
+        assert!(!SnapshotOptions {
+            outline: true,
+            ..SnapshotOptions::default()
+        }
+        .is_default());
     }
 }

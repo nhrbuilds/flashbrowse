@@ -281,12 +281,14 @@ pub fn describe(marks: &[MarkBox]) -> String {
 /// `role: "name"` shape stays parseable, and length capped.
 fn listing_name(raw: &str) -> String {
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = String::new();
+    let mut out = String::with_capacity(collapsed.len().min(MAX_LISTED_NAME_CHARS));
+    let mut written = 0usize;
     for ch in collapsed.chars() {
-        if out.chars().count() >= MAX_LISTED_NAME_CHARS {
+        if written >= MAX_LISTED_NAME_CHARS {
             break;
         }
         out.push(if ch == '"' { '\'' } else { ch });
+        written = written.saturating_add(1);
     }
     out
 }
@@ -448,13 +450,25 @@ fn draw_outline(
     let inner_top = top.saturating_add(thickness).min(bottom);
     let inner_right = right.saturating_sub(thickness).max(inner_left);
     let inner_bottom = bottom.saturating_sub(thickness).max(inner_top);
-    for y in top..bottom {
+    // Four edge strips, not a scan of the whole box: the border pixels are
+    // the same set, and a large mark no longer costs one test per interior
+    // pixel.
+    for y in top..inner_top {
         for x in left..right {
-            let on_border =
-                x < inner_left || x >= inner_right || y < inner_top || y >= inner_bottom;
-            if on_border {
-                put_pixel(rgba, width, height, x, y, OUTLINE);
-            }
+            put_pixel(rgba, width, height, x, y, OUTLINE);
+        }
+    }
+    for y in inner_bottom..bottom {
+        for x in left..right {
+            put_pixel(rgba, width, height, x, y, OUTLINE);
+        }
+    }
+    for y in inner_top..inner_bottom {
+        for x in left..inner_left {
+            put_pixel(rgba, width, height, x, y, OUTLINE);
+        }
+        for x in inner_right..right {
+            put_pixel(rgba, width, height, x, y, OUTLINE);
         }
     }
 }

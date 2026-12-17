@@ -6,10 +6,10 @@ pub(super) fn compress_full(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) 
     let mut map: ActionMap = HashMap::new();
     let mut next_id = Some(1u32);
 
-    let mut parent_of: HashMap<&str, &str> = HashMap::new();
-    let mut role_of: HashMap<&str, String> = HashMap::with_capacity(nodes.len());
-    let mut children_of: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut index: HashMap<&str, &AXNode> = HashMap::with_capacity(nodes.len());
+    let mut parent_of: FastMap<&str, &str> = fast_map(0);
+    let mut role_of: FastMap<&str, String> = fast_map(nodes.len());
+    let mut children_of: FastMap<&str, Vec<&str>> = fast_map(0);
+    let mut index: FastMap<&str, &AXNode> = fast_map(nodes.len());
     // Full mode renders every non-ignored node including `InlineTextBox`, so it
     // passes `prune: false` and keeps bailing on any visible-node duplicate.
     if has_ownership_breaking_duplicate(nodes, false) {
@@ -30,9 +30,9 @@ pub(super) fn compress_full(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) 
     let Some(depths) = forest_depths(nodes, &parent_of) else {
         return render_unlinked_nodes(nodes);
     };
-    let ordered = document_order(nodes, &children_of, &parent_of);
+    let ordered = document_order(nodes, &children_of, &parent_of, &index);
 
-    let mut id_of_node: HashMap<&str, u32> = HashMap::new();
+    let mut id_of_node: FastMap<&str, u32> = fast_map(0);
     for node in &ordered {
         if node.ignored {
             continue;
@@ -69,7 +69,7 @@ pub(super) fn compress_full(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) 
             .unwrap_or("");
         let mut name = ax_name(node);
         if name.is_empty() && derives_name_from_children(role) {
-            name = derive_name(node.node_id.as_str(), &children_of, &index);
+            name = derive_name(node.node_id.as_str(), &children_of, &index, &role_of);
         }
         let depth = depths
             .get(node.node_id.as_str())
@@ -83,6 +83,7 @@ pub(super) fn compress_full(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) 
                 }
                 out.push(SemanticNode {
                     action_id: Some(id),
+                    inline_refs: Vec::new(),
                     role: role.to_string(),
                     name,
                     extras,
@@ -95,6 +96,7 @@ pub(super) fn compress_full(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) 
         }
         out.push(SemanticNode {
             action_id: None,
+            inline_refs: Vec::new(),
             level: ax_level(node),
             role: role.to_string(),
             name,
@@ -105,7 +107,7 @@ pub(super) fn compress_full(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) 
     }
 
     let rendered = {
-        let emitted: HashSet<&str> = out.iter().map(|n| n.node_id.as_str()).collect();
+        let emitted: FastSet<&str> = out.iter().map(|n| n.node_id.as_str()).collect();
         rendered_depths(&ordered, &parent_of, &emitted)
     };
     for node in out.iter_mut() {

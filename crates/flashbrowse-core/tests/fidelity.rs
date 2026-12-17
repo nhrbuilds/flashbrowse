@@ -160,6 +160,29 @@ fn normalize_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn normalize_rendered(s: &str) -> String {
+    let mut unescaped = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.peek().copied() {
+                Some('n' | 'r' | 't') => {
+                    chars.next();
+                    unescaped.push(' ');
+                    continue;
+                }
+                Some('"' | '\\') => {
+                    unescaped.push(chars.next().unwrap_or(c));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        unescaped.push(c);
+    }
+    normalize_ws(&unescaped)
+}
+
 /// What the renderer is allowed to emit for `name` (truncation included).
 ///
 /// The formatter truncates the raw name; fixtures use single-token long
@@ -270,7 +293,7 @@ impl Snapshot {
             };
             if NAME_BEARING.contains(&self.role(parent)) {
                 if let Some(node) = self.node(parent) {
-                    if name_carries(&name_of(node), text) {
+                    if !node.ignored && name_carries(&normalize_ws(&name_of(node)), text) {
                         return true;
                     }
                 }
@@ -306,9 +329,10 @@ impl Snapshot {
 }
 
 fn text_recall_failures(s: &Snapshot) -> Vec<String> {
+    let normalized_out = normalize_rendered(&s.out);
     s.expected_texts()
         .into_iter()
-        .filter(|(_, text)| !s.out.contains(text))
+        .filter(|(_, text)| !normalized_out.contains(text))
         .map(|(id, text)| format!("visible text missing (node {id}): {text:?}"))
         .collect()
 }
@@ -702,5 +726,16 @@ async fn fidelity_across_fixtures() {
         "{} fidelity failure(s):\n\n{}",
         failures.len(),
         failures.join("\n")
+    );
+}
+
+#[test]
+fn fidelity_oracle_normalizes_rendered_escapes_and_nbsp() {
+    let raw = "Coded and maintained with ❤️\u{a0}by flashbrowse\nnext line";
+    let rendered = r#"Coded and maintained with ❤️ by flashbrowse\nnext line"#;
+    assert_eq!(normalize_ws(raw), normalize_rendered(rendered));
+    assert_eq!(
+        normalize_rendered(r#"Say \"hello\" \\n"#),
+        "Say \"hello\" \\n"
     );
 }

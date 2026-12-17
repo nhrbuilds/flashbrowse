@@ -12,8 +12,6 @@
 //! not in the map any more and acting on it fails with ActionNotFound
 //! instead of writing into a different element.
 
-use std::collections::HashMap;
-
 /// The session ran out of action IDs.
 ///
 /// This is an explicit failure, never a wrap and never a panic: a wrapped ID
@@ -24,6 +22,20 @@ pub enum ActionIdError {
     /// No action ID is left for the session.
     #[error("the session action id space is exhausted")]
     Exhausted,
+}
+
+/// One document's reserved block of session IDs.
+///
+/// `base` is the offset the document's local IDs are shifted by and
+/// `capacity` the number of local IDs the block can absorb. A local ID L of
+/// this document becomes the session ID `base + L`; that stays inside the
+/// block only while `L <= capacity`. Beyond the capacity the IDs would
+/// overlap the block of the next document, so a document that grows past
+/// its block is moved to a fresh one instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockAllocation {
+    base: u32,
+    capacity: u32,
 }
 
 /// The action ID space of one session.
@@ -43,13 +55,17 @@ pub struct ActionIdSpace {
     base: u32,
     /// The number of IDs used before the next block starts.
     next_base: u32,
-    /// The block of every document the session has seen.
+    /// The block of every document the session has seen, oldest first.
     ///
     /// A document that is left and later opened again keeps its block, so
     /// the action IDs of that document still resolve. Without this, a tab
     /// that is switched away from and back would get a new block, and every
     /// ID printed for it would stop working.
-    blocks: HashMap<u64, u32>,
+    ///
+    /// The order is also the eviction order: the current document is always
+    /// the last entry, and the oldest one is dropped first when the session
+    /// has tracked more documents than it keeps blocks for.
+    blocks: Vec<(u64, BlockAllocation)>,
 }
 
 /// The state of the action ID space, as a caller has to remember it.
@@ -68,6 +84,13 @@ pub struct ActionIdSpaceState {
     pub base: u32,
     /// The number of IDs used before the next block starts.
     pub next_base: u32,
+    /// The block of every tracked document, oldest first.
+    ///
+    /// One entry is `(document, base, capacity)`. A record written before
+    /// the field existed simply carries none, and the reader rebuilds the
+    /// single block it can know from `document`, `base` and `next_base`.
+    #[serde(default)]
+    pub blocks: Vec<(u64, u32, u32)>,
 }
 
 impl ActionIdSpace {
@@ -78,7 +101,7 @@ impl ActionIdSpace {
             document_url: None,
             base: 0,
             next_base: 0,
-            blocks: HashMap::new(),
+            blocks: Vec::new(),
         }
     }
 
@@ -89,14 +112,44 @@ impl ActionIdSpace {
             document_url: self.document_url.clone(),
             base: self.base,
             next_base: self.next_base,
+            blocks: self
+                .blocks
+                .iter()
+                .map(|(document, block)| (*document, block.base, block.capacity))
+                .collect(),
         }
     }
 
     /// Restore a space from a remembered state.
+    ///
+    /// A state without a block list (a record written before the blocks were
+    /// persisted) still restores the one block it described: the current
+    /// document, spanning everything below `next_base`.
     pub fn from_state(state: ActionIdSpaceState) -> Self {
-        let mut blocks = HashMap::new();
-        if let Some(document) = state.document {
-            blocks.insert(document, state.base);
+        let mut blocks: Vec<(u64, BlockAllocation)> = state
+            .blocks
+            .into_iter()
+            .map(|(document, base, capacity)| {
+                (
+                    document,
+                    BlockAllocation {
+                        base,
+                        capacity: capacity.max(1),
+                    },
+                )
+            })
+            .collect();
+        if blocks.is_empty() {
+            if let Some(document) = state.document {
+                let capacity = state.next_base.saturating_sub(state.base).max(1);
+                blocks.push((
+                    document,
+                    BlockAllocation {
+                        base: state.base,
+                        capacity,
+                    },
+                ));
+            }
         }
         Self {
             document: state.document,
@@ -113,35 +166,97 @@ impl ActionIdSpace {
     /// every ID the previous documents used. The same document keeps its
     /// block, so an element keeps its number for as long as its document
     /// lives.
-    pub fn offset_for(&mut self, document: u64, url: &str) -> u32 {
+    ///
+    /// `local_ids` is the highest local action ID the tree of this document
+    /// carries. A document that has grown past the capacity its block
+    /// reserved would hand out IDs that overlap the block of the next
+    /// document, so it is moved to a fresh block above everything the
+    /// session has used instead.
+    pub fn offset_for(&mut self, document: u64, url: &str, local_ids: u32) -> u32 {
         if self.same_document(document, url) {
+            let capacity = self
+                .blocks
+                .last()
+                .map(|(_, block)| block.capacity)
+                .unwrap_or(u32::MAX);
+            if local_ids > capacity {
+                // The stale entry is replaced by the fresh block, so the
+                // old extent is forgotten and never handed out again.
+                if let Some(position) = self
+                    .blocks
+                    .iter()
+                    .rposition(|(tracked, _)| *tracked == document)
+                {
+                    self.blocks.remove(position);
+                }
+                return self.allocate_fresh_block(document, url);
+            }
             return self.base;
         }
         // A document the session has seen before keeps the block it had, so
         // the IDs printed for it still resolve when it is opened again.
-        if let Some(&base) = self.blocks.get(&document) {
-            self.document = Some(document);
-            self.document_url = Some(url.to_string());
-            self.base = base;
-            return base;
+        if let Some(position) = self
+            .blocks
+            .iter()
+            .position(|(tracked, _)| *tracked == document)
+        {
+            match self.blocks.get(position).map(|(_, block)| *block) {
+                Some(block) if local_ids <= block.capacity => {
+                    // Touch the entry: the current document is the last one,
+                    // so a recently used block outlives an unused one when
+                    // the session runs out of tracked documents.
+                    let entry = self.blocks.remove(position);
+                    self.blocks.push(entry);
+                    self.document = Some(document);
+                    self.document_url = Some(url.to_string());
+                    self.base = block.base;
+                    return block.base;
+                }
+                // The document grew past the block it had. Its new IDs would
+                // overlap the block of the document after it, so it moves to
+                // a fresh block above everything the session has used. The
+                // IDs it printed before stop resolving, which is the safe
+                // direction: they fail with ActionNotFound instead of
+                // reaching a foreign element.
+                Some(_) => {
+                    let _ = self.blocks.remove(position);
+                    return self.allocate_fresh_block(document, url);
+                }
+                // The position came from this vector, so this cannot happen;
+                // a fresh block is still the safe answer.
+                None => {}
+            }
         }
-        if self.blocks.len() >= MAX_TRACKED_DOCUMENTS {
-            // The session has seen a lot of documents. The blocks of the
-            // oldest ones are dropped, so the memory of a long session
-            // stays bounded. A document that is opened again after this
-            // gets a new block, and its old IDs stop working.
-            self.blocks.clear();
-        }
+        self.evict_oldest_blocks();
+        self.allocate_fresh_block(document, url)
+    }
+
+    /// Reserve a fresh block for `document` above every ID the session used.
+    fn allocate_fresh_block(&mut self, document: u64, url: &str) -> u32 {
         let base = self.next_base;
         // The block reserves at least one ID, so a document that has no
         // actionable element still keeps its own range and two documents
         // never hand out the same ID.
         self.next_base = self.next_base.max(base.saturating_add(1));
-        self.blocks.insert(document, base);
+        self.blocks
+            .push((document, BlockAllocation { base, capacity: 1 }));
         self.document = Some(document);
         self.document_url = Some(url.to_string());
         self.base = base;
         base
+    }
+
+    /// Drop the oldest blocks until a new document can be tracked.
+    ///
+    /// The session remembers the block of every document it has seen, and a
+    /// long session opens thousands of them. The oldest block is dropped
+    /// one at a time, so the documents an agent recently worked with keep
+    /// their IDs; the current document is the last entry and outlives the
+    /// rest.
+    fn evict_oldest_blocks(&mut self) {
+        while self.blocks.len() >= MAX_TRACKED_DOCUMENTS {
+            self.blocks.remove(0);
+        }
     }
 
     /// Whether the given document is the one the current block belongs to.
@@ -178,6 +293,13 @@ impl ActionIdSpace {
         if used > self.next_base {
             self.next_base = used;
         }
+        // The current document's block is the last entry, and it now spans
+        // `count` local IDs. The capacity is what a later revisit compares
+        // the tree against: growth past it moves the document to a fresh
+        // block instead of overlapping the next document's IDs.
+        if let Some((_, block)) = self.blocks.last_mut() {
+            block.capacity = block.capacity.max(count);
+        }
         Ok(())
     }
 }
@@ -200,8 +322,75 @@ pub fn shift_node_ids(
         if let Some(id) = node.action_id.as_mut() {
             *id = id.checked_add(offset).ok_or(ActionIdError::Exhausted)?;
         }
+        shift_inline_refs(node, offset)?;
     }
     Ok(())
+}
+
+/// Shift the `[N]` references embedded in a row's text.
+///
+/// The references are recorded structurally, so a `[1]` the page itself
+/// prints in a cell stays a literal `[1]` while the number this tree handed
+/// out moves with the rest of its document.
+fn shift_inline_refs(
+    node: &mut crate::tree::SemanticNode,
+    offset: u32,
+) -> Result<(), ActionIdError> {
+    use std::fmt::Write as _;
+
+    if node.inline_refs.is_empty() || offset == 0 {
+        return Ok(());
+    }
+    let mut name = String::with_capacity(node.name.len().saturating_add(16));
+    let mut refs = Vec::with_capacity(node.inline_refs.len());
+    let mut cursor = 0usize;
+    for reference in &node.inline_refs {
+        let old_id = reference.id;
+        let new_id = old_id.checked_add(offset).ok_or(ActionIdError::Exhausted)?;
+        // `[`, the digits, and `]`.
+        let width = 2usize.saturating_add(decimal_digits(old_id));
+        let Some(end) = reference.offset.checked_add(width) else {
+            return Ok(());
+        };
+        // The name and the offsets are written together, so a mismatch means
+        // the name was changed by something other than this renderer. Leave
+        // it alone rather than rewrite the wrong characters.
+        let expected = format!("[{old_id}]");
+        if node.name.get(reference.offset..end) != Some(expected.as_str()) {
+            return Ok(());
+        }
+        let Some(prefix) = node.name.get(cursor..reference.offset) else {
+            return Ok(());
+        };
+        name.push_str(prefix);
+        let new_offset = name.len();
+        name.push('[');
+        write!(name, "{new_id}").map_err(|_| ActionIdError::Exhausted)?;
+        name.push(']');
+        refs.push(crate::tree::InlineActionRef {
+            offset: new_offset,
+            id: new_id,
+        });
+        cursor = end;
+    }
+    let Some(rest) = node.name.get(cursor..) else {
+        return Ok(());
+    };
+    name.push_str(rest);
+    node.name = name;
+    node.inline_refs = refs;
+    Ok(())
+}
+
+/// Digits in a decimal action ID (`0` has one).
+fn decimal_digits(id: u32) -> usize {
+    let mut value = id;
+    let mut digits = 1usize;
+    while value >= 10 {
+        value /= 10;
+        digits = digits.saturating_add(1);
+    }
+    digits
 }
 
 /// Shift a compressed tree and its action map onto the session blocks.
@@ -378,55 +567,158 @@ mod tests {
     #[test]
     fn the_first_document_keeps_the_familiar_numbering() {
         let mut space = ActionIdSpace::new();
-        assert_eq!(space.offset_for(7, "https://a/"), 0);
+        assert_eq!(space.offset_for(7, "https://a/", 0), 0);
     }
 
     #[test]
     fn a_second_document_starts_above_the_first() {
         let mut space = ActionIdSpace::new();
-        space.offset_for(7, "https://a/");
+        space.offset_for(7, "https://a/", 0);
         space.commit(3).expect("commit");
-        assert_eq!(space.offset_for(8, "https://b/"), 3);
+        assert_eq!(space.offset_for(8, "https://b/", 0), 3);
     }
 
     #[test]
     fn the_same_document_keeps_its_block() {
         let mut space = ActionIdSpace::new();
-        space.offset_for(7, "https://a/");
+        space.offset_for(7, "https://a/", 0);
         space.commit(3).expect("commit");
-        assert_eq!(space.offset_for(7, "https://a/"), 0);
+        assert_eq!(space.offset_for(7, "https://a/", 3), 0);
     }
 
     #[test]
     fn a_state_survives_a_process_boundary() {
         let mut space = ActionIdSpace::new();
-        space.offset_for(7, "https://a/");
+        space.offset_for(7, "https://a/", 0);
         space.commit(3).expect("commit");
         let state = space.state();
         let mut restored = ActionIdSpace::from_state(state);
-        assert_eq!(restored.offset_for(7, "https://a/"), 0);
+        assert_eq!(restored.offset_for(7, "https://a/", 3), 0);
     }
 
     #[test]
     fn a_restored_space_starts_a_new_document_above_the_old_one() {
         let mut space = ActionIdSpace::new();
-        space.offset_for(7, "https://a/");
+        space.offset_for(7, "https://a/", 0);
         space.commit(3).expect("commit");
         let state = space.state();
         let mut restored = ActionIdSpace::from_state(state);
-        assert_eq!(restored.offset_for(8, "https://b/"), 3);
+        assert_eq!(restored.offset_for(8, "https://b/", 0), 3);
+    }
+
+    #[test]
+    fn a_revisited_document_that_grew_gets_a_fresh_block() {
+        // FLAS-4 Bug 3.2: document A commits 3 IDs, document B takes 4..8,
+        // and a revisit of A that now renders 5 interactive elements used to
+        // shift onto 1..5, colliding with B's 4 and 5. The grown document
+        // has to move above everything the session used instead.
+        let mut space = ActionIdSpace::new();
+        space.offset_for(1, "https://a/", 0);
+        space.commit(3).expect("commit");
+        space.offset_for(2, "https://b/", 0);
+        space.commit(5).expect("commit");
+        assert_eq!(space.offset_for(1, "https://a/", 5), 8);
+        space.commit(5).expect("commit");
+        // The next document starts above the fresh block too.
+        assert_eq!(space.offset_for(3, "https://c/", 0), 13);
+    }
+
+    #[test]
+    fn a_revisited_document_that_still_fits_keeps_its_block() {
+        let mut space = ActionIdSpace::new();
+        space.offset_for(1, "https://a/", 0);
+        space.commit(3).expect("commit");
+        space.offset_for(2, "https://b/", 0);
+        space.commit(5).expect("commit");
+        assert_eq!(space.offset_for(1, "https://a/", 3), 0);
+    }
+
+    #[test]
+    fn a_grown_document_never_overlaps_the_neighbor_ids() {
+        let mut space = ActionIdSpace::new();
+        space.offset_for(1, "https://a/", 0);
+        space.commit(3).expect("commit");
+        space.offset_for(2, "https://b/", 0);
+        space.commit(5).expect("commit");
+        let base = space.offset_for(1, "https://a/", 5);
+        // Document B owns session IDs 4..=8; the grown document A may not
+        // use any of them.
+        for local in 1..=5u32 {
+            let session_id = base + local;
+            assert!(
+                !(4..=8).contains(&session_id),
+                "local {local} shifted to {session_id}, which document B owns"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restored_space_keeps_every_document_block() {
+        // FLAS-4 Bug 3.2, part 2: the block table used to be dropped at the
+        // process boundary, so a tab that was switched away from and back
+        // got a new block and every ID printed for it stopped working.
+        let mut space = ActionIdSpace::new();
+        space.offset_for(1, "https://a/", 0);
+        space.commit(3).expect("commit");
+        space.offset_for(2, "https://b/", 0);
+        space.commit(5).expect("commit");
+        space.offset_for(3, "https://c/", 0);
+        space.commit(2).expect("commit");
+        let mut restored = ActionIdSpace::from_state(space.state());
+        assert_eq!(restored.offset_for(2, "https://b/", 5), 3);
+        assert_eq!(restored.offset_for(1, "https://a/", 3), 0);
+        assert_eq!(restored.offset_for(3, "https://c/", 2), 8);
+    }
+
+    #[test]
+    fn a_state_without_a_block_list_still_restores_the_current_block() {
+        // A record written before the blocks were persisted carries only the
+        // current document. Its extent is everything below next_base.
+        let state = ActionIdSpaceState {
+            document: Some(7),
+            document_url: Some("https://a/".to_string()),
+            base: 0,
+            next_base: 3,
+            blocks: Vec::new(),
+        };
+        let mut restored = ActionIdSpace::from_state(state);
+        assert_eq!(restored.offset_for(7, "https://a/", 3), 0);
+        assert_eq!(restored.offset_for(8, "https://b/", 0), 3);
+    }
+
+    #[test]
+    fn eviction_drops_the_oldest_block_first() {
+        // FLAS-4 Bug 3.2, part 3: the block table used to be cleared all at
+        // once at the document cap, evicting recently active tabs too.
+        let mut space = ActionIdSpace::new();
+        for document in 0..MAX_TRACKED_DOCUMENTS as u64 {
+            space.offset_for(document, "https://x/", 1);
+            space.commit(1).expect("commit");
+        }
+        // Touch the first document so it is the most recently used one.
+        space.offset_for(0, "https://x/", 1);
+        space.offset_for(MAX_TRACKED_DOCUMENTS as u64, "https://x/", 0);
+        space.commit(1).expect("commit");
+        // The recently used block survived; the oldest one did not.
+        assert_eq!(space.offset_for(0, "https://x/", 1), 0);
+        assert_eq!(
+            space.offset_for(1, "https://x/", 1) + 1,
+            space.next_base,
+            "an evicted document gets a fresh block above the current one"
+        );
+        assert_eq!(space.blocks.len(), MAX_TRACKED_DOCUMENTS);
     }
 
     #[test]
     fn a_fallback_document_keeps_its_block_across_a_process_boundary() {
         let mut space = ActionIdSpace::new();
         let key = fallback_key("https://a/");
-        space.offset_for(key, "https://a/");
+        space.offset_for(key, "https://a/", 0);
         space.commit(3).expect("commit");
         let state = space.state();
         let mut restored = ActionIdSpace::from_state(state);
         assert_eq!(
-            restored.offset_for(fallback_key("https://a/"), "https://a/"),
+            restored.offset_for(fallback_key("https://a/"), "https://a/", 3),
             0
         );
     }
@@ -434,10 +726,10 @@ mod tests {
     #[test]
     fn a_fallback_document_of_another_url_gets_its_own_block() {
         let mut space = ActionIdSpace::new();
-        space.offset_for(fallback_key("https://a/"), "https://a/");
+        space.offset_for(fallback_key("https://a/"), "https://a/", 0);
         space.commit(3).expect("commit");
         assert_eq!(
-            space.offset_for(fallback_key("https://b/"), "https://b/"),
+            space.offset_for(fallback_key("https://b/"), "https://b/", 0),
             3
         );
     }

@@ -127,6 +127,7 @@ mod tests {
     fn node(id: Option<u32>, role: &str, name: &str) -> SemanticNode {
         SemanticNode {
             action_id: id,
+            inline_refs: Vec::new(),
             role: role.to_string(),
             name: name.to_string(),
             extras: vec![],

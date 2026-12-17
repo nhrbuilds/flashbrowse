@@ -4,6 +4,7 @@ pub mod action_ids;
 pub mod compressor;
 pub mod formatter;
 pub mod node;
+pub(crate) mod outline;
 pub mod search;
 pub mod snapshot;
 
@@ -19,8 +20,9 @@ pub use formatter::{
     parse_compact_header, render, render_nested, render_nested_with_options, render_with_options,
     unescape_name, RenderedTree,
 };
-pub use node::{ActionMap, SemanticNode};
+pub use node::{ActionMap, InlineActionRef, SemanticNode};
 pub use search::{search_tree, InvalidPattern, SearchHit, SearchOptions, SearchResults};
 pub use snapshot::{
-    GeometryMap, NodeBox, SnapshotMeta, SnapshotOptions, TreeFormat, MAX_GEOMETRY_BOXES,
+    parse_section_handle, GeometryMap, NodeBox, SnapshotMeta, SnapshotOptions, TreeFormat,
+    MAX_GEOMETRY_BOXES,
 };

@@ -10,6 +10,7 @@ use flashbrowse_core::tree::{render, render_with_options, SemanticNode, Snapshot
 fn node(action_id: Option<u32>, role: &str, name: &str) -> SemanticNode {
     SemanticNode {
         action_id,
+        inline_refs: Vec::new(),
         role: role.to_string(),
         name: name.to_string(),
         extras: Vec::new(),

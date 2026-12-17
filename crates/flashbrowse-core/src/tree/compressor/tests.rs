@@ -688,12 +688,21 @@ fn a_repeated_name_word_is_collapsed() {
 }
 
 #[test]
-fn a_repeated_phrase_is_collapsed_too() {
-    // A name that repeats a whole phrase carries the phrase twice, so the
-    // second copy is the duplicate.
+fn a_repeated_phrase_outside_a_date_part_is_page_text() {
+    // Only a date input's parts repeat themselves. "New York New York" and a
+    // button labelled "Save changes Save changes" are the page's own words,
+    // and halving them loses text.
     let label = node("1", "button", "Save changes Save changes", Some(10));
     let (out, _map) = compress(&[label]);
-    assert_eq!(out[0].name, "Save changes");
+    assert_eq!(out[0].name, "Save changes Save changes");
+
+    let place = node("1", "statictext", "New York New York", None);
+    let (out, _map) = compress(&[place]);
+    assert_eq!(out[0].name, "New York New York");
+
+    let year = node("1", "statictext", "2026 2026", None);
+    let (out, _map) = compress(&[year]);
+    assert_eq!(out[0].name, "2026 2026");
 }
 
 #[test]
@@ -857,4 +866,486 @@ fn a_named_paragraph_keeps_the_text_inside_it() {
         1,
         "a paragraph whose name is its own text is still printed once: {lines:?}"
     );
+}
+
+fn ignored(mut n: AXNode) -> AXNode {
+    n.ignored = true;
+    n
+}
+
+fn with_string_property(mut n: AXNode, name: &str, value: &str) -> AXNode {
+    let prop = AXProperty {
+        name: name.to_string(),
+        value: Some(val(value)),
+    };
+    n.properties.get_or_insert_with(Vec::new).push(prop);
+    n
+}
+
+fn with_value(mut n: AXNode, value: &str) -> AXNode {
+    n.value = Some(val(value));
+    n
+}
+
+/// A row prints each actionable cell as `[N]`. The number belongs to the
+/// document's block, so shifting the tree must move it; a literal `[1]` the
+/// page prints is not a reference and must not move.
+#[test]
+fn a_row_reference_is_shifted_but_literal_cell_text_is_not() {
+    use crate::tree::action_ids::shift_action_ids;
+
+    let nodes = vec![
+        with_children(node("1", "table", "", None), &["2"]),
+        with_children(node("2", "row", "", None), &["3", "4"]),
+        with_children(node("3", "cell", "Ana", None), &["5"]),
+        node("5", "link", "Ana", Some(42)),
+        node("4", "cell", "Joined [1]", None),
+    ];
+    let (mut out, mut map) = compress(&nodes);
+    let row = out
+        .iter()
+        .find(|n| n.role == "row")
+        .expect("the row is rendered");
+    assert_eq!(row.name, "[1] | Joined [1]", "{row:?}");
+    assert_eq!(
+        row.inline_refs,
+        vec![crate::tree::InlineActionRef { offset: 0, id: 1 }],
+        "the reference is recorded structurally"
+    );
+
+    shift_action_ids(&mut out, &mut map, 100).expect("shift");
+    let row = out
+        .iter()
+        .find(|n| n.role == "row")
+        .expect("the row is rendered");
+    assert_eq!(row.name, "[101] | Joined [1]", "{row:?}");
+    assert_eq!(
+        row.inline_refs,
+        vec![crate::tree::InlineActionRef { offset: 0, id: 101 }]
+    );
+    let link = out
+        .iter()
+        .find(|n| n.role == "link")
+        .expect("the link is rendered");
+    assert_eq!(link.action_id, Some(101));
+    assert_eq!(map.get(&101), Some(&42));
+    assert!(!map.contains_key(&1));
+}
+
+/// A contenteditable host is a control an agent types into; Chromium reports
+/// it as a `generic` node, so a role-only check left it unaddressable.
+#[test]
+fn a_contenteditable_div_is_an_addressable_textbox() {
+    let host = with_string_property(
+        with_children(node("1", "generic", "", Some(10)), &["2"]),
+        "editable",
+        "richtext",
+    );
+    let text = node("2", "statictext", "Draft notes", None);
+    let (out, map) = compress(&[host, text]);
+
+    let textbox = out
+        .iter()
+        .find(|n| n.role == "textbox")
+        .unwrap_or_else(|| panic!("the editable host is a textbox: {out:?}"));
+    assert_eq!(textbox.action_id, Some(1));
+    assert_eq!(textbox.name, "Draft notes");
+    assert_eq!(map.len(), 1);
+    assert_eq!(
+        out.iter().filter(|n| n.name == "Draft notes").count(),
+        1,
+        "the host's own text child must not print twice: {out:?}"
+    );
+}
+
+/// A long `<textarea>` value is visible text: its child text is suppressed as
+/// a duplicate of `value="..."`, so cutting the value at 80 characters loses
+/// the tail. Control characters are escaped once, not twice.
+#[test]
+fn a_long_control_value_is_rendered_in_full_and_escaped_once() {
+    use crate::tree::formatter::render;
+
+    let long = format!("line one\nline two TAIL {}", "x".repeat(160));
+    let control = with_value(
+        with_children(node("1", "textbox", "Notes", Some(5)), &["2"]),
+        &long,
+    );
+    let child = node("2", "statictext", &long, None);
+    let (out, _map) = compress(&[control, child]);
+    let rendered = render("T", "u", &out);
+
+    assert!(rendered.contains("TAIL"), "{rendered}");
+    assert!(
+        rendered.contains("line one\\nline two"),
+        "a newline is escaped once: {rendered}"
+    );
+    assert!(
+        !rendered.contains("\\\\n"),
+        "a value must not be escaped twice: {rendered}"
+    );
+    assert!(
+        rendered.contains(&"x".repeat(160)),
+        "the whole value is rendered: {rendered}"
+    );
+    assert_eq!(
+        rendered.matches("line one").count(),
+        1,
+        "the child text is a duplicate of the value: {rendered}"
+    );
+}
+
+/// Text under an `ignored: true` node is hidden; a derived name must not pull
+/// it into a visible line.
+#[test]
+fn a_derived_name_skips_ignored_descendant_text() {
+    let nodes = vec![
+        with_children(node("1", "paragraph", "", None), &["2", "3"]),
+        ignored(node("2", "statictext", "SECRET_ARIA_HIDDEN", None)),
+        node("3", "statictext", "Visible", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    let names: Vec<&str> = out.iter().map(|n| n.name.as_str()).collect();
+    assert!(names.iter().any(|n| n.contains("Visible")), "{names:?}");
+    assert!(
+        names.iter().all(|n| !n.contains("SECRET_ARIA_HIDDEN")),
+        "hidden text leaked into a visible name: {names:?}"
+    );
+}
+
+#[test]
+fn a_derived_name_reads_through_an_uninteresting_presentational_wrapper() {
+    use flashbrowse_cdp::protocol::accessibility::AXIgnoredReason;
+
+    let mut wrapper = ignored(node("2", "none", "", None));
+    wrapper.ignored_reasons = Some(vec![AXIgnoredReason {
+        name: "uninteresting".to_string(),
+        value: None,
+    }]);
+    let nodes = vec![
+        with_children(node("1", "listitem", "", None), &["2"]),
+        with_children(wrapper, &["3"]),
+        node("3", "statictext", "Visible", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    assert!(
+        out.iter()
+            .any(|n| n.role == "listitem" && n.name == "Visible"),
+        "the visible child was not folded into its list item: {out:?}"
+    );
+    assert_eq!(out.iter().filter(|n| n.name == "Visible").count(), 1);
+}
+
+#[test]
+fn firefox_alt_text_is_not_repeated_below_its_image() {
+    let nodes = vec![
+        with_children(node("1", "image", "Badge", None), &["2"]),
+        node("2", "statictext", "Badge", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0].role, "image");
+}
+
+/// A short word shared with a container's `aria-label` is a coincidence, not
+/// a duplicate: a labelled `<dialog>` still shows its own text.
+#[test]
+fn a_labelled_dialog_keeps_its_own_text() {
+    let nodes = vec![
+        with_children(node("1", "dialog", "Step 1 of 3", None), &["2", "3"]),
+        node("2", "statictext", "1", None),
+        node("3", "statictext", "item remaining", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    let names: Vec<&str> = out.iter().map(|n| n.name.as_str()).collect();
+    assert!(
+        names.contains(&"1"),
+        "the cell text is not a duplicate: {names:?}"
+    );
+    assert!(names.contains(&"item remaining"), "{names:?}");
+    assert!(names.contains(&"Step 1 of 3"), "{names:?}");
+}
+
+/// An ignored name-bearing ancestor is never rendered, so its name cannot
+/// stand in for a child's text.
+#[test]
+fn text_under_an_ignored_name_bearing_ancestor_survives() {
+    let nodes = vec![
+        with_children(
+            ignored(node("1", "paragraph", "Important note", None)),
+            &["2"],
+        ),
+        node("2", "statictext", "Important note", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    assert!(
+        out.iter().any(|n| n.name.contains("Important note")),
+        "the only copy of the text was dropped: {out:?}"
+    );
+}
+
+/// A cell's own `aria-label` is visible text even when the cell also holds a
+/// link, and the link's reference still points at its numbered line.
+#[test]
+fn a_cell_label_survives_next_to_a_link() {
+    let nodes = vec![
+        with_children(node("1", "table", "", None), &["2"]),
+        with_children(node("2", "row", "", None), &["3"]),
+        with_children(node("3", "cell", "Primary Contact", None), &["4"]),
+        node("4", "link", "Edit", Some(42)),
+    ];
+    let (out, map) = compress(&nodes);
+    let row = out.iter().find(|n| n.role == "row").expect("row");
+    assert!(row.name.contains("Primary Contact"), "{row:?}");
+    assert!(row.name.contains("[1]"), "{row:?}");
+    assert_eq!(map.get(&1), Some(&42));
+}
+
+/// An unnamed link renders no line of its own, so a table row must not
+/// reference it: the reference would resolve to nothing.
+#[test]
+fn a_row_does_not_reference_an_unnamed_link() {
+    let nodes = vec![
+        with_children(node("1", "table", "", None), &["2"]),
+        with_children(node("2", "row", "", None), &["3"]),
+        with_children(node("3", "cell", "", None), &["4", "5"]),
+        node("4", "link", "", Some(42)),
+        node("5", "statictext", "Ready", None),
+    ];
+    let (out, map) = compress(&nodes);
+    let row = out.iter().find(|n| n.role == "row").expect("row");
+    assert!(!row.name.contains("[1]"), "{row:?}");
+    assert!(row.name.contains("Ready"), "{row:?}");
+    assert!(map.is_empty(), "no action id is handed out: {map:?}");
+}
+
+/// A clickable image is a target, not decoration: it must be emitted with its
+/// action id instead of being pruned as a duplicate of an ancestor's name.
+#[test]
+fn a_clickable_image_is_not_pruned_as_decoration() {
+    let image = with_string_property(node("2", "image", "Logo", Some(99)), "clickable", "true");
+    let clickable = {
+        let mut prop = AXProperty {
+            name: "clickable".to_string(),
+            value: Some(AXValue {
+                type_: Some("boolean".to_string()),
+                value: Some(serde_json::Value::Bool(true)),
+            }),
+        };
+        let mut image = image;
+        image
+            .properties
+            .get_or_insert_with(Vec::new)
+            .push(AXProperty {
+                name: std::mem::take(&mut prop.name),
+                value: prop.value.take(),
+            });
+        image
+    };
+    let nodes = vec![
+        with_children(node("1", "listitem", "Logo", None), &["2"]),
+        clickable,
+    ];
+    let (out, map) = compress(&nodes);
+    let emitted = out
+        .iter()
+        .find(|n| n.role == "image")
+        .unwrap_or_else(|| panic!("the clickable image is emitted: {out:?}"));
+    assert_eq!(emitted.action_id, Some(1));
+    assert_eq!(map.get(&1), Some(&99));
+}
+
+#[test]
+fn a_cell_named_from_its_own_contents_does_not_repeat_them() {
+    let nodes = vec![
+        with_children(node("1", "grid", "", None), &["2"]),
+        with_children(node("2", "row", "", None), &["3", "6"]),
+        with_children(
+            node("3", "gridcell", "Ana Team lead since 2019", None),
+            &["4", "7"],
+        ),
+        with_children(node("4", "link", "Ana", Some(42)), &["5"]),
+        node("5", "statictext", "Ana", None),
+        node("6", "gridcell", "x", None),
+        // The browser nests one `none` wrapper per layout div; the label
+        // still belongs to the cell even when it sits ten levels down.
+        with_children(node("7", "generic", "", None), &["8"]),
+        with_children(node("8", "none", "", None), &["9"]),
+        with_children(node("9", "none", "", None), &["10"]),
+        with_children(node("10", "none", "", None), &["11"]),
+        with_children(node("11", "none", "", None), &["12"]),
+        with_children(node("12", "none", "", None), &["13"]),
+        node("13", "statictext", "Team lead since 2019", None),
+    ];
+    let (out, _map) = compress(&nodes);
+    let row = out.iter().find(|n| n.role == "row").expect("row");
+    assert_eq!(row.name, "[1] Team lead since 2019 | x", "{row:?}");
+}
+
+/// Every `[N]` a row prints must name a line that exists, and every action id
+/// the map carries must be rendered by some line: a reference an agent cannot
+/// follow is worse than no reference.
+#[test]
+fn row_references_and_the_action_map_agree_with_the_rendered_lines() {
+    let nodes = vec![
+        with_children(node("1", "table", "", None), &["2", "7"]),
+        with_children(node("2", "row", "", None), &["3", "5"]),
+        with_children(node("3", "cell", "", None), &["4"]),
+        node("4", "link", "Ana", Some(42)),
+        with_children(node("5", "cell", "", None), &["6"]),
+        node("6", "link", "", Some(43)),
+        with_children(node("7", "row", "", None), &["8"]),
+        with_children(node("8", "cell", "", None), &["9"]),
+        node("9", "button", "Pay", Some(44)),
+    ];
+    let (out, map) = compress(&nodes);
+
+    let rendered_ids: std::collections::HashSet<u32> =
+        out.iter().filter_map(|n| n.action_id).collect();
+    assert_eq!(
+        rendered_ids,
+        map.keys()
+            .copied()
+            .collect::<std::collections::HashSet<_>>(),
+        "the action map and the rendered lines must describe the same controls"
+    );
+    for node in out.iter().filter(|n| n.role == "row") {
+        for reference in &node.inline_refs {
+            assert!(
+                rendered_ids.contains(&reference.id),
+                "row {:?} references [{}] but no line carries it",
+                node.name,
+                reference.id
+            );
+        }
+    }
+    assert_eq!(
+        out.iter()
+            .filter(|n| n.role == "row")
+            .flat_map(|n| n.inline_refs.iter())
+            .count(),
+        2,
+        "the named link and the button are referenced; the unnamed link is not: {out:?}"
+    );
+    assert!(
+        !map.values().any(|backend| *backend == 43),
+        "the unnamed link must not stay in the action map: {map:?}"
+    );
+}
+
+/// The dense path and the sparse path must render the same tree.
+///
+/// Only one of the two runs for a given page, so the corpus can never see a
+/// difference between them. This test runs both on the same input, which is
+/// the only way a divergence shows up as a failure instead of as a page that
+/// happens to pick the other path.
+#[test]
+fn the_dense_and_sparse_paths_render_the_same_tree() {
+    let shapes: Vec<(&str, Vec<AXNode>)> = vec![
+        (
+            "a table whose cells carry text, a literal reference and a link",
+            vec![
+                with_children(node("1", "table", "", None), &["2"]),
+                with_children(node("2", "row", "", None), &["3", "4"]),
+                with_children(node("3", "cell", "", None), &["5", "6"]),
+                node("5", "statictext", "lit [1]", None),
+                node("6", "statictext", "x", None),
+                node("4", "statictext", "note", None),
+            ],
+        ),
+        (
+            "a cell whose text child is hidden",
+            vec![
+                with_children(node("1", "table", "", None), &["2"]),
+                with_children(node("2", "row", "", None), &["3"]),
+                with_children(node("3", "cell", "", None), &["4", "5"]),
+                ignored(node("4", "statictext", "SECRET-HIDDEN", None)),
+                node("5", "statictext", "shown", None),
+            ],
+        ),
+        (
+            "a form with a value, a checkbox and a button",
+            vec![
+                with_children(node("1", "form", "", None), &["2", "3", "4"]),
+                with_value(node("2", "textbox", "Name", Some(1)), "Ada"),
+                ignored(node("5", "statictext", "Name", None)),
+                with_children(node("3", "checkbox", "Subscribe", Some(2)), &[]),
+                node("4", "button", "Save", Some(3)),
+            ],
+        ),
+        (
+            "a list with a nested list and a heading",
+            vec![
+                with_children(node("1", "list", "", None), &["2", "3"]),
+                with_children(node("2", "listitem", "", None), &["4", "5"]),
+                node("4", "statictext", "First", None),
+                with_children(node("5", "list", "", None), &["6"]),
+                with_children(node("6", "listitem", "", None), &["7"]),
+                node("7", "statictext", "Nested", None),
+                with_children(node("3", "heading", "Title", None), &["8"]),
+                node("8", "statictext", "Title", None),
+            ],
+        ),
+    ];
+    for (name, nodes) in shapes {
+        let sparse = super::pruned::compress_pruned_sparse(&nodes, true);
+        if let Some((dense_nodes, dense_map)) = super::pruned_dense::compress_dense(&nodes, true) {
+            assert_eq!(dense_nodes, sparse.0, "the two paths disagree on {name}");
+            assert_eq!(dense_map, sparse.1, "the two paths disagree on {name}");
+        }
+        assert_eq!(
+            super::pruned::compress_pruned(&nodes, true),
+            sparse,
+            "the shared entry point must equal the sparse answer on {name}"
+        );
+    }
+    let hidden = vec![
+        with_children(node("1", "table", "", None), &["2"]),
+        with_children(node("2", "row", "", None), &["3"]),
+        with_children(node("3", "cell", "", None), &["4", "5"]),
+        ignored(node("4", "statictext", "SECRET-HIDDEN", None)),
+        node("5", "statictext", "shown", None),
+    ];
+    let (rendered, _) = super::pruned::compress_pruned(&hidden, true);
+    assert!(
+        rendered.iter().all(|n| !n.name.contains("SECRET-HIDDEN")),
+        "hidden text must not reach a row line: {rendered:?}"
+    );
+    assert!(
+        rendered.iter().any(|n| n.name.contains("shown")),
+        "the visible cell text must survive: {rendered:?}"
+    );
+}
+
+/// A graph the dense index cannot represent falls back to the sparse path.
+///
+/// The module indexes its own arrays without bounds checks, so the constructor
+/// is what makes that sound: an input it cannot index must return `None`
+/// rather than a tree with a guessed position in it.
+#[test]
+fn a_malformed_graph_falls_back() {
+    let missing_child = vec![with_children(node("1", "table", "", None), &["nope"])];
+    assert!(
+        super::pruned_dense::compress_dense(&missing_child, true).is_none(),
+        "a child id with no node must not be indexed"
+    );
+    let duplicate_ids = vec![
+        node("1", "button", "one", Some(1)),
+        node("1", "button", "two", Some(2)),
+    ];
+    assert!(
+        super::pruned_dense::compress_dense(&duplicate_ids, true).is_none(),
+        "two nodes with one id must not be indexed"
+    );
+    let cyclic = vec![with_children(node("1", "group", "", None), &["1"])];
+    assert!(
+        super::pruned_dense::compress_dense(&cyclic, true).is_none(),
+        "a cycle must not be indexed"
+    );
+    for nodes in [missing_child, duplicate_ids, cyclic] {
+        assert_eq!(
+            super::pruned::compress_pruned(&nodes, true),
+            super::pruned::compress_pruned_sparse(&nodes, true),
+            "a graph the dense path refuses must render exactly as the sparse path does"
+        );
+    }
 }
