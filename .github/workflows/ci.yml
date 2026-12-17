@@ -4,9 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+  # `cargo audit` reads an advisory database that changes on a schedule, not
+  # on a push, so its job runs here and on a manual dispatch. Every other job
+  # is gated off a scheduled run (see its `if`), so a nightly run pays for one
+  # advisory check rather than three test legs and three soaks.
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The event name is part of the group on purpose. A scheduled run and a
+  # push to `main` both resolve to `refs/heads/main`, so sharing a group let
+  # the 06:00 UTC advisory run cancel an in-flight main run and then skip
+  # every job but its own, leaving that commit with no test evidence at all.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -19,9 +30,36 @@ env:
   FLASHBROWSE_REQUIRE_TEST_DEPS: "1"
 
 jobs:
+  fmt:
+    # A scheduled run is the advisory check only; see the `audit` job.
+    if: github.event_name != 'schedule'
+    # A formatting failure is a pure text comparison with no platform
+    # dimension: `cargo fmt --check` produces the same verdict on every host.
+    # Hoisting it out of the matrix reports it in seconds instead of after
+    # three runners installed a toolchain, restored a cache and provisioned a
+    # browser. Clippy stays on all three operating systems: it lints the code
+    # as compiled for the host, and this workspace has real per-platform code.
+    name: fmt
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+      - run: node --test scripts/gates.test.mjs
+
   build-test:
     name: build + test (${{ matrix.os }})
-    timeout-minutes: 45
+    # A scheduled run is the advisory check only; see the `audit` job.
+    if: github.event_name != 'schedule'
+    needs: fmt
+    # 150, not 75: the Windows leg now runs its tests one at a time (see
+    # RUST_TEST_THREADS below), which roughly doubles its wall clock, and the
+    # job still provisions the full Chrome for the out-of-process step. The
+    # cap still bounds a hang well below the hosted runner's six hour limit.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -30,13 +68,28 @@ jobs:
     env:
       FLASHBROWSE_PREFER_MANAGED: ${{ matrix.os != 'ubuntu-latest' && '1' || '0' }}
       FLASHBROWSE_REQUIRE_FIREFOX: "1"
+      # Multiplies every deadline a session sets (one RPC, the
+      # control-endpoint handshake, and the stable-tree wait) and nothing
+      # else: the assertions are identical and only the wait grows. These
+      # runners have two cores, where a suite that finishes in seconds on an
+      # idle machine loses a 15s handshake to process start-up. The default of
+      # 1 is the production behaviour, so this is a CI setting only.
+      #
+      # It is job-level on purpose. As a per-step setting it was missed on the
+      # out-of-process iframe step, which then ran the production 15s
+      # stable-tree deadline on the slowest runner and failed a real
+      # assertion; a scale each step has to remember is the defect.
+      FLASHBROWSE_TEST_TIMEOUT_SCALE: "4"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
+        with:
+          # A red leg keeps its compiled dependencies, so the fix that turns it
+          # green pays for one incremental build instead of a cold one.
+          cache-on-failure: true
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
       # --- font provisioning --------------------------------------------
@@ -153,10 +206,6 @@ jobs:
           name: doctor-report
           path: ${{ runner.temp }}/doctor.json
 
-      - run: cargo test --workspace -- --nocapture
-        env:
-          FIREFOX_PATH: ${{ steps.firefox.outputs.firefox-path }}
-
       # --- out-of-process iframe assertions (full Chrome) ------------------
       # The managed browser flashbrowse installs is chrome-headless-shell, which
       # has no renderer process separation, so there a cross-site frame stays
@@ -165,8 +214,10 @@ jobs:
       # tests/oopif.rs cannot hold. The Ubuntu leg runs the full system Chrome
       # and asserts them there. This step gives macOS and Windows the same
       # coverage by running them against the full Chrome-for-Testing build of
-      # the same pinned version, while the suite above keeps running on the
-      # managed browser flashbrowse ships.
+      # the same pinned version, while the workspace suite below keeps
+      # running on the managed browser flashbrowse ships. It runs first on
+      # purpose: its evidence must not depend on the workspace step passing,
+      # which is how a skip in this step went unnoticed.
       - name: Provision full Chrome (out-of-process iframe test)
         id: full-chrome
         if: matrix.os != 'ubuntu-latest'
@@ -175,14 +226,78 @@ jobs:
         env:
           FLASHBROWSE_CHROME_VERSION: ${{ steps.cft.outputs.version }}
 
-      # --workspace, not -p flashbrowse-core: a -p build resolves a different feature set than the workspace build above and rebuilds the whole dependency graph first.
+      # --workspace, not -p flashbrowse-core: a -p build resolves a different feature set than the workspace build below and rebuilds the whole dependency graph first.
+      # Serialize full-Chrome OOPIF tests (`--test-threads=1`): each full Chrome
+      # test launches browser, GPU, network, parent renderer and cross-site
+      # iframe renderer processes, which starved two-core Windows runners when
+      # run in parallel.
       - name: Out-of-process iframe test (full Chrome)
         if: matrix.os != 'ubuntu-latest'
-        run: cargo test --workspace --test select_limitations --test oopif
+        run: cargo test --workspace --test select_limitations --test oopif -- --test-threads=1
         env:
           FLASHBROWSE_CHROME_VARIANT: full
+          # The fixture's accept/request/write lines, so a settle failure can
+          # be attributed to the server or to the browser from the log alone.
+          # A path, not "1": cargo captures a test's stderr, so the trace is
+          # appended to a file the job uploads below.
+          FLASHBROWSE_FIXTURE_TRACE: ${{ runner.temp }}/oopif-fixture.log
+          # Chromium's own stderr after the DevTools line, so a stall has the
+          # browser's testimony: a refused navigation, a network service
+          # restart or a renderer crash is named there. Uploaded below.
+          FLASHBROWSE_CHROME_LOG: ${{ runner.temp }}/chrome.log
+          # This step exists to assert the out-of-process premise on the full
+          # build. Without this, a provisioning drift would turn every
+          # assertion into a skip and the step would stay green.
+          FLASHBROWSE_REQUIRE_FULL_CHROME: "1"
 
-      - run: cargo test --release -p flashbrowse-cli --test mcp_malformed_smoke
+      # Diagnostic only: measures where a cross-site iframe navigation
+      # breaks (loader, lifecycle, request, commit) across targets and
+      # engines, and prints the proxy configuration that could influence it.
+      # It never fails the build; its output is the artifact of this step.
+      - name: Diagnostic matrix (env gated)
+        if: always()
+        continue-on-error: true
+        run: cargo test -p flashbrowse-core --test diag_matrix -- --nocapture --test-threads=1
+        env:
+          FLASHBROWSE_DIAG_MATRIX: "1"
+          FLASHBROWSE_CHROME_VARIANT: full
+          FIREFOX_PATH: ${{ steps.firefox.outputs.firefox-path }}
+
+      # `--no-fail-fast` keeps going after a failing test binary so one run
+      # enumerates every failure instead of stopping at the first one. It
+      # changes nothing when everything passes.
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.os != 'ubuntu-latest'
+        with:
+          name: oopif-fixture-trace-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/oopif-fixture.log
+            ${{ runner.temp }}/chrome.log
+          if-no-files-found: warn
+
+      # `always()`: a failure in the full-Chrome step above must not hide the
+      # rest of the suite (which is how the Firefox startup changes went
+      # untested on Windows). The job still fails on either step's failure.
+      - if: always()
+        run: cargo test --workspace --no-fail-fast -- --nocapture
+        env:
+          # One browser at a time on the two-core Windows runner. The
+          # contention was real and not hypothetical: the serial OOPIF step
+          # passed most of its tests while the parallel workspace suite failed
+          # a broad set of browser tests (Firefox emulation, touch, wheel,
+          # select, selector targeting) that pass when run alone. This is the
+          # platform's own test-thread knob, so nothing is skipped and no
+          # assertion changes; other hosts keep their default.
+          RUST_TEST_THREADS: ${{ matrix.os == 'windows-latest' && '1' || '4' }}
+          FIREFOX_PATH: ${{ steps.firefox.outputs.firefox-path }}
+          # Ubuntu runs the full system Chrome, so the out-of-process premise
+          # holds there and a skip would be a silent hole. macOS and Windows
+          # run the managed headless-shell in this step, where the premise
+          # genuinely cannot hold; their full-Chrome coverage is the dedicated
+          # step above, which sets the same variable.
+          FLASHBROWSE_REQUIRE_FULL_CHROME: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+
+      - run: cargo test --release --workspace --test mcp_malformed_smoke
 
   soak:
     # The Linux leg keeps its existing check name so a required status check
@@ -199,6 +314,7 @@ jobs:
     # 45, not 30: a leg now soaks 15 minutes (Chrome default suite, Chrome v18
     # and Firefox v18) plus provisioning, and the Windows leg was already about
     # 15 minutes before Firefox was added.
+    if: github.event_name != 'schedule'
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -217,6 +333,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       # --- browser provisioning -----------------------------------------
       - name: Select system Chrome (Linux)
@@ -329,26 +447,21 @@ jobs:
           mkdir -p "$RUNNER_TEMP/site"
           cp crates/flashbrowse-core/tests/fixtures/*.html "$RUNNER_TEMP/site/"
           cd "$RUNNER_TEMP/site"
-          "${{ matrix.os == 'windows-latest' && 'python' || 'python3' }}" -m http.server 8099 &
-          echo $! > "$RUNNER_TEMP/server.pid"
-          sleep 2
-          curl -fsS http://localhost:8099/ > /dev/null
-
-      # The Windows image ships Python as `python`; give a cold interpreter a
-      # few seconds to bind before the soak opens the page. Linux and macOS
-      # keep the single immediate check above.
-      - name: Wait for the fixture server (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        run: |
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if curl -fsS http://localhost:8099/ > /dev/null; then
+          "${{ matrix.os == 'windows-latest' && 'python' || 'python3' }}" -m http.server 8099 --bind 127.0.0.1 &
+          server_pid=$!
+          echo "$server_pid" > "$RUNNER_TEMP/server.pid"
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8099/ > /dev/null; then
               echo "fixture server answered on attempt $attempt"
               exit 0
             fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "fixture server exited before answering on port 8099" >&2
+              exit 1
+            fi
             sleep 1
           done
-          echo "fixture server did not answer on port 8099" >&2
+          echo "fixture server did not answer on port 8099 within 30s" >&2
           exit 1
 
       # `shell: bash` on every soak step: the backslash continuations below do
@@ -385,7 +498,7 @@ jobs:
         run: |
           node scripts/soak.mjs \
             --minutes 5 \
-            --url http://localhost:8099/ \
+            --url http://127.0.0.1:8099/ \
             --url https://example.com \
             --interval 200 \
             --drift-gate off \
@@ -423,7 +536,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          [ -f "$RUNNER_TEMP/server.pid" ] && kill "$(cat "$RUNNER_TEMP/server.pid")" || true
+          if [ -f "$RUNNER_TEMP/server.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/server.pid")" || true
+          fi
 
       # Say in the log what each report already records. The memory gate reads
       # /proc, so off Linux it is not evaluated and asserts nothing, and a
@@ -436,6 +551,7 @@ jobs:
         run: |
           for report in "$RUNNER_TEMP/soak-report.json" "$RUNNER_TEMP/soak-report-v18.json" "$RUNNER_TEMP/soak-report-firefox.json"; do
             [ -f "$report" ] || continue
+            # shellcheck disable=SC2016 # the script is single quoted so the shell leaves its template literals alone
             node -e '
               const fs = require("node:fs");
               const report = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -462,6 +578,7 @@ jobs:
         if: always()
         shell: bash
         run: |
+          # shellcheck disable=SC2016 # the script is single quoted so the shell leaves its template literals alone
           node -e '
             const fs = require("node:fs");
             const os = require("node:os");
@@ -553,7 +670,12 @@ jobs:
           if-no-files-found: warn
 
   audit:
+    # Advisory data changes on a schedule, not on a push: this runs daily, on
+    # a manual dispatch, and after a merge to main. A pull request does not pay
+    # for it, and a newly disclosed advisory in a dependency that is already
+    # released is what the daily run is for.
     name: cargo audit
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -564,6 +686,7 @@ jobs:
 
   release-build:
     name: release build (${{ matrix.target }})
+    if: github.event_name != 'schedule'
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -579,6 +702,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo build --release --target ${{ matrix.target }} --bin flashbrowse
         shell: bash
       - name: Verify binary runs (unix)

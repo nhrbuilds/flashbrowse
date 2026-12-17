@@ -1,86 +1,40 @@
 # Release checklist - flashbrowse
 
-## The v1.8.1 release, in order
+Every release follows this checklist. Nothing in it names a version: what a
+release contains is in `CHANGELOG.md`, which is the only place release notes
+are maintained, and the evidence for one release is the pair of reports
+`eval/results/soak-vX.Y.Z-chrome.json` and `soak-vX.Y.Z-firefox.json` that its
+final binary produced.
 
-The fixes of the v1.8.0 audits are on the branch `v1.8.0`, which shares its
-name with the tag `v1.8.0`. A command that says `v1.8.0` resolves to the
-tag, so the merge below names the branch explicitly: `git merge v1.8.0` would
-merge the released tag into `main`, report that `main` is already up to date,
-and the fixes would never reach `main`.
+## The release, in order
 
-1. Merge the branch into `main` and push `main`:
-   `git checkout main && git merge --no-ff refs/heads/v1.8.0 && git push origin main`.
+1. Merge the release branch into `main` and push `main`, naming the branch
+   explicitly:
+   `git checkout main && git merge --no-ff refs/heads/vX.Y.Z && git push origin main`.
+   A release branch usually shares its name with the tag it becomes. Once that
+   tag exists, an unqualified `git merge vX.Y.Z` resolves to the tag, reports
+   that `main` is already up to date, and the branch never reaches `main`.
 2. Wait for the Linux, Windows and macOS CI jobs and the release-build matrix
    to pass. The release workflow itself only runs after a tag is pushed, so
    nothing is published yet at this point.
 3. Re-run the gates on the merged `main`: `cargo fmt --all --check`,
    `cargo clippy --workspace --all-targets -- -D warnings` and
    `cargo test --workspace`.
-4. Tag the verified `main` commit: `git tag v1.8.1 <verified-sha>`, check
-   that `git rev-parse 'v1.8.1^{commit}'` returns the same SHA, then
-   `git push origin v1.8.1`. The five-target `release.yml` workflow builds
-   the release assets and publishes the GitHub release from that tag.
+4. Tag the verified `main` commit: `git tag vX.Y.Z <verified-sha>`, check that
+   `git rev-parse 'vX.Y.Z^{commit}'` returns the same SHA, then
+   `git push origin vX.Y.Z`. The five-target `release.yml` workflow builds the
+   release assets, publishes `SHA256SUMS` and `release-manifest.json` beside
+   them, and publishes the GitHub release from that tag.
 5. The npm wrapper needs the published assets. In the `flashbrowse-js`
-   repository, run `npm run pin:native -- v1.8.1` to pin the published archive
+   repository, run `npm run pin:native -- vX.Y.Z` to pin the published archive
    sizes and digests, `npm run prepare:native` to fetch the verified binaries,
    then the wrapper version bump and `npm run publish:all`. The publish script
    refuses to publish a wrapper version against the native release of another
-   one, so the pin and the wrapper version have to agree. The publish step
-   needs the npm 2FA one-time password.
+   one, so the pin and the wrapper version have to agree. `pin:native` takes
+   the wrapper version as `--wrapper-version <version>` and defaults it to the
+   wrapper's current version, so the flag is only needed when the pin is taken
+   before the bump. The publish step needs the npm 2FA one-time password.
 6. The site update (`nhrdev.com/portfolio`) follows the release.
-
-The soak reports of this release are
-`eval/results/soak-v1.8.1-chrome.json` and
-`eval/results/soak-v1.8.1-firefox.json`, both run with the final binary whose
-SHA-256 they record.
-
-## The v1.8.0 release, in order
-Every step below is the maintainer's. Nothing here pushes for you, and
-nothing publishes for you.
-
-1. Merge the release branch into `main` and push `main`:
-   `git checkout main && git merge --no-ff v1.8.0 && git push origin main`.
-   The merge conflicts in four files, and the conflict is real rather than
-   cosmetic: `main` carries `4dfc14f`, a later re-run of the v1.7.2
-   soaks, while the release branch carries `9b08101`, the earlier one.
-   Resolve it by hand: take the v1.7.2 numbers and both
-   `eval/results/soak-v1.7.2-*.json` files from `main`, and take the
-   v1.8.0 rows of `README.md` and the v1.8.0 release-evidence section of
-   `docs/benchmarks.md` from the release branch. Then check that every
-   v1.7.2 number quoted in the merged README and benchmarks file matches the
-   report files that ship beside them.
-   The v1.8.0 fix commit (`24b8c04`) rewrites the v1.8.0 evidence section of
-   `docs/benchmarks.md` and the v1.8.0 section of `CHANGELOG.md` with the
-   numbers of the soaks that ran with the final binary, and it replaces both
-   `eval/results/soak-v1.8.0-chrome.json` and
-   `eval/results/soak-v1.8.0-firefox.json`. Take the release branch side of
-   those files, and check that the binary SHA-256 quoted in the evidence
-   section matches the SHA-256 recorded in both reports.
-2. Wait for the Linux, Windows and macOS CI jobs and the release-build
-   matrix to pass. The release workflow itself only runs after a tag is
-   pushed, so nothing is published yet at this point.
-3. Re-run the gates on the merged `main`: `cargo fmt --all --check`,
-   `cargo clippy --workspace --all-targets -- -D warnings` and
-   `cargo test --workspace`.
-4. Tag the verified `main` commit: `git tag v1.8.0 <verified-sha>`, check
-   that `git rev-parse 'v1.8.0^{commit}'` returns the same SHA, then
-   `git push origin v1.8.0`. The five-target `release.yml` workflow builds
-   the release assets and publishes the GitHub release from that tag.
-5. The npm wrapper needs the published assets. In the `flashbrowse-js`
-   repository, first commit the prepared wrapper changes (the update guard
-   that knows `--chrome-variant` and `--wss-ca-file`, the new global
-   options, the release-pin script and its test), because
-   `scripts/bump-version.mjs` refuses to run with unrelated changes in the
-   working tree. Then run `npm run pin:native -- v1.8.0` to pin the
-   published archive sizes and digests, `npm run prepare:native` to fetch
-   the verified binaries, `npm run version:bump --minor` to take the wrapper
-   to 1.4.0, and `npm run publish:all` to publish. The pin step takes the
-   wrapper version it belongs to: `npm run pin:native -- v1.8.0 --wrapper-version
-   1.4.0`. The publish script refuses to publish a wrapper version against the
-   native release of another one, so the pin and the wrapper version have to
-   agree. The publish step needs the npm 2FA one-time password.
-6. The site update (`nhrdev.com/portfolio`) is prepared for 1.8.0 and can
-   go out once the release is published.
 
 ## Pre-flight
 - [ ] `git status` clean, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (incl. stress)
@@ -94,8 +48,8 @@ nothing publishes for you.
       verification, cookies, web storage, emulation, geometry and depth) and
       checks their answers, not only their exit codes. The older `v15` suite
       still exists and still runs.
-- [ ] Run a separate 30-minute sequential Firefox soak with Firefox 161.0 (or
-      record the exact compatible version used):
+- [ ] Run a separate 30-minute sequential Firefox soak with the Firefox version
+      CI provisions (currently 161.0; record the exact version when it differs):
       `FLASHBROWSE_ENGINE=firefox FIREFOX_PATH=/path/to/firefox node scripts/soak.mjs --minutes 30 --suite v18 --screenshot 5 --interval 250 --bin target/release/flashbrowse --out eval/results/soak-vX.Y.Z-firefox.json`.
       Firefox carries the viewport override but no media, offline or touch
       override, so the suite keeps those calls Chrome-only and says so in the
@@ -116,7 +70,20 @@ nothing publishes for you.
 - [ ] Confirm the `## [X.Y.Z]` section of `CHANGELOG.md` is not empty:
       `release.yml` extracts that section as the release body and fails the
       publish job when the body is empty (`test -s RELEASE_BODY.md`).
-- [ ] One clean-VM smoke: `curl -fsSL .../install.sh | sh` → `flashbrowse setup` → `flashbrowse open https://example.com` → `flashbrowse mcp` ping
+- [ ] Confirm the publish job attached `SHA256SUMS` and `release-manifest.json`
+      to the release, and that both list every archive. The manifest's
+      `min_glibc` is measured from the Linux binary; `release.yml` fails a
+      release whose measured floor is newer than the `MIN_GLIBC` line in
+      `install.sh`.
+- [ ] Check the glibc floor for any release whose Linux runner image changed:
+      `install.sh` must refuse a host older than the floor with the version it
+      found. The floor is `MIN_GLIBC` in `install.sh`, the requirement in
+      `README.md` and the minimum the npm wrapper enforces, and all three move
+      in the same release.
+- [ ] One clean-VM smoke: `curl -fsSL .../install.sh | sh` prints
+      `Verified SHA-256 ...`, then `flashbrowse setup` → `flashbrowse open
+      https://example.com` → `flashbrowse mcp` ping. `install.ps1` on Windows
+      verifies the same checksum file and prints the same line.
 - [ ] `flashbrowse doctor` passes on the clean VM
 
 ## Push, verify, then tag
@@ -150,14 +117,30 @@ nothing publishes for you.
   on these platforms.
 - After the workspace suite, those two platforms also run one test against the
   full Chrome-for-Testing build of the same pinned version: the workflow
-  downloads and unpacks it (`Provision full Chrome (out-of-process iframe
-  test)`), runs `cargo test -p flashbrowse-core --test select_limitations`
-  with `CHROME_PATH` set to that binary (`Out-of-process iframe test (full
-  Chrome)`), and removes the copy afterwards (`Remove the full Chrome copy`).
+  provisions it (`Provision full Chrome (out-of-process iframe test)`), runs
+  `cargo test --workspace --test select_limitations --test oopif` with
+  `FLASHBROWSE_CHROME_VARIANT=full` (`Out-of-process iframe test (full
+  Chrome)`), and leaves the copy in the managed cache for the next run.
   The reason is that the managed `chrome-headless-shell` has no renderer
   process separation, so there a cross-site frame stays in the parent process and
   the out-of-process premise of that assertion cannot hold. The Ubuntu leg
-  already runs the full system Chrome and asserts it there.
+  already runs the full system Chrome and asserts it there. Both those runs set
+  `FLASHBROWSE_REQUIRE_FULL_CHROME=1`, which turns the capability skip into a
+  failure, so a provisioning drift cannot leave the step green with every
+  assertion skipped.
+
+`cargo fmt --check` is a job of its own on `ubuntu-latest` (`fmt`), and
+`build-test` needs it, so a formatting failure is reported in seconds instead
+of after three runners provisioned. Clippy still runs on all three platforms:
+it lints the code as compiled for the host, and the workspace has real
+per-platform code. `cargo audit` runs on a daily schedule, on a manual
+`workflow_dispatch`, and on a push to `main`, not on a pull request: advisory
+data changes on a schedule, not on a commit.
+
+Add `fmt` to the protected branches' required status checks next to the
+existing job names. A job that is skipped because a job it needs failed reports
+as a success, so the `fmt` check itself is what blocks a pull request whose
+formatting is wrong.
 
 The Ubuntu build job runs one blocking `flashbrowse doctor --json` launch and
 uploads its JSON report even when doctor fails. The Ubuntu soak job runs the
@@ -229,6 +212,14 @@ does not block them ("More info → Run anyway"). `install.ps1` calls
 warning does not appear for installer users. Code signing with an EV
 certificate is optional polish (and costs ~$200/yr).
 
+**What the checksum buys, and what it does not.** Both installers fetch
+`SHA256SUMS` from the same release and refuse an archive whose digest differs,
+so a truncated download, a corrupted mirror and a substituted asset are caught
+before anything is installed. The digest travels over the same connection as the
+archive and is not a signature, so it does not protect against a compromised
+release account; signing is what would add that, and it stays optional polish
+below rather than a substitute for the checksum.
+
 **Optional polish (when there is budget):**
 - [ ] Apple Developer cert as a `MACOS_CERT_P12` secret → `codesign --sign
       "Developer ID Application"` → `xcrun notarytool submit --wait` →
@@ -239,6 +230,9 @@ certificate is optional polish (and costs ~$200/yr).
       upgrade path - neither needs notarization.
 
 ## Limitations (ship honest)
+- The published Linux binaries need glibc 2.39 or newer. `install.sh` checks it
+  before downloading and refuses an older host with the version it found; the
+  npm wrapper enforces the same floor.
 - Stealth: defeats naive bot checks only. Not undetectable against Canvas/Audio/fingerprinting.
 - MCP `browser_open` is URL-allowlisted (`http/https/data/about`) by design.
 - `select` matches visible text or value; virtualized/complex widgets may need `press_key` fallback.

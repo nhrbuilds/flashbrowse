@@ -12,6 +12,44 @@ cargo build --release --workspace
 node scripts/soak.mjs --minutes 30 --url <representative-url> --out soak-report.json
 ```
 
+### Accuracy gates
+
+A green workspace suite does not say the tree still carries the page. These
+four gates do, and a pull request that touches the compressor, the formatter,
+the Markdown extraction or the settle loop must run them. They are sequential
+by design: one page at a time, one browser at a time, on an otherwise idle
+machine.
+
+Serve the fixtures once for the first two:
+
+```sh
+python3 -m http.server 8099 --directory crates/flashbrowse-core/tests/fixtures &
+```
+
+```sh
+node eval/token-gate.mjs --check eval/results/token-baseline.json
+node eval/dedupe-sweep.mjs --urls eval/urls/fixtures-local.txt \
+  --bin target/release/flashbrowse --engine chrome
+node scripts/fidelity.mjs --url http://127.0.0.1:8099/index.html \
+  --url http://127.0.0.1:8099/table.html
+node scripts/settle_bench.mjs --iters 30
+```
+
+- `eval/token-gate.mjs --check` renders the fixture corpus and fails on a
+  visible string that no rendered line carries whole, on a duplicate the
+  baseline did not have, and on a token regression. `--record` rewrites the
+  baseline, so its diff is what a reviewer reads, and `--drop <text>` mutation
+  tests the gate itself: it must fail when a string is removed.
+- `eval/dedupe-sweep.mjs` renders each page with duplicate removal on and off
+  and fails any line that dedupe removed and no other line carries.
+- `scripts/fidelity.mjs` reports the visible strings it could not find in the
+  tree; the summary must read 0 missing on every page it opened.
+- `scripts/settle_bench.mjs` measures the warm-open settle loop and the tree
+  hash of each open; a change to the loop must not make a page unstable.
+
+Report the pass or fail of each gate you ran, and say which ones do not apply to
+your change and why. Documentation-only changes may mark all four as `N/A`.
+
 Run the soak and any before/after benchmarks sequentially on an otherwise idle
 machine. Do not run benchmark jobs in parallel. Include the exact commands and
 commit SHA, operating system and version, CPU model, physical and logical core

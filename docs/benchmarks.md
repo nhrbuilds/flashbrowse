@@ -136,6 +136,7 @@ Observed v1.4.0 transport and action improvements (sequential 15-iteration relea
 - **v1.5.0 development 5-minute all-tool soak** (`--suite v15`, all 18 tools, [report](../eval/results/soak-v1.5.0-panic-hardening-v15.json)): 923 calls on a local fixture, **0 errors**, `p50 = 32 ms`, `p95 = 1,344 ms`, `max = 1,640 ms`, `drift_ratio = 0.939`, leak gate passed (ratio `1.005`), and **0** Chrome processes remained at exit.
 - **v1.5.0 development 45-minute mixed-page soak** ([report](../eval/results/soak-v1.5.0-panic-hardening-heavy.json)): 7,522 calls across a local fixture and `example.com`, **0 errors**, `p50 = 40 ms`, `p95 = 1,358 ms`, `max = 2,267 ms`, `drift_ratio = 1.077`, leak gate passed (ratio `0.991`), and **0** Chrome processes remained at exit.
 - **Initial v1.5.0 build, 5-minute all-tool smoke** ([report](../eval/results/soak-v1.5.0-final-smoke.json)): 923 calls, **0 errors**, `p50 = 32 ms`, `p95 = 1,345 ms`, `max = 1,715 ms`, `drift_ratio = 0.97`, flashbrowse RSS growth `+148 kB`, and **0** Chrome processes at exit.
+- **Three earlier development smoke runs** ([v1.5.0 mixed](../eval/results/soak-v1.5.0-smoke.json), [v1.5.0 all-tool](../eval/results/soak-v1.5.0-v15.json), [2026-11-23 mixed](../eval/results/soak-smoke.json)): 460 calls (5 minutes, **0 errors**, `p50 = 47 ms`, `p95 = 1,506 ms`, `drift_ratio = 0.87`), 1,811 calls (10 minutes, **0 errors**, `p50 = 33 ms`, `p95 = 1,358 ms`, `max = 2,522 ms`, `drift_ratio = 0.971`) and 674 calls (5 minutes, **0 errors**, `p50 = 254 ms`, `p95 = 1,361 ms`, `drift_ratio = 0.996`). These three predate the binary-provenance fields, so they name no executable and no browser version; they are development observations, not release evidence.
 
 Historical v1.6.0 render-fidelity measurements (run notes identify Chrome 147,
 a local fixture and `example.com`). The reports named `final` are records
@@ -574,3 +575,200 @@ between the two engines, or that every page renders the same way in a real
 browser. The Firefox run carries the viewport override but no media, offline
 or touch override, and it cannot deliver a touch event, so the suite keeps
 those calls Chrome-only.
+
+## v1.9.0 to v1.11.0 release evidence
+
+Eight 30-minute release soaks ran between 2026-12-12 and 2026-12-13 against
+the `--suite v18` fixture, one browser at a time and one soak after another.
+Both reports of a release come from the same binary, which is named by the
+SHA-256 each report records and which the run prints before and after itself.
+Every leg recorded `0` errors. All eight ran on the same host (`linux`
+`6.1.158+`, x64, AMD EPYC, 4 CPUs, 15.6 GiB) and each report records its start
+and end load averages; the four Chrome legs started at a one-minute load
+average between `2.7` and `3.5`, the four Firefox legs below `1`. These are
+reliability runs from a working host, not idle-machine benchmarks. The `v18`
+suite serves its own local fixture, so the `urls` field's default
+`https://example.com` is not a page any of these runs visited.
+
+The gate metric is the median of the per-tool drift ratios. The report also
+keeps the global first-tenth to last-tenth p50 ratio, which moves by a
+millisecond or two on a 2 to 3 ms p50 and is data rather than a verdict.
+
+### v1.9.0
+
+| Engine | Browser | Duration | Iterations | Calls | Errors | Per-tool drift gate | flashbrowse memory gate | Processes at exit | Report |
+|---|---|---:|---:|---:|---:|---:|---|---:|---|
+| Chrome | Google Chrome 159.0.8154.58 | 1,801 s | 511 | 16,352 (9.078/s) | 0 | 1.000x (worst `browser_act` 1.015x) | 1.031x, pass (+264 kB) | 0 | [`soak-v1.9.0-chrome.json`](../eval/results/soak-v1.9.0-chrome.json) |
+| Firefox | Mozilla Firefox 162.0 | 1,803 s | 488 | 12,200 (6.765/s) | 0 | 1.000x (worst `browser_locator` 1.000x) | 1.003x, pass (+30 kB) | 0 | [`soak-v1.9.0-firefox.json`](../eval/results/soak-v1.9.0-firefox.json) |
+
+Overall latency: Chrome `p50 = 2 ms`, `p95 = 1,357 ms`, `max = 1,738 ms`;
+Firefox `p50 = 3 ms`, `p95 = 1,404 ms`, `max = 2,995 ms`. flashbrowse RSS moved
+from `8,640` to `8,904 kB` on Chrome and from `8,596` to `9,192 kB` on Firefox.
+The managed browser process fell from `1,507,000` to `1,312,528 kB` on Chrome and
+from `536,996` to `457,724 kB` on Firefox; browser RSS is recorded and does not
+gate the soak. Both binaries were
+`cb5ef38d0e8e23b565d16f232511c9c902aa9291ba5ab3c391b23eefe46e7ab9`.
+
+### v1.9.1
+
+| Engine | Browser | Duration | Iterations | Calls | Errors | Per-tool drift gate | flashbrowse memory gate | Processes at exit | Report |
+|---|---|---:|---:|---:|---:|---:|---|---:|---|
+| Chrome | Google Chrome 159.0.8154.58 | 1,803 s | 515 | 16,480 (9.141/s) | 0 | 1.000x (worst `browser_emulate` 1.500x) | 1.000x, pass (0 kB) | 0 | [`soak-v1.9.1-chrome.json`](../eval/results/soak-v1.9.1-chrome.json) |
+| Firefox | Mozilla Firefox 162.0 | 1,802 s | 491 | 12,275 (6.811/s) | 0 | 1.000x (worst `browser_open` 1.000x) | 1.011x, pass (+104 kB) | 0 | [`soak-v1.9.1-firefox.json`](../eval/results/soak-v1.9.1-firefox.json) |
+
+Overall latency: Chrome `p50 = 2 ms`, `p95 = 1,359 ms`, `max = 1,764 ms`;
+Firefox `p50 = 2 ms`, `p95 = 1,406 ms`, `max = 3,263 ms`. flashbrowse RSS moved
+from `7,888` to `8,656 kB` on Chrome and from `8,380` to `9,412 kB` on Firefox.
+The managed browser process fell from `1,500,808` to `1,299,720 kB` on Chrome and
+from `534,140` to `451,804 kB` on Firefox. Both binaries were
+`786f10eec7d84500d8f3bf365e381b1c7f28cfd3e1c9c19683acca331c8cffca`.
+
+The `browser_emulate` ratio of `1.500x` is a move from 2 ms to 3 ms in one
+tool; the gate metric over all eight tools is `1.000x`.
+
+### v1.10.0
+
+| Engine | Browser | Duration | Iterations | Calls | Errors | Per-tool drift gate | flashbrowse memory gate | Processes at exit | Report |
+|---|---|---:|---:|---:|---:|---:|---|---:|---|
+| Chrome | Google Chrome 159.0.8154.58 | 1,801 s | 515 | 16,480 (9.148/s) | 0 | 0.998x (worst `browser_locator` 1.000x) | 1.000x, pass (0 kB) | 0 | [`soak-v1.10.0-chrome.json`](../eval/results/soak-v1.10.0-chrome.json) |
+| Firefox | Mozilla Firefox 162.0 | 1,802 s | 491 | 12,275 (6.814/s) | 0 | 1.000x (worst `browser_locator` 1.000x) | 1.005x, pass (+48 kB) | 0 | [`soak-v1.10.0-firefox.json`](../eval/results/soak-v1.10.0-firefox.json) |
+
+Overall latency: Chrome `p50 = 2 ms`, `p95 = 1,357 ms`, `max = 1,711 ms`;
+Firefox `p50 = 2 ms`, `p95 = 1,406 ms`, `max = 3,346 ms`. flashbrowse RSS moved
+from `8,076` to `8,684 kB` on Chrome and from `8,776` to `9,524 kB` on Firefox.
+The managed browser process fell from `1,505,960` to `1,305,260 kB` on Chrome and
+from `537,484` to `458,264 kB` on Firefox. Both binaries were
+`7aeca0eecf33899f6a3e95e7d9dfe1f02b6ef9ec013aa1cf67acb3fabb6aa26b`.
+
+### v1.11.0
+
+| Engine | Browser | Duration | Iterations | Calls | Errors | Per-tool drift gate | flashbrowse memory gate | Processes at exit | Report |
+|---|---|---:|---:|---:|---:|---:|---|---:|---|
+| Chrome | Google Chrome 159.0.8154.58 | 1,802 s | 518 | 16,576 (9.199/s) | 0 | 0.992x (worst `browser_locator` 1.000x) | 1.027x, pass (+236 kB) | 1 | [`soak-v1.11.0-chrome.json`](../eval/results/soak-v1.11.0-chrome.json) |
+| Firefox | Mozilla Firefox 162.0 | 1,802 s | 493 | 12,325 (6.840/s) | 0 | 1.000x (worst `browser_locator` 1.000x) | 1.020x, pass (+196 kB) | 1 | [`soak-v1.11.0-firefox.json`](../eval/results/soak-v1.11.0-firefox.json) |
+
+Overall latency: Chrome `p50 = 2 ms`, `p95 = 1,356 ms`, `max = 1,741 ms`;
+Firefox `p50 = 3 ms`, `p95 = 1,405 ms`, `max = 3,029 ms`. flashbrowse RSS moved
+from `8,272` to `9,072 kB` on Chrome and from `8,736` to `9,940 kB` on Firefox.
+The managed browser process fell from `1,877,072` to `1,683,512 kB` on Chrome and
+from `910,084` to `832,308 kB` on Firefox. Both binaries were
+`aa712c0d3e3f3af428ca99bed9cd4d8045e24fb61cfdd2258199dd85c4effe40`.
+
+Both v1.11.0 reports record `managed_browser_processes_end: 1`. That count
+matches process arguments for managed profile names and the soak reports it as
+informational; it does not fail the run, and the six earlier reports in this
+section record `0`. Neither v1.11.0 leg failed the trend gate: Chrome ended at
+`+689 kB/h` with `trend_r2 0.707`, below the `0.8` a slope needs before it counts
+as a trend, and Firefox at `+549 kB/h` with `trend_r2 0.452`.
+
+### v1.12.0
+
+| Engine | Browser | Duration | Iterations | Calls | Errors | Per-tool drift gate | flashbrowse memory gate | Managed processes at exit | Report |
+|---|---|---:|---:|---:|---:|---:|---|---:|---|
+| Chrome | Google Chrome 159.0.8154.58 | 1,802 s | 526 | 16,832 (9.341/s) | 0 | 1.000x (worst `browser_open` 1.000x) | 1.000x, pass (+0 kB steady) | 2, see note | [`soak-v1.12.0-chrome.json`](../eval/results/soak-v1.12.0-chrome.json) |
+| Firefox | Mozilla Firefox 161.0 | 1,801 s | 495 | 12,375 (6.873/s) | 0 | 1.002x (worst `browser_act` 1.011x) | 1.012x, pass (+120 kB steady) | 0 | [`soak-v1.12.0-firefox.json`](../eval/results/soak-v1.12.0-firefox.json) |
+
+Overall latency: Chrome `p50 = 2 ms`, `p95 = 1,330 ms`, `max = 1,597 ms`;
+Firefox `p50 = 2 ms`, `p95 = 1,400 ms`, `max = 3,180 ms`. flashbrowse RSS moved
+from `8,716` to `9,784 kB` on Chrome and from `9,596` to `10,328 kB` on Firefox.
+The managed browser RSS moved from `2,237,044` to `2,051,188 kB` on Chrome and
+from `429,460` to `454,800 kB` on Firefox. Both reports name binary SHA-256
+`bfab361a6f0ae6316532696391148beec74d5a13a86df1dca9a6828c8d660aba`, the
+build that ran before the review round; the shipped binary is the one named
+below.
+
+The Chrome report's two processes at exit were the two older Firefox test
+browsers already present before that soak, not a Chrome process left by the
+run. They were removed before the Firefox leg, which started clean and ended
+with zero. Chrome's steady-state memory trend was `+19 kB/h` with `r2 0.018`;
+Firefox's was `+353 kB/h` with `r2 0.332`, both below the trend gate's `0.8`
+threshold. A separate 302 s Chrome smoke made 2,816 calls over 88 iterations
+with zero errors, per-tool drift `0.999x`, a passing memory gate and zero
+managed processes at exit ([`soak-v1.12.0-chrome-smoke.json`](../eval/results/soak-v1.12.0-chrome-smoke.json)).
+
+## Release profile: one crate at opt-level 3
+
+The release profile builds for size (`opt-level = "z"`, LTO, one codegen unit,
+stripped), which is also the setting that slows the tree compressor most: `"z"`
+turns off most inlining and loop unrolling, and the compressor is
+iterator-heavy and string-heavy code that runs on every `open`, `act` and
+snapshot. Lifting only `flashbrowse-core`, the crate that holds it, recovers
+almost all of the workspace-wide gain at a fraction of the size cost.
+
+Measured on a 4 vCPU machine over all 59 fixture pages captured as real
+`raw_nodes` (4,830 AX nodes, 1.19 MB of raw input), `compress` plus `render`
+run 310 times per round, five alternating rounds per configuration, minimum
+reported:
+
+| Configuration | Corpus min | versus `"z"` | Rendered output | Binary |
+|---|---:|---:|---:|---:|
+| `opt-level = "z"` (previous) | 9.374 ms | 1.00x | 31,042 B | 8,809,656 B |
+| `[profile.release.package.flashbrowse-core] opt-level = 3`, rest `"z"` (current) | 5.810 ms | 1.61x | 31,042 B | 9,492,736 B (+7.8%) |
+| `opt-level = 3` (workspace) | 5.779 ms | 1.62x | 31,042 B | 11,721,656 B (+33.0%) |
+
+The shipped v1.12.0 binary is 9,722,416 B with SHA-256
+`635d86727b20144a5bea4b46da46bb376435efd77ad95720f1faef6509379c42`.
+Its 229,680 B increase over the core-only row covers the dense compressor and
+final session fixes below, not another release-profile change.
+
+The rendered byte count is identical in every arm, which is the per-run evidence
+that this is a codegen change and not a behavioural one; the recorded-tree
+corpus, `eval/token-gate.mjs` and `eval/dedupe-sweep.mjs` are the gates that
+would catch a difference anyway. On the heaviest single fixture (`heavy-table`,
+2,022 AX nodes) the same ratio holds at 3.79 ms against 2.28 ms.
+
+The honest shape of the win: against a roughly 500 ms warm `open` this is 0.3
+percent for a heavy fixture and close to nothing for a median 36-node page, so
+it is a compressor improvement first and an `open` latency improvement second.
+It pays without that caveat anywhere that renders the corpus directly, which is
+what every accuracy gate above and the eval harness do.
+
+## Dense compressor hot path
+
+The pruned compressor maps string node IDs to a dense index once, stores child
+links in flat vectors, and borrows role and name text from the raw AX nodes.
+Invalid or ambiguous links still use the sparse fallback. Row rendering writes
+simple cells directly into the row buffer and carries the source indices with
+it, so duplicate suppression does not walk the same table again.
+
+Seven sequential release-mode samples on an idle machine, with the same
+91,500-node table (4,357 rows and ten cells per row), gave a median of 314.34 ms
+before this work and 31.16 ms after it, a 10.1x improvement. The warm after
+samples were 30.11 to 32.21 ms. A separate 29,991-node table finished in 3.99 to
+4.88 ms after warmup. A 401-node, 200-level nested tree finished in 3.52 ms on
+its final two samples. These are synthetic hot-path measurements, not claims
+about whole-page open latency; the 59-fixture recorded corpus and the live
+Chrome/Firefox parity gate check the output.
+
+The same release-mode run measured 15,000 rendered text nodes at 3.97 to 4.13 ms
+after warmup, 15,000 words of Markdown coverage at 15.97 to 18.14 ms, and 200
+marks composited onto a 1000x1000 PNG at 8.87 to 13.45 ms. These module shapes
+are not the older evidence's shapes, so they are reported as absolute times
+rather than assigned a speedup ratio.
+
+## v1.12.0 targeted release checks
+
+These end-to-end checks used the final binary above on the same idle machine,
+one browser and one tool call at a time. Each row is the median of seven
+measured calls after one warmup, except marked screenshots and the emulated
+click, which have five measured calls. The browser was Google Chrome
+159.0.8154.58 or Mozilla Firefox 161.0.
+
+| Scenario | Chrome | Firefox |
+|---|---:|---:|
+| Static `forms.html` open | 390.48 ms | 486.02 ms |
+| Dynamic `delayed.html` open | 2,489.38 ms | 2,542.82 ms |
+| Static blank-iframe open | 1,341.40 ms | 1,406.39 ms |
+| `many-buttons.html` open with geometry | 408.48 ms | 527.92 ms |
+| Marked viewport screenshot | 179.63 ms | 147.32 ms |
+| Markdown extraction after open | 2.88 ms | 3.96 ms |
+| CLI process start, reattach, hover, tree and session write | 96.05 ms | 201.27 ms |
+| Click at (1700, 920) in an 1800x1000 viewport | 65.78 ms | not run |
+
+The dynamic fixture includes its real hydration delay. The blank-iframe row is
+a full open with the unchanged settle quiet window, not an isolated frame
+timer. Geometry includes the full open and AX extraction, and marked
+screenshots include capture readiness, compositing and transport. The CLI row
+uses the persisted document identity and action-id blocks from its earlier
+`open`. These are final absolute measurements, not before-and-after ratios for
+the Firefox DOM walk or batched geometry projections.

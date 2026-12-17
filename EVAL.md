@@ -1,13 +1,21 @@
 # flashbrowse evaluation results
 
+Two kinds of statement live in this file and they have different dates.
+
+| What | Status |
+|---|---|
+| The expected-tree corpus, and the commands that record and review it | Current for `main`: 59 pages, every page recorded per engine and per grammar |
+| Every measured number in WP2 to WP6 | Recorded on 2026-12-01 (UTC) against `flashbrowse 1.6.1`, unless that section names a different build |
+
 Measured on 2026-12-01 (UTC) on `Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz`
 (`linux/x64`, Node `v26.14.0`) against `flashbrowse 1.6.1` (git `1e50ba1`,
 `target/release/flashbrowse` `sha256: 112e5294b930710cb270cb73a6d5e003eed9541abd2b734b6e9068d75ff2a80d`,
 Chrome `/usr/bin/google-chrome-stable` `147.0.7727.116`, Playwright Chromium
-`159.0.8154.6`).
-
-The measurements below are recorded for the `v1.6.1` baseline commit and binary.
-They are not release-gate evidence for the current `v1.7.0` source tree.
+`159.0.8154.6`). No run on a later release has replaced these numbers, so they
+are historical evidence for the current source, not release-gate evidence. WP6
+names its own build (`1.7.0`, 2026-12-04) and its own runtime. A number a
+release claims comes from that release's soak reports and from
+[`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## Release gates
 

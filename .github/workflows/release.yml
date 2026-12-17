@@ -64,6 +64,91 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      # The installers verify the archive they downloaded against SHA256SUMS,
+      # so the checksum file has to be published with the archives in the same
+      # release. release-manifest.json carries the same digests in a form a
+      # tool reads (the wrapper's native pin fetches it), and it records the
+      # glibc floor measured from the binary each Linux archive ships, not the
+      # floor the runner image is assumed to have: a runner change that lifted
+      # the requirement would otherwise reach users as a linker error on first
+      # run instead of as a failed release.
+      - name: Verify assets, write SHA256SUMS and release-manifest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Bare file names: the installers match the line for an asset by the
+          # name they download, and a `./` prefix would not match.
+          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/floor"
+          : > "$RUNNER_TEMP/floor/glibc.txt"
+          for archive in ./*linux*.tar.gz; do
+            [ -f "$archive" ] || continue
+            name="$(basename "$archive")"
+            tar -xzf "$archive" -C "$RUNNER_TEMP/floor" flashbrowse
+            floor="$(objdump -T "$RUNNER_TEMP/floor/flashbrowse" 2>/dev/null \
+              | grep -o 'GLIBC_[0-9][0-9.]*' | sort -uV | tail -n 1 \
+              | sed 's/^GLIBC_//' || true)"
+            rm -f "$RUNNER_TEMP/floor/flashbrowse"
+            if [ -z "$floor" ]; then
+              echo "Could not measure the glibc floor in $name" >&2
+              exit 1
+            fi
+            printf '%s %s\n' "$name" "$floor" >> "$RUNNER_TEMP/floor/glibc.txt"
+            echo "$name requires glibc $floor"
+          done
+          node - "$GITHUB_REF_NAME" "$RUNNER_TEMP/floor/glibc.txt" <<'NODE'
+          const fs = require("node:fs");
+          const [tag, floorFile] = process.argv.slice(2);
+          const floors = new Map(
+            fs.readFileSync(floorFile, "utf8").split("\n").filter(Boolean).map((line) => {
+              const [name, floor] = line.split(" ");
+              return [name.replace(/^\.\//, ""), floor || null];
+            }),
+          );
+          const assets = fs.readFileSync("SHA256SUMS", "utf8").trim().split("\n").map((line) => {
+            const match = /^([0-9a-f]{64})[ \t]+\*?(.+)$/.exec(line.trim());
+            if (!match) throw new Error(`unparsable SHA256SUMS line: ${line}`);
+            const sha256 = match[1];
+            const name = match[2].replace(/^\.\//, "");
+            return { name, sha256, bytes: fs.statSync(name).size, min_glibc: floors.get(name) ?? null };
+          });
+          if (assets.length < 5) throw new Error(`expected five release assets, found ${assets.length}`);
+          const compare = (a, b) => {
+            const left = a.split(".").map(Number);
+            const right = b.split(".").map(Number);
+            for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+              const delta = (left[i] ?? 0) - (right[i] ?? 0);
+              if (delta !== 0) return delta;
+            }
+            return 0;
+          };
+          const declared = /^MIN_GLIBC="([0-9]+\.[0-9]+)"$/m.exec(fs.readFileSync("install.sh", "utf8"));
+          if (!declared) throw new Error("install.sh carries no MIN_GLIBC line");
+          for (const asset of assets) {
+            if (asset.min_glibc && compare(asset.min_glibc, declared[1]) > 0) {
+              throw new Error(
+                `${asset.name} requires glibc ${asset.min_glibc}, newer than the MIN_GLIBC ${declared[1]} that install.sh enforces: update install.sh and README.md before releasing`,
+              );
+            }
+          }
+          fs.writeFileSync(
+            "release-manifest.json",
+            JSON.stringify(
+              {
+                tag,
+                min_glibc: declared[1],
+                assets,
+                notes: [
+                  "sha256 identifies the archive named in the same entry.",
+                  "min_glibc is measured from the binary inside the archive with objdump; it is null for a non-Linux asset.",
+                ],
+              },
+              null,
+              2,
+            ) + "\n",
+          );
+          NODE
+          cat SHA256SUMS release-manifest.json
       - name: Extract changelog section for this tag
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -71,7 +156,11 @@ jobs:
           test -s RELEASE_BODY.md
       - uses: softprops/action-gh-release@v3
         with:
-          files: "*.tar.gz\n*.zip"
+          files: |
+            *.tar.gz
+            *.zip
+            SHA256SUMS
+            release-manifest.json
           body_path: RELEASE_BODY.md
           generate_release_notes: true
           draft: false

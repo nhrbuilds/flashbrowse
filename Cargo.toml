@@ -72,3 +72,13 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+
+# The tree compressor and formatter are the pure-CPU hot path of every open,
+# act and snapshot, and they are what opt-level = "z" slows down most. Lifting
+# only flashbrowse-core recovers 99.5 percent of the workspace-wide opt-level =
+# 3 gain (1.61x on compress plus render over the 59-page corpus) for 7.8
+# percent of binary size instead of 33 percent, with byte-identical output in
+# every measured arm. Retained as its own stanza so it reverts on its own; the
+# measurements are in docs/benchmarks.md.
+[profile.release.package.flashbrowse-core]
+opt-level = 3
