@@ -44,8 +44,16 @@ pub enum BidiError {
     #[error("failed to connect WebSocket to {url}: {detail}")]
     WsConnectFailed { url: String, detail: String },
 
-    #[error("WebDriver BiDi call timed out: {method}")]
-    Timeout { method: String },
+    /// A call that was not answered in time.
+    ///
+    /// `detail` is what the caller could still find out about the call, and is
+    /// empty when there is nothing to add. A navigation whose `load` event
+    /// never arrived uses it to say whether the context is still in the tree,
+    /// what the tree lists and what the document reads, because a bare method
+    /// name cannot tell a replaced context from a document that never
+    /// committed or a frame that never settled.
+    #[error("WebDriver BiDi call timed out: {method}{detail}")]
+    Timeout { method: String, detail: String },
 
     #[error("WebDriver BiDi socket disconnected while awaiting response for {method}")]
     Disconnected { method: String },

@@ -1272,6 +1272,7 @@ Connection: close
         .unwrap_or_else(|_| {
             Err(flashbrowse_bidi::BidiError::Timeout {
                 method: "browsingContext.navigate".to_string(),
+                detail: String::new(),
             })
         });
 

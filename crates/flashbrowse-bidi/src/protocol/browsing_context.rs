@@ -236,7 +236,7 @@ pub async fn navigate_with_timeout(
             .await
         {
             Ok(value) => return Ok(serde_json::from_value(value)?),
-            Err(BidiError::Timeout { method }) if method == "browsingContext.navigate" => {
+            Err(BidiError::Timeout { method, .. }) if method == "browsingContext.navigate" => {
                 if let Some(result) = accept_committed_document(client, context, url).await {
                     tracing::warn!(
                         url,
@@ -245,19 +245,87 @@ pub async fn navigate_with_timeout(
                     return Ok(result);
                 }
                 if attempt == 2 {
-                    return Err(BidiError::Timeout { method });
+                    let detail = navigate_timeout_diagnostics(client, context, url, timeout).await;
+                    return Err(BidiError::Timeout { method, detail });
                 }
                 // The first navigation of a cold browser can outlast the budget
                 // on a loaded machine, and the browser is warm by the time it is
                 // retried. One retry covers that case.
-                tracing::warn!(
-                    url,
-                    "navigation timed out; retrying once on the warm browser"
-                );
+                //
+                // A hidden tab is the other shape a stalled load takes: the
+                // startup escalation creates `background: true` tabs, and
+                // nothing else ever brings this session's own context to the
+                // front. Activation touches no document, so it is done here, on
+                // the retry path, and nowhere else.
+                match activate(client, context).await {
+                    Ok(()) => tracing::warn!(
+                        url,
+                        context,
+                        "navigation timed out; the context was activated and the navigation is retried once"
+                    ),
+                    Err(error) => tracing::warn!(
+                        url,
+                        context,
+                        %error,
+                        "navigation timed out; the context could not be activated, retrying once"
+                    ),
+                }
             }
             Err(error) => return Err(error),
         }
     }
+}
+
+/// What the browser can still say about a navigation that never reported its
+/// `load` event.
+///
+/// A bare timeout cannot tell a context Firefox replaced from a document that
+/// never committed or a frame that never settled, and those need different
+/// fixes, so the failure carries the tree, whether this context is still in
+/// it, and what the document reads.
+async fn navigate_timeout_diagnostics(
+    client: &BidiClient,
+    context: &str,
+    url: &str,
+    timeout: std::time::Duration,
+) -> String {
+    const DIAGNOSTIC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+    let listed = match get_tree_with_timeout(client, None, Some(0), DIAGNOSTIC_TIMEOUT).await {
+        Ok(tree) => tree
+            .iter()
+            .map(|entry| entry.context.clone())
+            .collect::<Vec<_>>(),
+        Err(error) => {
+            return format!(
+                "no load event for {url} within {timeout:?} on two attempts; the context tree could not be read: {error}"
+            )
+        }
+    };
+    let still_listed = listed.iter().any(|id| id == context);
+    let document = match crate::protocol::script::evaluate_with_timeout(
+        client,
+        context,
+        probe_expression(),
+        false,
+        DIAGNOSTIC_TIMEOUT,
+    )
+    .await
+    {
+        Ok(probe) => probe
+            .value
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| "unreadable".to_string()),
+        Err(error) => format!("unreadable ({error})"),
+    };
+    format!(
+        "no load event for {url} within {timeout:?} on two attempts; the context {context} is {}; the tree lists {listed:?}; the document reads {document}",
+        if still_listed {
+            "still listed"
+        } else {
+            "no longer listed"
+        }
+    )
 }
 
 /// The document state the probe reads inside the navigated context.
@@ -810,6 +878,7 @@ async fn acquire_context<O: StartupOps>(
     );
     Err(last_error.unwrap_or(BidiError::Timeout {
         method: "browsingContext.getTree".to_string(),
+        detail: String::new(),
     }))
 }
 
@@ -1340,6 +1409,7 @@ mod tests {
             if calls.get() < 3 {
                 Err(BidiError::Timeout {
                     method: "script.evaluate".to_string(),
+                    detail: String::new(),
                 })
             } else {
                 Ok(())
@@ -1371,7 +1441,8 @@ mod tests {
         assert!(is_discarded_context(&discarded("browsingContext.create")));
         assert!(is_discarded_context(&discarded("browsingContext.getTree")));
         assert!(!is_discarded_context(&BidiError::Timeout {
-            method: "browsingContext.create".to_string()
+            method: "browsingContext.create".to_string(),
+            detail: String::new(),
         }));
         assert!(!is_discarded_context(&BidiError::ProtocolError {
             method: "browsingContext.create".to_string(),
@@ -1418,6 +1489,7 @@ mod tests {
             async {
                 Err::<CreateContextResult, _>(BidiError::Timeout {
                     method: "browsingContext.create".to_string(),
+                    detail: String::new(),
                 })
             }
         })

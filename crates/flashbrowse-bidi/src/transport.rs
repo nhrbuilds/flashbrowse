@@ -507,6 +507,7 @@ impl BidiClient {
             Err(_) => {
                 return Err(BidiError::Timeout {
                     method: method.to_string(),
+                    detail: String::new(),
                 })
             }
         }
@@ -515,6 +516,7 @@ impl BidiClient {
         match rx_result {
             Err(_) => Err(BidiError::Timeout {
                 method: method.to_string(),
+                detail: String::new(),
             }),
             Ok(Err(_)) => Err(BidiError::Disconnected {
                 method: method.to_string(),

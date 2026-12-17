@@ -22,6 +22,15 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   render lock the first attempt already holds. A settle failure now reports how
   many requests the browser reported since the navigation was sent.
 
+- **A Firefox navigation that never reports its `load` event says why.** A
+  `browsingContext.navigate` that runs out of its budget on both attempts used
+  to fail with a bare method name, which cannot tell a context Firefox replaced
+  from a document that never committed or a frame that never settled. The
+  failure now carries whether the context is still in the tree, what the tree
+  lists, and what the document reads. The one retry also activates the context
+  first, because the startup escalation creates `background: true` tabs and
+  nothing else brings the session's own context to the front.
+
 ## [1.12.0] - 2026-12-16
 
 A correctness and performance release for the native browser controller, with

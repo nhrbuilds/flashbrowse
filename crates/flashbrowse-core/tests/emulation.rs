@@ -998,7 +998,7 @@ async fn firefox_tap_sends_touch_events_on_a_caller_profile() {
         // on the warm browser. Only a navigation timeout is retried; any other
         // failure is the failure under test.
         match &error {
-            CoreError::Bidi(flashbrowse_bidi::BidiError::Timeout { method })
+            CoreError::Bidi(flashbrowse_bidi::BidiError::Timeout { method, .. })
                 if method == "browsingContext.navigate" => {}
             other => panic!("open: {other:?}"),
         }
