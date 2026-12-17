@@ -4,6 +4,125 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-16
+
+A correctness and performance release for the native browser controller, with
+one session-file format and one opt-in structural reading mode. The fidelity
+gates now measure the text the tree actually renders, all 59 corpus fixtures
+render identically on Chrome and Firefox after action-ID normalization, and
+the dense compressor is about ten times faster on the approved table probe.
+
+### Added
+
+- **Opt-in outline mode.** `open`, `dump`, and `act` accept `--outline`,
+  `--auto-outline-tokens N`, and `--section sN`. The nine tree-returning MCP
+  tools accept the matching `outline`, `auto_outline_tokens`, and `section`
+  arguments. An outline keeps structural sections and headings, reports exact
+  line, text, action, and token omissions, and preserves the complete action
+  map. A section handle drills into the same tree without renumbering it.
+  Default output does not enable outline mode.
+- **Session schema v4 and persistent document identity.** Session files carry
+  action-ID blocks and the settled document identity. An attach that sees the
+  same document skips the redundant popup settle, while a reload, popup, new
+  tab, or changed time origin still waits in full. An action that navigated
+  clears the identity, so the document it landed on is never treated as
+  settled, and the skipped wait is re-proved after the tree fetch. Schema v3
+  files migrate without making existing action IDs collide, and a record
+  written by a newer build is refused instead of being rewritten without the
+  fields this build does not know.
+- **Release checksums and platform checks.** The release workflow publishes
+  `SHA256SUMS` and a manifest with per-asset digests and measured glibc floors.
+  Both installers verify the archive before installing it. The shell installer
+  also refuses an unsupported glibc before download, and the PowerShell
+  installer uses a randomized temporary directory.
+
+### Fixed
+
+- **Fidelity and stability gates.** Raw names and rendered trees are normalized
+  identically, including non-breaking spaces and escaped newlines. Control
+  values and `aria-label` parents are checked rather than excused. Settle
+  stability hashes ignore intentional session action-ID growth but retain every
+  other byte. The fake-LLM eval expects all 24 exposed tools.
+- **Scopes after an action.** A `target` that an action removed, or a
+  `section` an action removed or renamed, answers with the whole page and a
+  note saying the action ran, instead of a success whose body holds no tree.
+- **Reading modes and totals.** Compact outline mode keeps the `@sN` handle on
+  an unnamed landmark, `section` with `max_depth` counts levels below the
+  section, and a scoped snapshot reports the size of the tree it came from
+  rather than zero. `dump --format raw` and `--format fidelity` refuse
+  `--section`, `--outline` and `--auto-outline-tokens` instead of accepting and
+  ignoring them, and `browser_tabs` refuses those arguments where it renders no
+  tree.
+- **Markdown accounting.** The hidden-word count is the text the payload left
+  out, counted once: a `visibility:hidden` wrapper no longer reports the
+  visible descendant it re-admits, and a nested hidden block is not counted
+  again for every level above it.
+- **Tree content and action references.** Table-row references move with their
+  document's action-ID block without rewriting literal cell text.
+  Contenteditable hosts are addressable textboxes. Input values and long names
+  are rendered whole and escaped once. Repeated words survive except for the
+  spinbutton case they belong to. Hidden subtrees do not leak into derived
+  names, while visible text behind presentational wrappers, in labelled
+  containers, in frames, and beside links survives. Image alt text is not
+  duplicated, unnamed links do not leave dangling row references, and compact
+  headers and text quotes round-trip correctly. The dense compressor renders
+  the same tree as the sparse path it replaced, including a cell whose text
+  child is hidden.
+- **Markdown visibility.** `<pre>` and code keep their visible whitespace and
+  fence length. Hidden captions, rows, and other invisible content stay out,
+  visibility overrides work, and coverage compares against visible body text.
+- **Chrome actions and sessions.** Clicks use the emulated viewport rather than
+  a hard-coded 1280x800 limit. `opacity: 0` alone no longer makes a control
+  unactionable. Selector matches retain their frame session, stale action maps
+  are invalidated after failed rebuilds on both engines, geometry uses all four
+  transformed corners, stale profiles are checked for live owners, presigned
+  URL parameters are redacted, returning to a popup's opener no longer
+  refocuses that existing popup on the next action, and the dead Firefox
+  experimental switch is gone.
+  An `act` that re-attaches also keeps a `FLASHBROWSE_WSS_CA_FILE` value, which
+  it used to drop. WebSocket Chrome launches (used on Windows and for
+  persistent sessions on every platform) now honor `FLASHBROWSE_CHROME_VARIANT`
+  through the same discovery path as pipe launches instead of falling back to
+  `chrome-headless-shell`.
+- **Firefox extraction and targeting.** Depth-limited walks report omitted
+  nodes and visible text in both the tree and snapshot metadata. SVG style text,
+  inert content, hidden pseudo-elements, and wrapping-label duplicates stay
+  out. Selector counts and backend IDs aggregate across frames. Custom
+  comboboxes, slots, layout tables, preformatted text, named sections, grid
+  cells, row headers, ARIA role tokens, SVG roots, and ARIA values follow the
+  same rules as Chrome. Firefox startup context acquisition (`getTree` and
+  `browsingContext.create`) now shares one exponential-backoff retry loop
+  aligned to the 60 s `STARTUP_TIMEOUT` for `DiscardedBrowsingContextError`
+  (Mozilla Bug 1935104 / Bug 1932916, Puppeteer #13360) without retrying
+  unmarked `no such frame` errors.
+
+### Performance
+
+- **Dense compression.** String IDs are mapped to dense indices once, child
+  links use flat vectors, roles and names are borrowed, and simple table cells
+  are written directly into row buffers with their source indices. The
+  91,500-node table probe improved from a 314.34 ms median to 31.16 ms, about
+  10.1x. The 29,991-node probe finished in 3.99 to 4.88 ms after warmup.
+- **Browser hot paths.** Chrome combines its DOM-only probes and bounds mark
+  geometry reads. Firefox caches style and pseudo-element work and batches
+  rectangle reads by browsing context. Blank frames no longer pay the pending
+  wait, settle naps use only the remainder of the quiet window, and formatter,
+  Markdown, and marks hot paths avoid quadratic work. Quiet windows and settle
+  acceptance predicates are unchanged.
+- **Core-only release optimization.** `flashbrowse-core` builds at opt-level 3
+  while the rest of the release keeps the size-oriented profile. The measured
+  corpus speedup and binary-size tradeoff are recorded in `docs/benchmarks.md`.
+
+### Verification and documentation
+
+- The expanded engine-parity test discovers every fixture and has an empty
+  known-difference allowlist. All 59 fixtures agree on Chrome and Firefox after
+  action-ID normalization, and both recorded-tree corpora were regenerated and
+  reviewed. The release documentation covers schema v4, outline mode, the new
+  gates, installer requirements, historical benchmark reports, and the dense
+  compressor measurements. The v1.8.0 verification document moved to
+  `docs/history/verification-v1.8.0.md`.
+
 ## [1.11.0] - 2026-12-13
 
 Two fixes in the auth path, and a release that states the limits it did not close.
@@ -906,7 +1025,7 @@ and the gate only requires that 1.9 adds no duplicate 1.8.2 did not have.
 
 ### Known gaps
 - Every issue the four-round audit of v1.7.2 listed is checked against this
-  tree in `docs/verification-v1.8.0.md`, with the code path and the test as
+  tree in `docs/history/verification-v1.8.0.md`, with the code path and the test as
   the evidence. The issues that are still open are listed there in one place.
 - Firefox answers no WebDriver BiDi command for touch emulation, so
   `browser_emulate` refuses it there with an explicit error instead of
