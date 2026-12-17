@@ -4,6 +4,13 @@ use flashbrowse_core::observability_session::{
 };
 use flashbrowse_core::url_norm::ALLOW_FILE_ENV;
 
+/// The largest `network_idle_ms` the wait tool accepts.
+///
+/// The outer `tools/call` budget is 120 s, so a larger promise could never
+/// be honored; the cap composes with the 30 s `timeout_ms` and the
+/// navigation that may already have run.
+pub(super) const NETWORK_IDLE_MS_CAP: u64 = 90_000;
+
 pub(super) async fn call_navigate(
     arguments: &Args<'_>,
     handle: &SessionHandle,
@@ -71,6 +78,16 @@ pub(super) async fn call_wait_for(
             "browser_wait_for requires exactly one of: text, selector, url, network_idle_ms"
                 .to_string(),
         ));
+    }
+    if let Some(ms) = network_idle_ms {
+        if ms > NETWORK_IDLE_MS_CAP {
+            // The outer tools/call budget is 120 s; a larger promise used to
+            // pass schema validation and then die as a transport timeout
+            // with the browser contexts preserved and nothing waited for.
+            return Err(McpError::InvalidParams(format!(
+                "network_idle_ms {ms} exceeds the {NETWORK_IDLE_MS_CAP} ms cap; the outer tools/call budget is 120 s and could not honor more"
+            )));
+        }
     }
     let condition = if let Some(t) = text {
         WaitCondition::Text(t)
@@ -911,6 +928,17 @@ pub(super) async fn focus_new_popup(
             return Ok(Some(tree));
         }
     }
+    // Fallback when the popup tracker missed the event: the newest page
+    // target the session knows about (from the same target events) that the
+    // pre-action snapshot did not have, found without a round trip.
+    if let Some(tab) = session.newest_known_popup_for(opener, existing) {
+        if let Ok(tree) = session.select_tab(&tab.target_id, config).await {
+            return Ok(Some(tree));
+        }
+    }
+    // Last resort for a session that has seen no target events at all: list
+    // the tabs and diff, one round trip, exactly the behavior before the
+    // event tracker existed.
     let tabs = session.list_tabs().await?;
     let popup = tabs.iter().rev().find(|t| {
         t.kind == "page"
@@ -943,6 +971,15 @@ pub(super) async fn call_tabs(
         }
         if options.max_depth.is_some() {
             inert.push("'max_depth'");
+        }
+        if options.outline {
+            inert.push("'outline'");
+        }
+        if options.auto_outline_tokens.is_some() {
+            inert.push("'auto_outline_tokens'");
+        }
+        if options.section.is_some() {
+            inert.push("'section'");
         }
         if !inert.is_empty() {
             return Err(McpError::InvalidParams(format!(
@@ -1008,12 +1045,20 @@ pub(super) async fn call_tabs(
             // being closed has nothing to apply to. Refused before the tab
             // closes, and the active tab keeps working: closing it returns the
             // tree of the tab the browser falls back to.
-            if let Some(scope) = options.target {
-                if id != session.target_id() {
+            if id != session.target_id() {
+                let mut inert: Vec<String> = Vec::new();
+                if let Some(scope) = options.target {
+                    inert.push(format!("target [{scope}]"));
+                }
+                if let Some(section) = options.section {
+                    inert.push(format!("section s{section}"));
+                }
+                if !inert.is_empty() {
                     return Ok(ToolResult::error(format!(
                         "browser_tabs action=close on a background tab returns no action tree, so \
-                         target [{scope}] cannot apply. Nothing was done. Close the active tab to \
-                         get its tree back, or call browser_snapshot for a scoped tree."
+                         {} cannot apply. Nothing was done. Close the active tab to \
+                         get its tree back, or call browser_snapshot for a scoped tree.",
+                        inert.join(" and ")
                     )));
                 }
             }

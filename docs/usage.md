@@ -175,10 +175,11 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
   operations) read and write the state a page keeps between visits.
 - **Verification:** `browser_verify` runs read-only checks (`visible`,
   `text_visible`, `value`) and returns one verdict per check and no tree.
-- **Opt-in geometry and depth:** every tree-returning tool takes `geometry`
-  (a bounding box per actionable node, in viewport CSS pixels) and
-  `max_depth` (stop the tree at a depth and report what was left out).
-  Both are off by default.
+- **Opt-in geometry, depth and outlines:** every tree-returning tool takes
+  `geometry` (a bounding box per actionable node, in viewport CSS pixels),
+  `max_depth` (stop the tree at a depth and report what was left out), and
+  the structural `outline`, `auto_outline_tokens` and `section` controls.
+  All are off by default.
 - **Console, network, headers & route mocking:** `browser_console`,
   `browser_network` (request/response logs, failed-only filter, response body
   inspection up to 64 KiB, persistent `set_headers`), and lazy `browser_route`
@@ -279,12 +280,13 @@ text, the result says so:
 ```
 
 The MCP result carries the same numbers as a JSON object on its last line:
-`truncated`, `omitted_nodes`, `omitted_text_nodes`, `geometry_nodes` and
-`geometry_missing`.
+`truncated`, `omitted_nodes`, `omitted_text_nodes`, `geometry_nodes`,
+`geometry_missing`, `omitted_actionable_nodes`, `target_missing`, and the
+outline accounting fields described below.
 
-`flashbrowse dump --strict` treats a depth-limited extraction as incomplete
-and exits non-zero, so an unattended run cannot mistake a truncated tree for
-a complete one.
+`flashbrowse dump --strict` treats a depth-limited or outline extraction as
+incomplete and exits non-zero, so an unattended run cannot mistake a
+truncated tree for a complete one.
 
 ## A smaller tree: the compact grammar, targeting and file output
 
@@ -369,6 +371,38 @@ an id the current tree does not have refuses the call and the page stays where
 it was. A scope the tool itself removes, which a `browser_tabs` switch always
 does, is reported as a note with the whole page instead: the action did happen,
 and an error would tell an agent it did not.
+
+### Outlines and structural sections
+
+`--outline` on `open`, `dump` or `act`, and `outline: true` on a
+tree-returning MCP tool, renders landmarks, dialogs, forms, tables, iframes
+and headings instead of the full tree. Each structural entry gets an `s1`,
+`s2`, ... handle, numbered in compressed document order, plus its exact line
+and action counts and estimated subtree tokens. The handle is positional: it
+names the same region for as long as the tree keeps its shape, and a page that
+gains or loses a structural entry renames it, so read the handle from the
+outline you are drilling into. The footer counts every omitted line,
+visible-text line and actionable line. Nothing is silently truncated.
+
+`--auto-outline-tokens N` and `auto_outline_tokens: N` return the full
+lossless tree when its estimated size is within the budget, and the outline
+when it is above it. The estimate is `characters / 4`, rounded up.
+
+Pass `--section s2` or `section: "s2"` to drill into one handle. The full
+subtree and its ancestor lines are returned, with the number of lines outside
+the scope stated. An unknown handle is an explicit error on `open`, `dump` and
+every read-only MCP tool. `act` runs its action before it renders, so there an
+unknown handle, or one the action renamed, answers with the whole page and a
+note saying the action ran and nothing is scoped; losing the action's effect
+to a scope that no longer exists would be worse. `target` and `section` are
+mutually exclusive. The full `ActionMap` and compressed nodes
+stay in the session during an outline, so an action id from the full tree,
+`browser_find`, or a later section snapshot works without re-navigation.
+
+The MCP snapshot report includes `total_nodes`, `total_chars`,
+`estimated_tokens`, `omitted_actionable_nodes`, `outline`, and
+`target_missing` alongside the existing omission counts. Default calls do
+not request an outline and remain byte-identical.
 
 ### Writing the tree to a file
 

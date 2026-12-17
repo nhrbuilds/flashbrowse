@@ -239,7 +239,7 @@ where
                     if req.is_notification() {
                         return Ok(());
                     }
-                    let result = serde_json::json!({"tools": tools::tool_definitions()});
+                    let result = tools::tool_list_payload();
                     let resp = JsonRpcResult {
                         jsonrpc: "2.0".to_string(),
                         id: req.id.clone().unwrap_or(Value::Null),

@@ -140,3 +140,54 @@ async fn http_auth_and_filename_work_and_refuse_a_wrong_type() {
     server.await.unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A section handle on the very first `browser_open` names a region of the
+/// page about to load, so there is no earlier tree to check it against.
+///
+/// It used to be refused before the navigation because the session had no
+/// tree yet, which made the first call on a fresh server impossible while the
+/// CLI accepted the same flag.
+#[tokio::test]
+async fn a_first_open_accepts_a_section_handle() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+    let page = "data:text/html,<html><body><nav><a href=%23top>Nav link</a></nav><main><p>MAIN-SECTION-TEXT</p></main></body></html>";
+    let (server_in, mut client_out) = duplex(64 * 1024);
+    let (server_out, client_in) = duplex(64 * 1024);
+    let mut client_lines = BufReader::new(client_in);
+    let server = tokio::spawn(async move {
+        serve(server_in, server_out, SessionConfig::default())
+            .await
+            .expect("serve")
+    });
+    let resp = roundtrip(
+        &mut client_out,
+        &mut client_lines,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e"}} }),
+    )
+    .await;
+    assert!(resp.get("error").is_none(), "init error: {resp}");
+    let resp = roundtrip(
+        &mut client_out,
+        &mut client_lines,
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open", "arguments": {"url": page, "section": "s2"}}}),
+    )
+    .await;
+    assert_tool_ok(&resp);
+    let text = tool_text(&resp);
+    assert!(
+        text.contains("MAIN-SECTION-TEXT"),
+        "the first open must render the section it was given: {text}"
+    );
+    assert!(
+        // The header line carries the URL, and the URL is the page source,
+        // so the check is per tree line rather than against the whole text.
+        !text
+            .lines()
+            .any(|line| line.trim_start().starts_with('[') && line.contains("Nav link")),
+        "the section scope has to keep the other landmark out: {text}"
+    );
+    drop(client_out);
+    let _ = server.await;
+}

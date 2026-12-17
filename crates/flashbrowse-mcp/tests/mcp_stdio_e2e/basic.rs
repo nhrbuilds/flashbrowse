@@ -141,7 +141,7 @@ async fn test_mcp_stdio_e2e() {
     );
 
     // Opening a popup by user gesture focuses it and leaves the opener selectable.
-    let popup_page = "data:text/html,<html><body><button onclick=\"const w=window.open('about:blank');w.document.body.innerHTML='<h1>Popup content</h1>'\">Open popup</button></body></html>";
+    let popup_page = "data:text/html,<html><body><button onclick=\"const w=window.open('about:blank');w.document.body.innerHTML='<h1>Popup content</h1>'\">Open popup</button><input aria-label=\"Popup code\"></body></html>";
     let resp = roundtrip(
         &mut client_out,
         &mut client_lines,
@@ -158,6 +158,23 @@ async fn test_mcp_stdio_e2e() {
     assert!(
         tool_text(&resp).contains("Popup content"),
         "popup was not focused: {resp}"
+    );
+
+    // The tab list renders no tree, so every tree option is inert there and
+    // has to be refused rather than accepted and ignored.
+    let resp = roundtrip(
+        &mut client_out,
+        &mut client_lines,
+        serde_json::json!({"jsonrpc":"2.0","id":"tabs-inert","method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list","section":"s2"}}}),
+    ).await;
+    let refusal = resp
+        .get("error")
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        refusal.contains("'section'"),
+        "a tree option on the tab list must be refused by name: {resp}"
     );
 
     let resp = roundtrip(
@@ -194,6 +211,17 @@ async fn test_mcp_stdio_e2e() {
     assert!(
         tool_text(&resp).contains("Open popup"),
         "failed to return to opener: {resp}"
+    );
+    let opener_tree = tool_text(&resp);
+    let input_id = action_id_for(&opener_tree, "Popup code");
+    let resp = roundtrip(
+        &mut client_out,
+        &mut client_lines,
+        serde_json::json!({"jsonrpc":"2.0","id":"popup-fill","method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":input_id,"action":"fill","value":"token"}}}),
+    ).await;
+    assert!(
+        tool_text(&resp).contains("Open popup"),
+        "filling the opener refocused its existing popup: {resp}"
     );
     let resp = roundtrip(
         &mut client_out,

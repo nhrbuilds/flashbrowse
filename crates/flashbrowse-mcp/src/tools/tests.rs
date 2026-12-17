@@ -257,6 +257,24 @@ fn an_unknown_tree_format_is_refused_not_defaulted() {
 }
 
 #[test]
+fn outline_options_parse_strictly_and_scopes_do_not_mix() {
+    let options = arg_snapshot_options(&snapshot_args(&serde_json::json!({
+        "outline": true,
+        "auto_outline_tokens": 4000,
+        "section": "s12"
+    })))
+    .expect("valid outline options");
+    assert!(options.outline);
+    assert_eq!(options.auto_outline_tokens, Some(4000));
+    assert_eq!(options.section, Some(12));
+    assert!(arg_snapshot_options(&snapshot_args(&serde_json::json!({"section": "main"}))).is_err());
+    assert!(arg_snapshot_options(&snapshot_args(
+        &serde_json::json!({"target": 2, "section": "s2"})
+    ))
+    .is_err());
+}
+
+#[test]
 fn a_server_default_grammar_is_used_only_when_the_call_omits_one() {
     // The server the CLI starts can carry a grammar of its own
     // (`mcp --tree-format compact`). A call that names one still wins, because
@@ -334,4 +352,49 @@ async fn tree_filename_cannot_escape_the_root() {
         "the tree is written under the root's trees directory"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_tools_list_payload_is_stable_across_calls() {
+    // The payload is a constant of the build, cached so every connection
+    // serves the same definitions without rebuilding them per call.
+    let first = tool_list_payload();
+    let second = tool_list_payload();
+    assert_eq!(first, second);
+    let tools = first
+        .get("tools")
+        .and_then(serde_json::Value::as_array)
+        .expect("the payload carries the tools array");
+    assert!(!tools.is_empty(), "the tools array must not be empty");
+    assert!(tools.iter().all(|t| t.get("name").is_some()));
+}
+
+#[tokio::test]
+async fn a_network_idle_wait_past_the_cap_is_refused_before_any_session() {
+    // The schema caps network_idle_ms at 90000; the handler refuses a value
+    // past the cap on its own, naming the outer 120 s budget, so a caller
+    // that bypasses the schema still cannot burn the whole call budget on a
+    // wait that could never be honored.
+    let handle: SessionHandle = Arc::new(Mutex::new(SessionManager::default()));
+    for ms in [90_001u64, 600_000] {
+        let raw = serde_json::json!({"network_idle_ms": ms});
+        let arguments = Args::of("browser_wait_for", &raw);
+        let error = crate::tools::navigation::call_wait_for(&arguments, &handle)
+            .await
+            .expect_err("a wait past the cap must be refused");
+        let text = error.to_string();
+        assert!(text.contains("90000"), "{text}");
+        assert!(text.contains("120 s"), "{text}");
+    }
+    // A wait on the cap passes the argument stage and reaches the session
+    // check instead (no session here, which is the expected refusal).
+    let raw = serde_json::json!({"network_idle_ms": 90_000});
+    let arguments = Args::of("browser_wait_for", &raw);
+    let error = crate::tools::navigation::call_wait_for(&arguments, &handle)
+        .await
+        .expect_err("no session is open");
+    assert!(
+        error.to_string().contains("no browser session"),
+        "{error:?}"
+    );
 }

@@ -1,6 +1,26 @@
 use super::navigation::focus_new_popup;
 use super::*;
 
+/// The pre-action tab snapshot for popup detection.
+///
+/// The snapshot used to be a fresh `Target.getTargets` round trip on every
+/// `browser_act` and `browser_mouse`, the two highest-frequency tools on
+/// remote endpoints. The session's target event tracker maintains the same
+/// set, so it is cloned instead; a session that has seen no events for the
+/// tabs it inherited (a fresh attach) seeds the tracker from one listing,
+/// and every call after that pays nothing.
+pub(super) async fn existing_tabs_snapshot(
+    session: &mut EngineSession,
+) -> std::collections::HashSet<String> {
+    let known = session.known_page_targets();
+    if !known.is_empty() {
+        return known;
+    }
+    let tabs = session.list_tabs().await.unwrap_or_default();
+    session.seed_page_targets(tabs.clone());
+    tabs.into_iter().map(|t| t.target_id).collect()
+}
+
 pub(super) async fn call_fill_form(
     arguments: &Args<'_>,
     handle: &SessionHandle,
@@ -193,13 +213,7 @@ pub(super) async fn call_act(
             .ok_or_else(|| McpError::InvalidParams("missing required 'action_id'".to_string()))
     };
     let opener = session.target_id().to_string();
-    let existing: std::collections::HashSet<String> = session
-        .list_tabs()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|t| t.target_id)
-        .collect();
+    let existing = existing_tabs_snapshot(session).await;
 
     let prompt_text = arg_opt_string(arguments, "prompt_text")?;
     if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action")? {
@@ -532,13 +546,7 @@ pub(super) async fn call_mouse(
     // click on an action id. The opener and the tabs that existed before the
     // click are what tell the popup apart from the page it came from.
     let opener = session.target_id().to_string();
-    let existing: std::collections::HashSet<String> = session
-        .list_tabs()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|t| t.target_id)
-        .collect();
+    let existing = existing_tabs_snapshot(session).await;
 
     let prompt_text = arg_opt_string(arguments, "prompt_text")?;
     if let Some(dialog_action) = arg_opt_string(arguments, "dialog_action")? {

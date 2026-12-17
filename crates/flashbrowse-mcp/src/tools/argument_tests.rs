@@ -482,8 +482,8 @@ async fn the_census_arguments_refuse_each_failure_mode() {
         ),
         (
             "browser_wait_for",
-            json!({"network_idle_ms": 600001}),
-            vec!["'network_idle_ms'", "at most 600000"],
+            json!({"network_idle_ms": 90001}),
+            vec!["'network_idle_ms'", "at most 90000"],
         ),
         (
             "browser_wait_for",

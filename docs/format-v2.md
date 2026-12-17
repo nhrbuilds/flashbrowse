@@ -94,6 +94,24 @@ and the other tree-returning tools. A server started with
 That is the whole rendering of `crates/flashbrowse-core/tests/fixtures/forms.html`,
 so it can be reproduced offline with the fixture server on port 8098.
 
+## Outline annotations
+
+With `outline: true` or `--outline`, both grammars keep the same structural
+nodes and headings. A structural compact line carries `@sN` after its role
+code, followed by exact subtree accounting:
+
+```text
+nv @s1 Primary (48 lines, 42 actions #1..#42, ~610 tok)
+mn @s2 (1204 lines, 303 actions #43..#345, ~14800 tok)
+ h1 Crate std
+```
+
+The text grammar writes the handle as `[sN]` before the role and spells out
+`est. tokens`. `section: "s2"` and `--section s2` select the full subtree in
+either grammar. The outline footer and `SnapshotMeta` count every omitted
+line, visible-text line and actionable line; the session retains the complete
+action map.
+
 ## Role codes
 
 | code | role | code | role | code | role |
