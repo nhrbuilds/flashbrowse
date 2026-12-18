@@ -6,31 +6,6 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- **A navigation the browser dropped no longer stalls the session.** Chrome can
-  start with its network service crashing and restarting (Windows CI run
-  49980293653 logged it at every launch, before flashbrowse's first command),
-  and a navigation issued while the service is still restarting returns a
-  loader id and then does nothing: no request reaches the server, no lifecycle
-  event arrives for that loader, and the settle spent its whole deadline on
-  `about:blank`. A launch now proves the network service serves a request
-  before the first real navigation, by navigating a throwaway target to a
-  loopback server the probe starts itself, retrying inside a bounded budget and
-  relaunching a browser flashbrowse launched at most once. An attached browser
-  is never probed, navigated or relaunched. The settle also stops waiting out
-  its whole deadline for a navigation that demonstrably never reached the
-  network and re-issues it once, and that re-issue no longer deadlocks on the
-  render lock the first attempt already holds. A settle failure now reports how
-  many requests the browser reported since the navigation was sent.
-
-- **A Firefox navigation that never reports its `load` event says why.** A
-  `browsingContext.navigate` that runs out of its budget on both attempts used
-  to fail with a bare method name, which cannot tell a context Firefox replaced
-  from a document that never committed or a frame that never settled. The
-  failure now carries whether the context is still in the tree, what the tree
-  lists, and what the document reads. The one retry also activates the context
-  first, because the startup escalation creates `background: true` tabs and
-  nothing else brings the session's own context to the front.
-
 ## [1.12.0] - 2026-12-16
 
 A correctness and performance release for the native browser controller, with
@@ -122,6 +97,30 @@ the dense compressor is about ten times faster on the approved table probe.
   aligned to the 60 s `STARTUP_TIMEOUT` for `DiscardedBrowsingContextError`
   (Mozilla Bug 1935104 / Bug 1932916, Puppeteer #13360) without retrying
   unmarked `no such frame` errors.
+- **A navigation the browser dropped no longer stalls the session.** Chrome can
+  start with its network service crashing and restarting (Windows CI run
+  49980293653 logged it at every launch, before flashbrowse's first command),
+  and a navigation issued while the service is still restarting returns a
+  loader id and then does nothing: no request reaches the server, no lifecycle
+  event arrives for that loader, and the settle spent its whole deadline on
+  `about:blank`. A launch now proves the network service serves a request
+  before the first real navigation, by navigating a throwaway target to a
+  loopback server the probe starts itself, retrying inside a bounded budget and
+  relaunching a browser flashbrowse launched at most once. An attached browser
+  is never probed, navigated or relaunched. The settle also stops waiting out
+  its whole deadline for a navigation that demonstrably never reached the
+  network and re-issues it once, and that re-issue no longer deadlocks on the
+  render lock the first attempt already holds. A settle failure now reports how
+  many requests the browser reported since the navigation was sent.
+
+- **A Firefox navigation that never reports its `load` event says why.** A
+  `browsingContext.navigate` that runs out of its budget on both attempts used
+  to fail with a bare method name, which cannot tell a context Firefox replaced
+  from a document that never committed or a frame that never settled. The
+  failure now carries whether the context is still in the tree, what the tree
+  lists, and what the document reads. The one retry also activates the context
+  first, because the startup escalation creates `background: true` tabs and
+  nothing else brings the session's own context to the front.
 
 ### Performance
 
