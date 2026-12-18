@@ -876,10 +876,68 @@ async fn acquire_context<O: StartupOps>(
         elapsed_ms = started.elapsed().as_millis(),
         "startup context acquisition failed; the attempts above are in order"
     );
-    Err(last_error.unwrap_or(BidiError::Timeout {
-        method: "browsingContext.getTree".to_string(),
-        detail: String::new(),
-    }))
+    // The attempts only reached a tracing subscriber, and a CI test run has
+    // none, so the failure a runner sees said nothing about what was tried.
+    // The same summary now travels with the error.
+    let summary = format!(
+        "{STARTUP_EXHAUSTED_MARKER} after {} recorded attempts in {:?}: {:?}",
+        attempts.len(),
+        started.elapsed(),
+        attempts
+    );
+    Err(with_startup_summary(
+        last_error.unwrap_or(BidiError::Timeout {
+            method: "browsingContext.getTree".to_string(),
+            detail: String::new(),
+        }),
+        &summary,
+    ))
+}
+
+/// The phrase a startup context acquisition appends to its error when its
+/// budget or its step cap ran out while Firefox kept discarding contexts.
+pub const STARTUP_EXHAUSTED_MARKER: &str = "flashbrowse startup gave up";
+
+/// True when a startup context acquisition gave up rather than failing on an
+/// error of its own.
+///
+/// A browser that never yields an addressable context inside the startup
+/// budget is a browser a fresh launch may replace; every other failure is the
+/// caller's and is reported as it is.
+pub fn is_startup_exhausted(error: &BidiError) -> bool {
+    match error {
+        BidiError::ProtocolError { message, .. } => message.contains(STARTUP_EXHAUSTED_MARKER),
+        BidiError::Timeout { detail, .. } => detail.contains(STARTUP_EXHAUSTED_MARKER),
+        _ => false,
+    }
+}
+
+/// Append the startup summary to an error without changing its shape.
+///
+/// The discard marker and the protocol error code stay exactly as Firefox sent
+/// them, so a caller that classifies the error still classifies it the same
+/// way.
+fn with_startup_summary(error: BidiError, summary: &str) -> BidiError {
+    match error {
+        BidiError::ProtocolError {
+            method,
+            error,
+            message,
+        } => BidiError::ProtocolError {
+            method,
+            error,
+            message: format!("{message}; {summary}"),
+        },
+        BidiError::Timeout { method, detail } => BidiError::Timeout {
+            method,
+            detail: if detail.is_empty() {
+                summary.to_string()
+            } else {
+                format!("{detail}; {summary}")
+            },
+        },
+        other => other,
+    }
 }
 
 /// The context for a browser this session launched.
@@ -1080,9 +1138,9 @@ pub async fn print(
 #[cfg(test)]
 mod tests {
     use super::{
-        acquire_context, create_body_for_attempt, is_discarded_context, parse_context_tree,
-        retry_on_discarded_context, BidiError, ContextInfo, CreateContextResult, StartupOps,
-        CREATE_BUDGET,
+        acquire_context, create_body_for_attempt, is_discarded_context, is_startup_exhausted,
+        parse_context_tree, retry_on_discarded_context, BidiError, ContextInfo,
+        CreateContextResult, StartupOps, CREATE_BUDGET,
     };
     use serde_json::{json, Value};
 
@@ -1326,6 +1384,30 @@ mod tests {
         assert_eq!(
             ops.created, 3,
             "two discards were not the end of the budget"
+        );
+    }
+
+    /// A startup that ran out of its budget says so on the error, and the
+    /// discard shape survives, so a caller can tell a browser worth replacing
+    /// from a failure of its own. The attempts travel with it because a CI run
+    /// has no tracing subscriber to print them.
+    #[tokio::test(start_paused = true)]
+    async fn a_spent_startup_budget_is_reported_on_the_error() {
+        let mut ops = Scripted::new(vec![context("dead")])
+            .with_probe(|_| Err(discarded("script.evaluate")))
+            .with_create(|| Err(discarded("browsingContext.create")));
+        let error = acquire_context(&mut ops, true)
+            .await
+            .expect_err("nothing usable");
+        assert!(is_startup_exhausted(&error), "unexpected error: {error:?}");
+        assert!(
+            is_discarded_context(&error),
+            "the discard shape must survive the summary: {error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("probe-discarded") && text.contains("create-discarded"),
+            "the attempts must travel with the error: {text}"
         );
     }
 

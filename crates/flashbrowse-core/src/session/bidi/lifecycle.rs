@@ -26,24 +26,79 @@ pub(in crate::session) fn bidi_session_url(ws_url: &str) -> String {
     parsed.to_string()
 }
 
+/// Why a BiDi session could not be set up.
+///
+/// The distinction exists for one caller. A fresh launch whose context
+/// acquisition ran out of its budget while Firefox kept discarding contexts
+/// may replace the browser it started; nothing else is retried.
+pub(super) enum SetupFailure {
+    /// The startup context acquisition gave up. The browser this session
+    /// launched has already been shut down by the time this is returned.
+    StartupExhausted(CoreError),
+    /// Anything else: the caller's failure, reported as it is.
+    Other(CoreError),
+}
+
+impl From<CoreError> for SetupFailure {
+    fn from(error: CoreError) -> Self {
+        SetupFailure::Other(error)
+    }
+}
+
+impl From<flashbrowse_bidi::BidiError> for SetupFailure {
+    fn from(error: flashbrowse_bidi::BidiError) -> Self {
+        SetupFailure::Other(CoreError::Bidi(error))
+    }
+}
+
+impl SetupFailure {
+    pub(super) fn into_core_error(self) -> CoreError {
+        match self {
+            SetupFailure::StartupExhausted(error) | SetupFailure::Other(error) => error,
+        }
+    }
+}
+
 impl BidiSession {
     pub(in crate::session) async fn launch(config: EngineSessionConfig) -> Result<Self, CoreError> {
         config.validate_engine()?;
         if let Some(endpoint) = config.bidi_url.as_deref() {
             return Self::attach(endpoint.to_string(), None, &config).await;
         }
-        let (firefox, client) = flashbrowse_bidi::launch_connected_firefox(FirefoxLaunchOptions {
-            firefox_path: config.firefox_path.clone(),
-            headless: true,
-            remote_debugging_port: 0,
-            user_data_dir: config.user_data_dir.clone(),
-            persistent: config.persistent,
-            extra_args: config.extra_args.clone(),
-        })
-        .await?;
-        let ws_url = firefox.ws_url().to_string();
-        let client = Arc::new(client);
-        Self::setup_session(Some(firefox), client, ws_url, None, None, &config, true).await
+        // A browser that never yields an addressable context inside the
+        // startup budget is replaced once, the way the Chrome launch replaces a
+        // browser whose network service never serves. A second browser that
+        // does the same is reported: that is the host's condition, not a cold
+        // start. An attached browser is never relaunched.
+        let mut replaced = false;
+        loop {
+            let (firefox, client) =
+                flashbrowse_bidi::launch_connected_firefox(FirefoxLaunchOptions {
+                    firefox_path: config.firefox_path.clone(),
+                    headless: true,
+                    remote_debugging_port: 0,
+                    user_data_dir: config.user_data_dir.clone(),
+                    persistent: config.persistent,
+                    extra_args: config.extra_args.clone(),
+                })
+                .await?;
+            let ws_url = firefox.ws_url().to_string();
+            let client = Arc::new(client);
+            match Self::setup_session(Some(firefox), client, ws_url, None, None, &config, true)
+                .await
+            {
+                Ok(sess) => return Ok(sess),
+                Err(SetupFailure::StartupExhausted(error)) if !replaced => {
+                    replaced = true;
+                    tracing::warn!(
+                        target: "flashbrowse_core::session",
+                        %error,
+                        "Firefox never yielded an addressable context; relaunching the browser once"
+                    );
+                }
+                Err(failure) => return Err(failure.into_core_error()),
+            }
+        }
     }
 
     pub(in crate::session) async fn attach(
@@ -78,6 +133,7 @@ impl BidiSession {
             false,
         )
         .await
+        .map_err(SetupFailure::into_core_error)
     }
 
     pub(super) async fn setup_session(
@@ -88,7 +144,7 @@ impl BidiSession {
         expected_target_url: Option<String>,
         config: &EngineSessionConfig,
         is_fresh_launch: bool,
-    ) -> Result<Self, CoreError> {
+    ) -> Result<Self, SetupFailure> {
         let mut new_session = None;
         for attempt in 0..5u32 {
             match new_session_with_cleanup(client.clone()).await {
@@ -108,7 +164,7 @@ impl BidiSession {
                     if let Some(mut ff) = firefox {
                         ff.shutdown().await;
                     }
-                    return Err(err);
+                    return Err(SetupFailure::Other(err));
                 }
             }
         }
@@ -118,9 +174,9 @@ impl BidiSession {
                 if let Some(mut ff) = firefox {
                     ff.shutdown().await;
                 }
-                return Err(CoreError::NavigationFailed(
+                return Err(SetupFailure::Other(CoreError::NavigationFailed(
                     "could not start Firefox WebDriver BiDi session".into(),
-                ));
+                )));
             }
         };
 
@@ -149,7 +205,16 @@ impl BidiSession {
                 // the context it published, and the recovery belongs with the
                 // read. A fresh launch owns the browser, so a dead context is
                 // replaced.
-                browsing_context::context_for_startup(&client).await?
+                match browsing_context::context_for_startup(&client).await {
+                    Ok(startup) => startup,
+                    // A browser that never yields an addressable context inside
+                    // the startup budget is a browser this launch may replace;
+                    // the caller decides.
+                    Err(error) if browsing_context::is_startup_exhausted(&error) => {
+                        return Err(SetupFailure::StartupExhausted(CoreError::Bidi(error)));
+                    }
+                    Err(error) => return Err(SetupFailure::Other(CoreError::Bidi(error))),
+                }
             } else {
                 // An attach has no target context, so the browser's first
                 // addressable context is used as it is. Nothing here may
