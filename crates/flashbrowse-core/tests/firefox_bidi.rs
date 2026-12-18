@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::{Ipv6Addr, SocketAddrV6, TcpListener};
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener, TcpStream};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -91,17 +91,119 @@ fn start_test_server() -> (String, Arc<AtomicBool>) {
 /// read must not sit on the accept loop: it would hold up every request that
 /// follows it.
 fn accept_loop(listener: TcpListener, port: u16, stop_flag: Arc<AtomicBool>) {
+    let mut reported = false;
     while !stop_flag.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((stream, _)) => {
+        match accept_outcome(listener.accept()) {
+            AcceptOutcome::Serve(stream) => {
                 std::thread::spawn(move || serve_request(stream, port));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            AcceptOutcome::Wait => std::thread::sleep(Duration::from_millis(10)),
+            AcceptOutcome::Retry => {
+                // The first one is printed, the rest would only repeat it.
+                if !reported {
+                    reported = true;
+                    eprintln!(
+                        "[firefox_bidi server] accept failed on port {port}; the server keeps accepting"
+                    );
+                }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(_) => break,
         }
     }
+}
+
+/// What the accept loop does with one `accept` result.
+///
+/// An error is not the end of the server. Windows answers a connection the
+/// client aborted before the accept with an error (`WSAECONNABORTED`), and
+/// Firefox aborts the speculative connections it opens, so ending the loop on
+/// the first error left the port accepting nothing at all: the navigation
+/// that followed connected, was never answered, and its document stayed
+/// `about:blank` with no load event, which is what
+/// `firefox_selector_targeting_reaches_child_frames` reported in Windows run
+/// 50212986873. Only the stop flag ends the loop.
+enum AcceptOutcome {
+    /// Hand the connection to a worker.
+    Serve(TcpStream),
+    /// The non-blocking listener has nothing: poll again shortly.
+    Wait,
+    /// The listener refused this connection: keep accepting.
+    Retry,
+}
+
+fn accept_outcome(accepted: std::io::Result<(TcpStream, SocketAddr)>) -> AcceptOutcome {
+    match accepted {
+        Ok((stream, _)) => AcceptOutcome::Serve(stream),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => AcceptOutcome::Wait,
+        Err(_) => AcceptOutcome::Retry,
+    }
+}
+
+/// An accept error never ends the server, and an idle listener only polls.
+///
+/// The policy is pinned here because the error Windows returns for an aborted
+/// connection cannot be produced on demand on every host, and a server that
+/// stops accepting is invisible until a navigation times out.
+#[test]
+fn an_accept_error_does_not_end_the_server() {
+    let aborted: std::io::Result<(TcpStream, SocketAddr)> =
+        Err(std::io::Error::from(std::io::ErrorKind::ConnectionAborted));
+    assert!(
+        matches!(accept_outcome(aborted), AcceptOutcome::Retry),
+        "an aborted connection must not end the accept loop"
+    );
+    let interrupted: std::io::Result<(TcpStream, SocketAddr)> =
+        Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+    assert!(
+        matches!(accept_outcome(interrupted), AcceptOutcome::Retry),
+        "an interrupted accept must not end the accept loop"
+    );
+    let idle: std::io::Result<(TcpStream, SocketAddr)> =
+        Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+    assert!(
+        matches!(accept_outcome(idle), AcceptOutcome::Wait),
+        "an idle listener polls"
+    );
+}
+
+/// The server answers a request while another connection sits open and a
+/// third was closed before it sent anything.
+///
+/// One idle socket must not hold up the requests behind it, and a connection
+/// that goes away must not leave the port accepting nothing. The error
+/// Windows returns for a connection aborted before the accept cannot be
+/// produced on demand here; `an_accept_error_does_not_end_the_server` pins
+/// what the loop does with it.
+#[test]
+fn an_idle_and_an_abandoned_connection_do_not_stop_the_server() {
+    let (base, stop) = start_test_server();
+    let port = server_port(&base);
+    let idle = TcpStream::connect(("127.0.0.1", port)).expect("idle connection");
+    let abandoned = TcpStream::connect(("127.0.0.1", port)).expect("abandoned connection");
+    drop(abandoned);
+
+    let mut client = TcpStream::connect(("127.0.0.1", port)).expect("request connection");
+    client
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("read timeout");
+    client
+        .write_all(b"GET /pixel.png HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .expect("write request");
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).expect("read response");
+    assert!(
+        response.starts_with(b"HTTP/1.1 200 OK"),
+        "the server did not answer a request made behind an idle and an abandoned connection: {:?}",
+        String::from_utf8_lossy(&response[..response.len().min(120)])
+    );
+    assert!(
+        served_paths(port).iter().any(|path| path == "/pixel.png"),
+        "the served paths do not carry the request: {:?}",
+        served_paths(port)
+    );
+
+    drop(idle);
+    stop.store(true, Ordering::Relaxed);
 }
 
 /// Answer one request and record the path it served.
@@ -187,6 +289,24 @@ fn server_port(base: &str) -> u16 {
         .next()
         .and_then(|port| port.parse().ok())
         .unwrap_or(0)
+}
+
+/// Open a page, and when that fails say what the test server answered.
+///
+/// A navigation that never produced a load event is either a browser that
+/// dropped it or a server that never answered it, and the paths this port
+/// served are what tells the two apart. A failure is still a failure.
+async fn open_expecting_service(session: &mut EngineSession, base: &str, path: &str) -> String {
+    match session.open(&format!("{base}{path}")).await {
+        Ok(tree) => tree,
+        Err(error) => {
+            let port = server_port(base);
+            panic!(
+                "open {path}: {error:?}; the server on port {port} answered {:?}",
+                served_paths(port)
+            )
+        }
+    }
 }
 
 fn route_response(
@@ -2185,10 +2305,7 @@ async fn firefox_selector_targeting_reaches_child_frames() {
     let mut session = EngineSession::launch(cfg)
         .await
         .expect("launch Firefox session");
-    session
-        .open(&format!("{base}/frame-selector"))
-        .await
-        .expect("open frame selector");
+    open_expecting_service(&mut session, &base, "/frame-selector").await;
 
     let resolved = session
         .resolve_target(&Target::Selector("#frame-only".to_string()))
