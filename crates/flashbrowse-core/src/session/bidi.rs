@@ -140,6 +140,8 @@ pub(super) struct BidiNetActivity {
     inflight: Arc<std::sync::atomic::AtomicUsize>,
     last_activity_ms: Arc<std::sync::atomic::AtomicU64>,
     started_at_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Requests the browser reported since the last `reset`.
+    started_total: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 const HUNG_REQUEST_MS: u64 = 1000;
@@ -156,10 +158,14 @@ impl BidiNetActivity {
 
     fn reset(&self) {
         self.inflight.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.started_total
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         self.touch();
     }
 
     fn start(&self) {
+        self.started_total
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self
             .inflight
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -178,6 +184,16 @@ impl BidiNetActivity {
             |v| Some(v.saturating_sub(1)),
         );
         self.touch();
+    }
+
+    /// How many requests the browser reported since the last `reset`.
+    ///
+    /// A navigation that never produced a load event is either one the
+    /// browser never sent or one that nothing answered, and this count is
+    /// what tells the two apart.
+    pub(super) fn requests_since_reset(&self) -> usize {
+        self.started_total
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn idle(&self, quiet_ms: u64) -> bool {
@@ -321,6 +337,13 @@ pub(super) struct BidiSession {
     pub(super) faithful_render_restore_needed: Arc<AtomicBool>,
     pub(super) driver: BiDiDriver,
     pub(super) net: BidiNetActivity,
+    /// Whether the next navigation must first bring this session's context to
+    /// the front.
+    ///
+    /// Set when the startup escalation had to create the context with
+    /// `background: true`, which nothing else ever activates. It is cleared by
+    /// the first navigation, whatever that navigation does.
+    pub(super) activate_before_first_navigation: bool,
     pub(super) action_map: ActionMap,
     /// Session-scoped action IDs.
     ///

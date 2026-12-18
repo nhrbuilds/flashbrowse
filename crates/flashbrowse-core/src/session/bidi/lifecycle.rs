@@ -189,38 +189,46 @@ impl BidiSession {
                 .unwrap_or("")
                 .to_string();
 
-            let (context_id, target_user_context) = if let Some(ctx) = target_context {
-                let tree = browsing_context::get_tree_with_timeout(
-                    &client,
-                    None,
-                    Some(0),
-                    STARTUP_TIMEOUT,
-                )
-                .await?;
-                let found = resolve_attach_context(&tree, &ctx, expected_target_url.as_deref())?;
-                (found.context.clone(), found.user_context.clone())
-            } else if is_fresh_launch {
-                // The tree read, the liveness probe and the tab create are one
-                // startup step: a browser that is still starting can discard
-                // the context it published, and the recovery belongs with the
-                // read. A fresh launch owns the browser, so a dead context is
-                // replaced.
-                match browsing_context::context_for_startup(&client).await {
-                    Ok(startup) => startup,
-                    // A browser that never yields an addressable context inside
-                    // the startup budget is a browser this launch may replace;
-                    // the caller decides.
-                    Err(error) if browsing_context::is_startup_exhausted(&error) => {
-                        return Err(SetupFailure::StartupExhausted(CoreError::Bidi(error)));
+            let (context_id, target_user_context, activate_before_first_navigation) =
+                if let Some(ctx) = target_context {
+                    let tree = browsing_context::get_tree_with_timeout(
+                        &client,
+                        None,
+                        Some(0),
+                        STARTUP_TIMEOUT,
+                    )
+                    .await?;
+                    let found =
+                        resolve_attach_context(&tree, &ctx, expected_target_url.as_deref())?;
+                    (found.context.clone(), found.user_context.clone(), false)
+                } else if is_fresh_launch {
+                    // The tree read, the liveness probe and the tab create are one
+                    // startup step: a browser that is still starting can discard
+                    // the context it published, and the recovery belongs with the
+                    // read. A fresh launch owns the browser, so a dead context is
+                    // replaced.
+                    match browsing_context::context_for_startup_detailed(&client).await {
+                        Ok(startup) => (
+                            startup.context,
+                            startup.user_context,
+                            startup.created_in_background,
+                        ),
+                        // A browser that never yields an addressable context
+                        // inside the startup budget is a browser this launch
+                        // may replace; the caller decides.
+                        Err(error) if browsing_context::is_startup_exhausted(&error) => {
+                            return Err(SetupFailure::StartupExhausted(CoreError::Bidi(error)));
+                        }
+                        Err(error) => return Err(SetupFailure::Other(CoreError::Bidi(error))),
                     }
-                    Err(error) => return Err(SetupFailure::Other(CoreError::Bidi(error))),
-                }
-            } else {
-                // An attach has no target context, so the browser's first
-                // addressable context is used as it is. Nothing here may
-                // navigate it: that document belongs to whoever attached.
-                browsing_context::context_for_attach(&client).await?
-            };
+                } else {
+                    // An attach has no target context, so the browser's first
+                    // addressable context is used as it is. Nothing here may
+                    // navigate it: that document belongs to whoever attached.
+                    let (context, user_context) =
+                        browsing_context::context_for_attach(&client).await?;
+                    (context, user_context, false)
+                };
 
             let mut sess = Self::build_on_client(BuildClientParams {
                 firefox,
@@ -233,6 +241,7 @@ impl BidiSession {
                 default_ua,
                 config,
                 set_default_viewport: is_fresh_launch,
+                activate_before_first_navigation,
             })
             .await?;
 
@@ -295,6 +304,7 @@ impl BidiSession {
             default_ua,
             config,
             set_default_viewport,
+            activate_before_first_navigation,
         } = params;
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
 
@@ -458,6 +468,7 @@ impl BidiSession {
             faithful_render_restore_needed: Arc::new(AtomicBool::new(false)),
             driver,
             net,
+            activate_before_first_navigation,
             action_map: ActionMap::new(),
             action_space: ActionIdSpace::new(),
             document_keyer: DocumentKeyer::new(),
@@ -690,6 +701,9 @@ pub(super) struct BuildClientParams<'a> {
     pub(super) default_ua: String,
     pub(super) config: &'a EngineSessionConfig,
     pub(super) set_default_viewport: bool,
+    /// Whether the context was created in the background by the startup
+    /// escalation and still has to be brought to the front.
+    pub(super) activate_before_first_navigation: bool,
 }
 
 struct ObserverSetup<'a> {

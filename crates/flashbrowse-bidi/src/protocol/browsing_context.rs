@@ -229,6 +229,7 @@ pub async fn navigate_with_timeout(
         "wait": wait,
     });
     let mut attempt = 0u32;
+    let mut activation: Option<String> = None;
     loop {
         attempt = attempt.saturating_add(1);
         match client
@@ -245,7 +246,14 @@ pub async fn navigate_with_timeout(
                     return Ok(result);
                 }
                 if attempt == 2 {
-                    let detail = navigate_timeout_diagnostics(client, context, url, timeout).await;
+                    let detail = navigate_timeout_diagnostics(
+                        client,
+                        context,
+                        url,
+                        timeout,
+                        activation.as_deref(),
+                    )
+                    .await;
                     return Err(BidiError::Timeout { method, detail });
                 }
                 // The first navigation of a cold browser can outlast the budget
@@ -256,19 +264,28 @@ pub async fn navigate_with_timeout(
                 // startup escalation creates `background: true` tabs, and
                 // nothing else ever brings this session's own context to the
                 // front. Activation touches no document, so it is done here, on
-                // the retry path, and nowhere else.
+                // the retry path, and nowhere else. Whether it worked is part
+                // of the failure, because a tab that could not be activated is
+                // a different problem from a tab that was and still stalled.
                 match activate(client, context).await {
-                    Ok(()) => tracing::warn!(
-                        url,
-                        context,
-                        "navigation timed out; the context was activated and the navigation is retried once"
-                    ),
-                    Err(error) => tracing::warn!(
-                        url,
-                        context,
-                        %error,
-                        "navigation timed out; the context could not be activated, retrying once"
-                    ),
+                    Ok(()) => {
+                        activation = Some("the retry activated the context".to_string());
+                        tracing::warn!(
+                            url,
+                            context,
+                            "navigation timed out; the context was activated and the navigation is retried once"
+                        );
+                    }
+                    Err(error) => {
+                        activation =
+                            Some(format!("the retry could not activate the context: {error}"));
+                        tracing::warn!(
+                            url,
+                            context,
+                            %error,
+                            "navigation timed out; the context could not be activated, retrying once"
+                        );
+                    }
                 }
             }
             Err(error) => return Err(error),
@@ -288,8 +305,12 @@ async fn navigate_timeout_diagnostics(
     context: &str,
     url: &str,
     timeout: std::time::Duration,
+    activation: Option<&str>,
 ) -> String {
     const DIAGNOSTIC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+    let suffix = activation
+        .map(|note| format!("; {note}"))
+        .unwrap_or_default();
     let listed = match get_tree_with_timeout(client, None, Some(0), DIAGNOSTIC_TIMEOUT).await {
         Ok(tree) => tree
             .iter()
@@ -297,7 +318,7 @@ async fn navigate_timeout_diagnostics(
             .collect::<Vec<_>>(),
         Err(error) => {
             return format!(
-                "no load event for {url} within {timeout:?} on two attempts; the context tree could not be read: {error}"
+                "no load event for {url} within {timeout:?} on two attempts; the context tree could not be read: {error}{suffix}"
             )
         }
     };
@@ -319,7 +340,7 @@ async fn navigate_timeout_diagnostics(
         Err(error) => format!("unreadable ({error})"),
     };
     format!(
-        "no load event for {url} within {timeout:?} on two attempts; the context {context} is {}; the tree lists {listed:?}; the document reads {document}",
+        "no load event for {url} within {timeout:?} on two attempts; the context {context} is {}; the tree lists {listed:?}; the document reads {document}{suffix}",
         if still_listed {
             "still listed"
         } else {
@@ -721,7 +742,7 @@ impl StartupOps for BidiStartup<'_> {
 async fn acquire_context<O: StartupOps>(
     ops: &mut O,
     probe: bool,
-) -> Result<(String, Option<String>), BidiError> {
+) -> Result<(String, Option<String>, bool), BidiError> {
     let started = tokio::time::Instant::now();
     let mut state = StartupState::default();
     let mut last_error: Option<BidiError> = None;
@@ -788,14 +809,20 @@ async fn acquire_context<O: StartupOps>(
             StartupStep::Create => {
                 let body = create_body_for_attempt(state.creates, "tab", None, None);
                 warn_on_create_escalation(state.creates, &body);
+                // The escalation's `background: true` is what a caller has to
+                // know about: nothing has brought this tab to the front yet.
+                let created_in_background = body
+                    .get("background")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 state.creates = state.creates.saturating_add(1);
                 match ops.create(body).await {
                     Ok(context_id) => {
                         if !probe {
-                            return Ok((context_id, None));
+                            return Ok((context_id, None, created_in_background));
                         }
                         match ops.probe(&context_id, call_timeout).await {
-                            Ok(()) => return Ok((context_id, None)),
+                            Ok(()) => return Ok((context_id, None, created_in_background)),
                             Err(error) if is_discarded_context(&error) => {
                                 attempts.push((step, context_id.clone(), "created-discarded"));
                                 tracing::warn!(
@@ -822,7 +849,7 @@ async fn acquire_context<O: StartupOps>(
                 let context_id = candidate.context.clone();
                 let user_context = candidate.user_context.clone();
                 if !probe {
-                    return Ok((context_id, user_context));
+                    return Ok((context_id, user_context, false));
                 }
                 match ops.probe(&context_id, call_timeout).await {
                     Ok(()) => {
@@ -833,7 +860,7 @@ async fn acquire_context<O: StartupOps>(
                             elapsed_ms = started.elapsed().as_millis(),
                             "startup context is addressable"
                         );
-                        return Ok((context_id, user_context));
+                        return Ok((context_id, user_context, false));
                     }
                     // Confirmed dead: skip it at once, no sleep, and it is
                     // never selected again.
@@ -940,15 +967,45 @@ fn with_startup_summary(error: BidiError, summary: &str) -> BidiError {
     }
 }
 
-/// The context for a browser this session launched.
+/// The context for a browser this session launched, and how it was obtained.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupContext {
+    /// The browsing context the session works in.
+    pub context: String,
+    /// The user context it belongs to, when Firefox reports one.
+    pub user_context: Option<String>,
+    /// True when this startup created the context with `background: true`.
+    ///
+    /// The escalation to a background tab or window skips Gecko's visibility
+    /// IPC, and nothing else ever brings that tab to the front. A caller that
+    /// is about to navigate it for the first time has to know.
+    pub created_in_background: bool,
+}
+
+/// The context for a browser this session launched, with its origin.
 ///
 /// A fresh launch owns the browser, so a context it cannot address is replaced:
 /// candidates are probed read-only and a dead one is excluded rather than
 /// selected again.
+pub async fn context_for_startup_detailed(
+    client: &BidiClient,
+) -> Result<StartupContext, BidiError> {
+    let (context, user_context, created_in_background) =
+        acquire_context(&mut BidiStartup { client }, true).await?;
+    Ok(StartupContext {
+        context,
+        user_context,
+        created_in_background,
+    })
+}
+
+/// The context for a browser this session launched.
 pub async fn context_for_startup(
     client: &BidiClient,
 ) -> Result<(String, Option<String>), BidiError> {
-    acquire_context(&mut BidiStartup { client }, true).await
+    context_for_startup_detailed(client)
+        .await
+        .map(|startup| (startup.context, startup.user_context))
 }
 
 /// The context of a browser this session attached to.
@@ -959,7 +1016,47 @@ pub async fn context_for_startup(
 pub async fn context_for_attach(
     client: &BidiClient,
 ) -> Result<(String, Option<String>), BidiError> {
-    acquire_context(&mut BidiStartup { client }, false).await
+    acquire_context(&mut BidiStartup { client }, false)
+        .await
+        .map(|(context, user_context, _)| (context, user_context))
+}
+
+/// A context this session created, and how it was created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedContext {
+    /// The browsing context that was created.
+    pub context: String,
+    /// True when the payload that created it carried `background: true`,
+    /// which the escalation does after a discarded foreground attempt. Nothing
+    /// has brought such a tab to the front.
+    pub created_in_background: bool,
+}
+
+/// Create a context, reporting whether the escalation created it in the
+/// background.
+pub async fn create_detailed(
+    client: &BidiClient,
+    context_type: &str,
+    user_context: Option<&str>,
+    reference_context: Option<&str>,
+) -> Result<CreatedContext, BidiError> {
+    let mut attempt: usize = 0;
+    let mut created_in_background = false;
+    let resp = retry_on_discarded_context(CREATE_BUDGET, |_| {
+        let body = create_body_for_attempt(attempt, context_type, user_context, reference_context);
+        warn_on_create_escalation(attempt, &body);
+        created_in_background = body
+            .get("background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        attempt = attempt.saturating_add(1);
+        async move { create_once(client, &body).await }
+    })
+    .await?;
+    Ok(CreatedContext {
+        context: resp.context,
+        created_in_background,
+    })
 }
 
 pub async fn create(
@@ -968,15 +1065,9 @@ pub async fn create(
     user_context: Option<&str>,
     reference_context: Option<&str>,
 ) -> Result<String, BidiError> {
-    let mut attempt: usize = 0;
-    let resp = retry_on_discarded_context(CREATE_BUDGET, |_| {
-        let body = create_body_for_attempt(attempt, context_type, user_context, reference_context);
-        warn_on_create_escalation(attempt, &body);
-        attempt = attempt.saturating_add(1);
-        async move { create_once(client, &body).await }
-    })
-    .await?;
-    Ok(resp.context)
+    create_detailed(client, context_type, user_context, reference_context)
+        .await
+        .map(|created| created.context)
 }
 
 pub async fn close(client: &BidiClient, context: &str) -> Result<(), BidiError> {
@@ -1315,7 +1406,7 @@ mod tests {
                 Ok(())
             }
         });
-        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        let (context_id, _, _) = acquire_context(&mut ops, true).await.expect("a context");
         assert_eq!(context_id, "live");
         assert_eq!(
             ops.probed,
@@ -1330,7 +1421,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_empty_tree_creates_one_replacement() {
         let mut ops = Scripted::new(Vec::new()).with_create(|| Ok("created-1".to_string()));
-        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        let (context_id, _, _) = acquire_context(&mut ops, true).await.expect("a context");
         assert_eq!(context_id, "created-1");
         assert_eq!(ops.created, 1);
     }
@@ -1379,12 +1470,47 @@ mod tests {
                 counter.set(counter.get() + 1);
                 Ok(format!("created-{}", counter.get()))
             });
-        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        let (context_id, _, _) = acquire_context(&mut ops, true).await.expect("a context");
         assert_eq!(context_id, "created-3");
         assert_eq!(
             ops.created, 3,
             "two discards were not the end of the budget"
         );
+    }
+
+    /// A replacement the escalation created with `background: true` is
+    /// reported as such, so a caller can bring it to the front before it
+    /// navigates that tab for the first time.
+    #[tokio::test(start_paused = true)]
+    async fn an_escalated_background_tab_is_reported() {
+        let counter = std::cell::Cell::new(0);
+        let mut ops = Scripted::new(Vec::new()).with_create(move || {
+            counter.set(counter.get() + 1);
+            if counter.get() == 1 {
+                Err(discarded("browsingContext.create"))
+            } else {
+                Ok("created-2".to_string())
+            }
+        });
+        let (context_id, _, created_in_background) =
+            acquire_context(&mut ops, true).await.expect("a context");
+        assert_eq!(context_id, "created-2");
+        assert!(
+            created_in_background,
+            "the second create is the escalated background tab"
+        );
+    }
+
+    /// A context the tree already offered was not created by this startup, so
+    /// nothing about it is reported as a background tab.
+    #[tokio::test(start_paused = true)]
+    async fn a_context_from_the_tree_is_not_a_background_tab() {
+        let mut ops = Scripted::new(vec![context("existing")]);
+        let (context_id, _, created_in_background) =
+            acquire_context(&mut ops, true).await.expect("a context");
+        assert_eq!(context_id, "existing");
+        assert!(!created_in_background);
+        assert_eq!(ops.created, 0);
     }
 
     /// A startup that ran out of its budget says so on the error, and the
@@ -1458,7 +1584,7 @@ mod tests {
     async fn attach_takes_the_first_context_without_probing() {
         let mut ops = Scripted::new(vec![context("existing")])
             .with_probe(|_| panic!("an attach must never probe"));
-        let (context_id, _) = acquire_context(&mut ops, false).await.expect("a context");
+        let (context_id, _, _) = acquire_context(&mut ops, false).await.expect("a context");
         assert_eq!(context_id, "existing");
         assert_eq!(ops.reads, 1);
         assert!(ops.probed.is_empty());
@@ -1476,7 +1602,7 @@ mod tests {
                     Ok(())
                 }
             });
-        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        let (context_id, _, _) = acquire_context(&mut ops, true).await.expect("a context");
         assert_eq!(context_id, "live-1");
         assert_eq!(ops.probed, vec!["dead".to_string(), "live-1".to_string()]);
     }
@@ -1497,7 +1623,7 @@ mod tests {
                 Ok(())
             }
         });
-        let (context_id, _) = acquire_context(&mut ops, true).await.expect("a context");
+        let (context_id, _, _) = acquire_context(&mut ops, true).await.expect("a context");
         assert_eq!(context_id, "slow");
         assert_eq!(ops.probed, vec!["slow".to_string(); 3]);
         assert_eq!(ops.created, 0);

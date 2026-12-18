@@ -11,18 +11,20 @@ impl BidiSession {
             .as_deref()
             .ok_or_else(|| CoreError::NavigationFailed("new Firefox user context was lost".into()))?
             .to_string();
-        let ctx_id = browsing_context::create(&self.client, "tab", Some(&user_ctx), None).await?;
+        let created =
+            browsing_context::create_detailed(&self.client, "tab", Some(&user_ctx), None).await?;
         let mut sess = Self::build_on_client(super::lifecycle::BuildClientParams {
             firefox: None,
             client: self.client.clone(),
             ws_url: self.ws_url.clone(),
             bidi_session_id: self.bidi_session_id.clone(),
-            context_id: ctx_id,
+            context_id: created.context,
             target_user_context: Some(user_ctx.clone()),
             owned_user_context: Some(user_ctx),
             default_ua: String::new(),
             config,
             set_default_viewport: true,
+            activate_before_first_navigation: created.created_in_background,
         })
         .await?;
         // The overrides belong to the browser session, so the new context
@@ -143,6 +145,8 @@ impl BidiSession {
             default_ua: String::new(),
             config,
             set_default_viewport: false,
+            // The switch activated this tab itself before building on it.
+            activate_before_first_navigation: false,
         })
         .await
         {

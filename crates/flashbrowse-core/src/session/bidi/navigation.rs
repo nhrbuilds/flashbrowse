@@ -4,6 +4,34 @@ use crate::session::navigation_identity::{
 };
 use crate::session::{document_block, shift_tree_into_block};
 
+/// Append what the browser reported since the navigation was sent to a
+/// navigate timeout.
+///
+/// Only a timeout carries a detail of its own; every other error is reported
+/// exactly as the browser or the transport produced it.
+fn with_request_evidence(
+    error: flashbrowse_bidi::BidiError,
+    requests: usize,
+) -> flashbrowse_bidi::BidiError {
+    match error {
+        flashbrowse_bidi::BidiError::Timeout { method, detail } => {
+            let evidence = format!(
+                "the browser reported {requests} request{} since the navigation was sent",
+                if requests == 1 { "" } else { "s" }
+            );
+            flashbrowse_bidi::BidiError::Timeout {
+                method,
+                detail: if detail.is_empty() {
+                    evidence
+                } else {
+                    format!("{detail}; {evidence}")
+                },
+            }
+        }
+        other => other,
+    }
+}
+
 impl BidiSession {
     pub(super) async fn refresh_title_url(&mut self) {
         if let Ok(Value::String(s)) = self.driver.evaluate("document.title").await {
@@ -88,6 +116,21 @@ impl BidiSession {
         let before_identity = DocumentIdentity::read(&self.driver).await;
 
         self.net.reset();
+        // A context the startup escalation created with `background: true` has
+        // never been brought to the front, and a hidden tab is one shape a
+        // stalled load takes. It is this session's own tab, so activating it
+        // touches nobody else's document, and it happens once.
+        if self.activate_before_first_navigation {
+            self.activate_before_first_navigation = false;
+            if let Err(error) = browsing_context::activate(&self.client, &self.context_id).await {
+                tracing::warn!(
+                    target: "flashbrowse_core::session",
+                    context = %self.context_id,
+                    %error,
+                    "the context created in the background could not be activated before its first navigation"
+                );
+            }
+        }
         let t_nav = std::time::Instant::now();
         // The navigate budget is the 30s `NAVIGATE_TIMEOUT`, but a loaded
         // runner needs the deadline the existing scale path already moves
@@ -108,8 +151,12 @@ impl BidiSession {
                 self.invalidate_tree();
                 // A BiDi transport or protocol failure, not a browser error
                 // page: `CoreError::Bidi` keeps a navigate timeout from
-                // reading as "the page failed to load".
-                return Err(CoreError::Bidi(err));
+                // reading as "the page failed to load". How many requests the
+                // browser reported since the navigation was sent travels with
+                // a timeout, because zero means the browser never sent it and
+                // more means nothing answered it.
+                let requests = self.net.requests_since_reset();
+                return Err(CoreError::Bidi(with_request_evidence(err, requests)));
             }
         };
         let nav_ms = t_nav.elapsed().as_millis() as u64;
