@@ -443,7 +443,7 @@ pub(super) async fn call_screenshot(
                 };
                 if marked.omitted > 0 {
                     listing.push_str(&format!(
-                        "\n{} further action IDs were not marked: the page has more than {} actionable elements.",
+                        "\n{} action IDs of this capture were not marked. At most {} boxes are drawn, an element with no measurable box gets no tag, and an element outside the picture is not marked; the ids that were left out are still valid for browser_act.",
                         marked.omitted, flashbrowse_core::marks::MAX_MARK_BOXES
                     ));
                 }

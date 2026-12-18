@@ -82,9 +82,28 @@ pub struct MarkedScreenshot {
     /// Marks that were drawn, in ascending action-ID order. A mark is listed
     /// only when its number was actually drawn on the image.
     pub marks: Vec<MarkBox>,
-    /// Action IDs the caller never offered to the compositor, so a truncated
-    /// capture is reported instead of silently looking complete.
+    /// Action IDs of the session that this capture does not mark, whatever
+    /// the reason: past [`MAX_MARK_BOXES`], without a measurable box, or
+    /// outside the captured region.
+    ///
+    /// Every actionable ID of the session is on exactly one side of this
+    /// pair, so `marks.len() + omitted` is the size of the action map the
+    /// capture was taken from.
     pub omitted: usize,
+}
+
+/// Count the action IDs of one capture that are not marked on it.
+///
+/// The session knows `known` actionable IDs and the compositor drew `drawn`
+/// marks. The difference is the whole of what the picture leaves unmarked,
+/// which is not the same as the IDs past [`MAX_MARK_BOXES`]: an ID whose box
+/// could not be measured and an ID whose box lies outside the captured
+/// region were drawn no tag either, and counting only the cap overflow
+/// dropped them from the report. A page of 600 buttons captured with 417 of
+/// them on screen then reported 100 omitted instead of 183, and nothing
+/// anywhere said where the other 83 went.
+pub fn omitted_ids(known: usize, drawn: usize) -> usize {
+    known.saturating_sub(drawn)
 }
 
 /// Largest picture a capture may produce, in pixels.
@@ -103,8 +122,9 @@ pub const MAX_CAPTURE_PIXELS: u64 = 64_000_000;
 ///
 /// Every box costs one geometry round trip, so an unbounded page would spend
 /// the whole outer tool deadline walking the action map. IDs are visited in
-/// ascending order and whatever is left over is reported, so a truncated
-/// capture says so instead of looking complete.
+/// ascending order, and every ID that ends up without a tag is counted by
+/// [`omitted_ids`], so a partial capture says how much of the page it left
+/// out instead of looking complete.
 pub const MAX_MARK_BOXES: usize = 500;
 
 /// Most marks written into the text companion.
@@ -684,6 +704,37 @@ mod tests {
         assert!(bad_scale
             .to_pixels(&mark(1, 0.0, 0.0, 10.0, 10.0))
             .is_none());
+    }
+
+    /// Every action ID of the session is either drawn or counted, whatever
+    /// kept it off the picture.
+    ///
+    /// The counts are the shape of the 600-button page the marked-capture
+    /// test uses, captured so that only the part of it on screen is drawn:
+    /// 500 IDs are offered to the compositor, 417 of them have their box
+    /// inside the picture, and the other 83 are below the fold. Counting the
+    /// IDs past the cap reported 100 omitted, and the 83 the picture does
+    /// not show were in neither list.
+    #[test]
+    fn every_action_id_is_drawn_or_counted() {
+        let known = 600;
+        let drawn = 417;
+        let omitted = omitted_ids(known, drawn);
+        assert_eq!(omitted, 183, "the unmarked IDs are all of the shortfall");
+        assert_ne!(
+            omitted,
+            known - MAX_MARK_BOXES,
+            "reporting only the cap overflow loses the IDs the picture does not show"
+        );
+        assert_eq!(drawn + omitted, known, "nothing may fall between the two");
+    }
+
+    #[test]
+    fn an_empty_capture_omits_every_known_id() {
+        assert_eq!(omitted_ids(600, 0), 600);
+        assert_eq!(omitted_ids(0, 0), 0);
+        // A pair that cannot happen must not wrap to a huge omission.
+        assert_eq!(omitted_ids(3, 9), 0);
     }
 
     #[test]

@@ -6,6 +6,15 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A marked capture counts every action ID it does not mark.** The omission
+  count was the number of IDs past the 500-box cap, so an element with no
+  measurable box and an element outside the captured region were in neither
+  the mark list nor the omitted count: a 600-button page whose capture showed
+  417 of them reported 100 omitted instead of 183, and the picture looked
+  complete. The count now comes from the picture, so
+  `marks.len() + omitted` is the size of the action map the capture was taken
+  from, on both engines.
+
 ## [1.12.1] - 2026-12-18
 
 A patch release for Firefox startup and navigation on a loaded host.

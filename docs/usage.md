@@ -905,8 +905,11 @@ outside the captured region is not marked at all. Combining `marks` with
 A mark is listed only when its number was actually drawn. The tag shrinks to
 fit a small element clip rather than being dropped, and a picture too small for
 even the smallest tag is left unmarked instead of being listed as marked. The
-listing is bounded at 200 marks and 120 characters per name, and a page with
-more than 500 actionable elements reports how many IDs were not marked. A
+listing is bounded at 200 marks and 120 characters per name. Every action ID
+of the page is either listed or counted: the count of IDs that were not marked
+covers all three reasons a tag can be missing, which are the IDs past the
+500-box cap, an element with no measurable box, and an element outside the
+captured region. A
 capture larger than 64 megapixels is refused with an error naming the size,
 because decoding it would allocate hundreds of megabytes; capture a viewport or
 an element clip instead.

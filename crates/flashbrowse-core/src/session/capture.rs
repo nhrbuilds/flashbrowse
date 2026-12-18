@@ -275,12 +275,17 @@ impl CdpSession {
         opts: ScreenshotOptions,
     ) -> Result<crate::marks::MarkedScreenshot, CoreError> {
         let transform_opts = opts.clone();
+        let known = self.action_map.len();
         let (png, clip) = self.capture_png_inner(opts).await?;
-        let (marks, omitted) = self.collect_mark_boxes().await?;
+        let marks = self.collect_mark_boxes().await?;
         let transform = self.mark_transform(&transform_opts, clip.as_ref()).await?;
         let mut marked =
             crate::marks::composite(&png, &marks, transform).map_err(CoreError::MarksFailed)?;
-        marked.omitted = omitted;
+        // Counted from what the picture carries, not from what was offered:
+        // an action ID that had no measurable box, or whose box is outside
+        // this capture, is not marked either, and the caller has to hear
+        // about it.
+        marked.omitted = crate::marks::omitted_ids(known, marked.marks.len());
         Ok(marked)
     }
 
@@ -515,21 +520,23 @@ impl CdpSession {
         })
     }
 
-    /// Document-space boxes for the action IDs in the current action map, plus
-    /// how many IDs were left out by [`crate::marks::MAX_MARK_BOXES`].
+    /// Document-space boxes for up to [`crate::marks::MAX_MARK_BOXES`] action
+    /// IDs of the current action map.
     ///
     /// Nothing is scrolled into view: a mark must describe where an element is
     /// in the captured picture, not where it would be after scrolling.
     ///
+    /// An ID this returns no box for is not lost: the caller counts the IDs
+    /// the compositor did not draw, so the capture reports every one of them.
+    ///
     /// The boxes are read a few at a time. A page with hundreds of actions
     /// used to pay one round trip after another for the whole list, and a
     /// loopback round trip is still about half a millisecond.
-    async fn collect_mark_boxes(&self) -> Result<(Vec<crate::marks::MarkBox>, usize), CoreError> {
+    async fn collect_mark_boxes(&self) -> Result<Vec<crate::marks::MarkBox>, CoreError> {
         const MARK_BOX_CONCURRENCY: usize = 8;
         let (page_x, page_y) = self.visual_viewport_offset().await?;
         let mut ids: Vec<u32> = self.action_map.keys().copied().collect();
         ids.sort_unstable();
-        let omitted = ids.len().saturating_sub(crate::marks::MAX_MARK_BOXES);
         ids.truncate(crate::marks::MAX_MARK_BOXES);
         // The offsets of the out-of-process frames are measured once each,
         // before the boxes: a shared cache behind a concurrent loop would
@@ -593,7 +600,7 @@ impl CdpSession {
             .await;
         // `buffered` keeps the order of the ids, so the marks stay in action
         // id order without a second sort.
-        Ok((boxes.into_iter().flatten().collect(), omitted))
+        Ok(boxes.into_iter().flatten().collect())
     }
 
     /// The offsets of the out-of-process frames among the measured actions.

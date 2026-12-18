@@ -494,6 +494,17 @@ async fn a_page_with_too_many_actions_reports_what_it_omitted() {
         .await
         .expect("marked capture");
 
+    // The page itself, and what the session made of it. When the two disagree
+    // the shortfall is in the tree, not in the marks, and the failure says so
+    // instead of only naming a total.
+    let buttons = session
+        .evaluate("document.querySelectorAll('button').length")
+        .await
+        .expect("button count")
+        .as_u64()
+        .unwrap_or(0);
+    let actionable = session.action_map().len();
+
     assert!(
         marked.marks.len() <= flashbrowse_core::marks::MAX_MARK_BOXES,
         "the compositor must not collect more than the cap: {}",
@@ -502,6 +513,17 @@ async fn a_page_with_too_many_actions_reports_what_it_omitted() {
     assert!(
         marked.omitted > 0,
         "a page above the cap must report the ids it left out"
+    );
+    assert_eq!(
+        marked.omitted + marked.marks.len(),
+        actionable,
+        "the marks plus the omitted count must account for every action id: \
+         the session holds {actionable} ids for a page of {buttons} buttons, and the capture drew {}",
+        marked.marks.len()
+    );
+    assert_eq!(
+        actionable, 600,
+        "a page of {buttons} buttons must register one action id per button"
     );
     assert_eq!(
         marked.omitted + marked.marks.len(),

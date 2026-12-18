@@ -66,12 +66,16 @@ impl BidiSession {
         opts: ScreenshotOptions,
     ) -> Result<crate::marks::MarkedScreenshot, CoreError> {
         let transform_opts = opts.clone();
+        let known = self.action_map.len();
         let (png, clip) = self.capture_png(opts).await?;
-        let (marks, omitted) = self.collect_mark_boxes().await?;
+        let marks = self.collect_mark_boxes().await?;
         let transform = self.mark_transform(&transform_opts, clip.as_ref()).await?;
         let mut marked =
             crate::marks::composite(&png, &marks, transform).map_err(CoreError::MarksFailed)?;
-        marked.omitted = omitted;
+        // Counted from what the picture carries, not from what was offered:
+        // an action ID with no rectangle, or with a rectangle outside this
+        // capture, is not marked either, and the caller has to hear about it.
+        marked.omitted = crate::marks::omitted_ids(known, marked.marks.len());
         Ok(marked)
     }
 
@@ -279,16 +283,18 @@ impl BidiSession {
         })
     }
 
-    /// Document-space boxes for the action IDs in the current action map, plus
-    /// how many IDs were left out by [`crate::marks::MAX_MARK_BOXES`].
+    /// Document-space boxes for up to [`crate::marks::MAX_MARK_BOXES`] action
+    /// IDs of the current action map.
     ///
     /// Nothing is scrolled into view: a mark must describe where an element is
     /// in the captured picture.
-    async fn collect_mark_boxes(&self) -> Result<(Vec<crate::marks::MarkBox>, usize), CoreError> {
+    ///
+    /// An ID this returns no box for is not lost: the caller counts the IDs
+    /// the compositor did not draw, so the capture reports every one of them.
+    async fn collect_mark_boxes(&self) -> Result<Vec<crate::marks::MarkBox>, CoreError> {
         let (page_x, page_y) = self.visual_viewport_offset().await?;
         let mut ids: Vec<u32> = self.action_map.keys().copied().collect();
         ids.sort_unstable();
-        let omitted = ids.len().saturating_sub(crate::marks::MAX_MARK_BOXES);
         ids.truncate(crate::marks::MAX_MARK_BOXES);
         let backends: Vec<i64> = ids
             .iter()
@@ -322,7 +328,7 @@ impl BidiSession {
                 height,
             });
         }
-        Ok((out, omitted))
+        Ok(out)
     }
 
     pub(in crate::session) async fn screenshot_viewport(&self) -> Result<String, CoreError> {
