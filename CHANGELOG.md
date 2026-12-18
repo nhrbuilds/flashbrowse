@@ -6,6 +6,32 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+## [1.12.1] - 2026-12-18
+
+A patch release for Firefox startup and navigation on a loaded host.
+
+### Fixed
+
+- **The Firefox end-to-end test server keeps accepting after an aborted
+  connection.** Windows answers a connection a client aborted before the
+  accept with an error, and Firefox aborts the speculative connections it
+  opens, so one such connection used to leave the test server accepting
+  nothing: the next navigation connected, was never answered, and its document
+  stayed `about:blank` with no load event. The server now keeps accepting until
+  it is asked to stop.
+- **A Firefox launch no longer fails when the browser never yields a usable
+  tab.** A browser that discarded every candidate context for the whole startup
+  budget failed the session with a bare protocol error that said nothing about
+  what was tried. The failure now carries the attempts in order, and a browser
+  flashbrowse launched is replaced once when its startup never yields an
+  addressable context. An attached browser is never replaced.
+- **A tab a launch had to create in the background is brought to the front
+  before its first navigation.** Nothing else activates such a tab, and a
+  hidden tab is one shape a stalled load takes. A navigation that still times
+  out now says whether the retry's activation worked and how many requests the
+  browser reported since the navigation was sent, which tells a navigation the
+  browser dropped from one that nothing answered.
+
 ## [1.12.0] - 2026-12-16
 
 A correctness and performance release for the native browser controller, with
