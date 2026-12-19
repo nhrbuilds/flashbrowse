@@ -16,6 +16,7 @@ use crate::markdown::Coverage;
 
 /// Log output format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LogFormat {
     Text,
     Json,
@@ -34,6 +35,7 @@ impl std::str::FromStr for LogFormat {
 
 /// A metrics record for one operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MetricRecord {
     /// Unix timestamp (seconds).
     pub ts: u64,
@@ -83,6 +85,7 @@ fn is_false(value: &bool) -> bool {
 /// and `render_ms` only the final render. Whatever is left over is CDP
 /// serialization and the remaining bookkeeping.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SettleBreakdown {
     /// `Page.navigate` round-trip.
     pub nav_ms: u64,
@@ -155,25 +158,25 @@ impl MetricRecord {
     }
 
     /// Mark the record as attached without certificate validation.
-    pub fn with_tls_insecure(mut self, insecure: bool) -> Self {
+    pub(crate) fn with_tls_insecure(mut self, insecure: bool) -> Self {
         self.tls_insecure = insecure;
         self
     }
 
     /// Attach the settle breakdown (open operations only).
-    pub fn with_settle(mut self, settle: SettleBreakdown) -> Self {
+    pub(crate) fn with_settle(mut self, settle: SettleBreakdown) -> Self {
         self.settle = Some(settle);
         self
     }
 
     /// Attach the word coverage of a Markdown extraction.
-    pub fn with_coverage(mut self, coverage: Coverage) -> Self {
+    pub(crate) fn with_coverage(mut self, coverage: Coverage) -> Self {
         self.coverage = Some(coverage);
         self
     }
 
     /// Attach the payload size.
-    pub fn with_payload(mut self, chars: usize, actions: usize) -> Self {
+    pub(crate) fn with_payload(mut self, chars: usize, actions: usize) -> Self {
         self.tokens = estimate_tokens(chars);
         self.actions = actions as u64;
         self
@@ -228,7 +231,7 @@ pub fn count_actions(tree: &str) -> usize {
 /// Estimate the token cost of a payload (4 chars per token, the usual
 /// English average). Deliberately an estimate: the point is to compare
 /// payload sizes, not to bill anyone.
-pub fn estimate_tokens(chars: usize) -> u64 {
+pub(crate) fn estimate_tokens(chars: usize) -> u64 {
     chars.div_ceil(4) as u64
 }
 
@@ -495,6 +498,7 @@ fn read_records_from(path: &std::path::Path, limit: usize) -> Vec<MetricRecord> 
 
 /// Aggregated statistics over a set of records.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Stats {
     /// Number of records.
     pub count: usize,

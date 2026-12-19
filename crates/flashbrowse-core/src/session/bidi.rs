@@ -29,7 +29,8 @@ use crate::observability_session::{ConsoleEntry, NetworkEntry, RouteRule};
 use crate::resource_policy::ResourcePolicy;
 use crate::session::MediaEmulation;
 use crate::stealth::{stealth_script, StealthProfile, SETTLE_DIAGNOSTICS_SCRIPT};
-use crate::tree::{compress, render_nested, ActionIdSpace, ActionMap, DocumentKeyer, SemanticNode};
+use crate::tree::action_ids::{ActionIdSpace, DocumentKeyer};
+use crate::tree::{compress, render_nested, ActionMap, SemanticNode};
 
 use super::{
     build_action_labels, download_directory, now_ms, settle_shadow_enabled, sha256_hex,

@@ -696,18 +696,21 @@ note: the effective viewport could not be read back ({error}), so the requested 
             ColorScheme::Light => Some(ColorScheme::Light),
             ColorScheme::Dark => Some(ColorScheme::Dark),
             ColorScheme::NoPreference => None,
+            other => Some(other),
         };
     }
     if let Some(motion) = reduced_motion {
         media.reduced_motion = match motion {
             ReducedMotion::Reduce => Some(ReducedMotion::Reduce),
             ReducedMotion::NoPreference => None,
+            other => Some(other),
         };
     }
     if let Some(colors) = forced_colors {
         media.forced_colors = match colors {
             ForcedColors::Active => Some(ForcedColors::Active),
             ForcedColors::None => None,
+            other => Some(other),
         };
     }
     if let Some(offline) = offline {

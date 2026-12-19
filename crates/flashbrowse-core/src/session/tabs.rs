@@ -18,7 +18,7 @@ impl CdpSession {
     }
 
     /// Create a new isolated session inside an existing `browserContextId` on the same Chrome.
-    pub async fn new_in_context(
+    pub(crate) async fn new_in_context(
         client: Arc<CdpClient>,
         browser_ws_url: String,
         browser_context_id: String,

@@ -4,7 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Shared TLS trust configuration for flashbrowse"
+readme = "README.md"
+documentation = "https://docs.rs/flashbrowse-tls"
+keywords = ["tls", "rustls", "certificates", "websocket"]
+categories = ["network-programming", "api-bindings"]
 
 [dependencies]
 rustls = { workspace = true }

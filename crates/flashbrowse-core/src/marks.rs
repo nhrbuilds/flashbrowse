@@ -53,7 +53,7 @@ impl MarkTransform {
     ///
     /// Returns `None` when the box has no area or the scale is unusable, so a
     /// degenerate box can never produce a label at a bogus position.
-    pub fn to_pixels(&self, mark: &MarkBox) -> Option<(f64, f64, f64, f64)> {
+    pub(crate) fn to_pixels(self, mark: &MarkBox) -> Option<(f64, f64, f64, f64)> {
         if !self.scale.is_finite() || self.scale <= 0.0 {
             return None;
         }
@@ -76,6 +76,7 @@ impl MarkTransform {
 
 /// A composited screenshot and the marks drawn on it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MarkedScreenshot {
     /// Base64 PNG with the labels drawn on it.
     pub png_base64: String,

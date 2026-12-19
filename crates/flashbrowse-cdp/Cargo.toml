@@ -4,9 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+description = "Chrome DevTools Protocol client for flashbrowse"
+readme = "README.md"
+documentation = "https://docs.rs/flashbrowse-cdp"
+keywords = ["cdp", "chrome", "devtools", "websocket", "automation"]
+categories = ["web-programming", "api-bindings"]
 
 [dependencies]
-flashbrowse-tls = { path = "../flashbrowse-tls" }
+flashbrowse-tls = { version = "1.12.2", path = "../flashbrowse-tls" }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
@@ -25,27 +32,14 @@ rustix = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 win-handles-sys = "0.1.1"
 
-[features]
-# Test-only helpers shared by every test tree in the workspace. Off for
-# normal builds, so nothing here reaches a released binary.
-test-support = []
-
 [dev-dependencies]
 anyhow = { workspace = true }
 # The `wss://` tests need the local TLS server of the TLS crate.
-flashbrowse-tls = { path = "../flashbrowse-tls", features = ["test-support"] }
+flashbrowse-tls = { version = "1.12.2", path = "../flashbrowse-tls", features = ["test-support"] }
 # The integration tests drive a real runtime and a real pipe, so the default
 # features are enough. `test-util` was tried for the CALL_TIMEOUT test and
 # removed: `CdpClient::send` runs on this crate's own global runtime, so a
 # paused test clock never reached its timer and the test still took 15 s.
 tokio = { workspace = true }
-# This crate's own integration tests (`tests/cdp_connection.rs`) use
-# `test_support`, so the feature has to be on for them too. Depending on
-# itself here enables it for the test build only. Without this, feature
-# unification from the dependent crates hid the gap under
-# `cargo test --workspace` while `cargo test -p flashbrowse-cdp` failed to
-# compile with `cannot find test_support in flashbrowse_cdp`.
-flashbrowse-cdp = { path = ".", features = ["test-support"] }
-
 [lints]
 workspace = true

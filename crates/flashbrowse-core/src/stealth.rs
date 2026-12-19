@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 /// Configurable browser fingerprint profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum StealthProfile {
     /// Keep the host OS/architecture in navigator.platform, User-Agent, and Client Hints.
     #[default]
@@ -70,7 +71,7 @@ impl FromStr for StealthProfile {
 }
 
 /// Build the stealth init script for the selected profile.
-pub fn stealth_script(profile: StealthProfile) -> String {
+pub(crate) fn stealth_script(profile: StealthProfile) -> String {
     let platform = profile.navigator_platform();
     STEALTH_SCRIPT.replace(
         "Object.defineProperty(navigator, 'platform', { configurable: true, get: () => 'Win32' });",
@@ -81,7 +82,7 @@ pub fn stealth_script(profile: StealthProfile) -> String {
 }
 
 /// Build a coherent `Emulation.setUserAgentOverride` payload from `Browser.getVersion().userAgent`.
-pub fn build_ua_override(raw_ua: &str, profile: StealthProfile) -> Value {
+pub(crate) fn build_ua_override(raw_ua: &str, profile: StealthProfile) -> Value {
     let cleaned = raw_ua.replace("HeadlessChrome/", "Chrome/");
     let ua = match profile {
         StealthProfile::HostNative => cleaned,
@@ -309,7 +310,7 @@ pub const STEALTH_SCRIPT: &str = r#"(() => {
 "#;
 
 /// Additional page instrumentation used only by the settle shadow benchmark.
-pub const SETTLE_DIAGNOSTICS_SCRIPT: &str = r#"(() => {
+pub(crate) const SETTLE_DIAGNOSTICS_SCRIPT: &str = r#"(() => {
   try {
     const state = { count: 0, last_ms: 0 };
     Object.defineProperty(window, '__flashbrowseMutationState', {

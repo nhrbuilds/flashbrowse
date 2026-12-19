@@ -100,10 +100,12 @@ impl BidiInterceptController {
         }
     }
 
+    #[allow(dead_code)] // driver accessor
     pub fn context_id(&self) -> &str {
         &self.context_id
     }
 
+    #[allow(dead_code)] // driver accessor
     pub fn set_context_id(&mut self, context_id: String) {
         self.context_id = context_id;
     }
@@ -493,6 +495,7 @@ impl BiDiDriver {
 
     /// Same geometry as [`Self::resolve_backend_rect`] without scrolling
     /// anything into view.
+    #[allow(dead_code)] // geometry without scrolling the element into view
     pub async fn resolve_backend_rect_without_scrolling(
         &self,
         backend_id: i64,

@@ -13,6 +13,7 @@ pub struct FirefoxNotAvailable {
 
 /// Errors surfaced by the Firefox WebDriver BiDi launcher, transport, or protocol layer.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum BidiError {
     #[error(transparent)]
     FirefoxNotAvailable(#[from] FirefoxNotAvailable),

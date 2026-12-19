@@ -8,7 +8,7 @@ use crate::transport::BidiClient;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UserContextInfo {
+pub(crate) struct UserContextInfo {
     pub user_context: String,
 }
 
@@ -25,7 +25,9 @@ pub async fn create_user_context(client: &BidiClient) -> Result<String, BidiErro
     Ok(info.user_context)
 }
 
-pub async fn get_user_contexts(client: &BidiClient) -> Result<Vec<UserContextInfo>, BidiError> {
+pub(crate) async fn get_user_contexts(
+    client: &BidiClient,
+) -> Result<Vec<UserContextInfo>, BidiError> {
     let resp: GetUserContextsResponse = client
         .send_typed("browser.getUserContexts", &json!({}))
         .await?;

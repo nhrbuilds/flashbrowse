@@ -187,6 +187,9 @@ fn pick_download(downloads: &Value, platform: &str, variant: ChromeVariant) -> O
     let kinds: &[&str] = match variant {
         ChromeVariant::Shell => &["chrome-headless-shell", "chrome"],
         ChromeVariant::Full => &["chrome"],
+        // An unknown variant downloads the full build, which can run every
+        // page the shell can.
+        _ => &["chrome"],
     };
     for kind in kinds {
         let Some(arr) = downloads.get(kind).and_then(|v| v.as_array()) else {

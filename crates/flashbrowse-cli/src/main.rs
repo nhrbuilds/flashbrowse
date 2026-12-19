@@ -737,7 +737,9 @@ async fn run_cli() -> anyhow::Result<()> {
                 .try_init()
                 .ok();
         }
-        flashbrowse_core::observability::LogFormat::Text => {
+        // The text log is the fallback: a format this build does not know
+        // still gets a subscriber rather than silence.
+        _ => {
             tracing_subscriber::fmt()
                 .log_internal_errors(false)
                 .with_writer(std::io::stderr)

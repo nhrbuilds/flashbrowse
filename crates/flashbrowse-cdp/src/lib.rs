@@ -53,16 +53,17 @@ compile_error!("flashbrowse requires panic unwinding for panic recovery.");
 pub mod error;
 pub mod events;
 pub mod launcher;
+#[doc(hidden)]
 pub mod protocol;
 pub mod runtime;
-#[cfg(feature = "test-support")]
+#[doc(hidden)]
 pub mod test_support;
 pub mod transport;
 
 pub use error::CdpError;
 pub use events::{EventEmitter, EventEnvelope};
 pub use launcher::{
-    find_chrome, find_chrome_for, find_managed_binary, launch_chrome, managed_chrome_base,
-    managed_chrome_paths, managed_chrome_root, ChromeProcess, ChromeVariant, LaunchOptions,
+    find_chrome, find_chrome_for, find_managed_binary, launch_chrome, managed_chrome_root,
+    ChromeProcess, ChromeVariant, LaunchOptions,
 };
 pub use transport::CdpClient;

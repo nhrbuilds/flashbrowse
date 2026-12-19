@@ -32,7 +32,7 @@ pub async fn evaluate(
 ///
 /// A probe that runs while a navigation has already timed out must not wait for
 /// the same budget the navigation did, or the probe becomes a second timeout.
-pub async fn evaluate_with_timeout(
+pub(crate) async fn evaluate_with_timeout(
     client: &BidiClient,
     context: &str,
     expression: &str,
@@ -123,7 +123,10 @@ pub async fn add_preload_script_with_timeout(
         })
 }
 
-pub async fn remove_preload_script(client: &BidiClient, script_id: &str) -> Result<(), BidiError> {
+pub(crate) async fn remove_preload_script(
+    client: &BidiClient,
+    script_id: &str,
+) -> Result<(), BidiError> {
     let _: Value = client
         .send("script.removePreloadScript", json!({ "script": script_id }))
         .await?;
@@ -161,7 +164,7 @@ fn parse_eval_response(method: &str, raw: &Value) -> Result<ScriptEvalResult, Bi
 const TRUNCATED_MARKER: &str = "[truncated: value nested deeper than the supported limit]";
 
 /// Convert a WebDriver BiDi RemoteValue object into a plain `serde_json::Value`.
-pub fn remote_value_to_json(rv: &Value) -> Value {
+pub(crate) fn remote_value_to_json(rv: &Value) -> Value {
     const MAX_DEPTH: usize = 64;
     let mut truncated = false;
     let value = convert_rv(rv, 0, MAX_DEPTH, &mut truncated);

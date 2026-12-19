@@ -1,18 +1,25 @@
 [package]
-name = "flashbrowse-cli"
+name = "flashbrowse"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+description = "Browser controller and MCP server for LLM agents, over Chrome DevTools Protocol or Firefox WebDriver BiDi"
+readme = "README.md"
+keywords = ["browser", "automation", "mcp", "cdp", "webdriver"]
+categories = ["command-line-utilities", "web-programming", "development-tools"]
 
 [[bin]]
 name = "flashbrowse"
 path = "src/main.rs"
 
 [dependencies]
-flashbrowse-bidi = { path = "../flashbrowse-bidi" }
-flashbrowse-cdp = { path = "../flashbrowse-cdp" }
-flashbrowse-core = { path = "../flashbrowse-core" }
-flashbrowse-mcp = { path = "../flashbrowse-mcp" }
+flashbrowse-bidi = { version = "1.12.2", path = "../flashbrowse-bidi" }
+flashbrowse-cdp = { version = "1.12.2", path = "../flashbrowse-cdp" }
+flashbrowse-core = { version = "1.12.2", path = "../flashbrowse-core" }
+flashbrowse-mcp = { version = "1.12.2", path = "../flashbrowse-mcp" }
 tokio = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
@@ -28,7 +35,7 @@ futures-util = { workspace = true }
 
 [dev-dependencies]
 # CI must fail if browser-backed CLI tests silently skip for missing Chrome.
-flashbrowse-cdp = { path = "../flashbrowse-cdp", features = ["test-support"] }
+flashbrowse-cdp = { version = "1.12.2", path = "../flashbrowse-cdp" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }

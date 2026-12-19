@@ -22,6 +22,7 @@ pub const MAX_GEOMETRY_BOXES: usize = 512;
 /// which measures 13 percent fewer tokens for the same content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum TreeFormat {
     /// `Title:`/`URL:` header and `Role: "name"` lines.
     #[default]
@@ -125,6 +126,7 @@ pub type GeometryMap = HashMap<u32, NodeBox>;
 
 /// What a snapshot measured, and what it left out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SnapshotMeta {
     /// True when a depth limit removed nodes from the tree.
     pub truncated: bool,

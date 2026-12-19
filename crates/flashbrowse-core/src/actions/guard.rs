@@ -31,7 +31,7 @@ use serde::Deserialize;
 /// The state of an element, read from the page.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ElementState {
+pub(crate) struct ElementState {
     /// The element tag, lowercased.
     #[serde(default)]
     pub tag: String,
@@ -50,6 +50,7 @@ pub struct ElementState {
     pub readonly: bool,
     /// The element carries `aria-disabled="true"`. Never a refusal.
     #[serde(default)]
+    #[allow(dead_code)] // deserialized from the injected probe
     pub aria_disabled: bool,
     /// The explicit `role` attribute.
     #[serde(default)]
@@ -102,7 +103,7 @@ pub struct ElementState {
 /// never fits into any of them, so a fill with text cannot work. A colour
 /// input is not here: it takes a hex value, and the fill sets that value
 /// directly instead of typing it.
-pub const NON_TEXT_INPUT_TYPES: [&str; 7] = [
+pub(crate) const NON_TEXT_INPUT_TYPES: [&str; 7] = [
     "range",
     "date",
     "datetime-local",
@@ -124,7 +125,7 @@ pub const NON_TEXT_INPUT_TYPES: [&str; 7] = [
 /// only recognises it on some platforms: on macOS the field keeps what it
 /// held and the text that follows lands next to it. The selection is made
 /// on the element itself, so the text that follows replaces it everywhere.
-pub const SELECT_TEXT_JS: &str = r#"function(a) {
+pub(crate) const SELECT_TEXT_JS: &str = r#"function(a) {
   const el = (this && this.tagName) ? this : a;
   if (!el || !el.tagName) return 'none';
   try { el.focus(); } catch (_) { return 'none'; }
@@ -141,7 +142,7 @@ pub const SELECT_TEXT_JS: &str = r#"function(a) {
 }"#;
 
 /// The script that reads the state of the element an action points at.
-pub const ELEMENT_STATE_JS: &str = r#"function(a) {
+pub(crate) const ELEMENT_STATE_JS: &str = r#"function(a) {
   const el = (this && this.tagName) ? this : a;
   if (!el || !el.tagName) return JSON.stringify({ ok: false });
   const tag = el.tagName.toLowerCase();
@@ -244,7 +245,7 @@ pub const ELEMENT_STATE_JS: &str = r#"function(a) {
 }"#;
 
 /// Why a fill cannot work, in words the caller can act on.
-pub fn fill_refusal(state: &ElementState) -> Option<String> {
+pub(crate) fn fill_refusal(state: &ElementState) -> Option<String> {
     if state.disabled {
         return Some(if state.in_disabled_fieldset {
             "the element is inside a disabled fieldset".to_string()
@@ -280,7 +281,7 @@ pub fn fill_refusal(state: &ElementState) -> Option<String> {
 /// A colour input takes `#rgb` or `#rrggbb`. The browser stores the long form
 /// in lower case, so the short form is expanded here and the answer is what
 /// the page reads back.
-pub fn color_value(text: &str) -> Option<String> {
+pub(crate) fn color_value(text: &str) -> Option<String> {
     let hex = text.trim().strip_prefix('#')?;
     if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -296,7 +297,7 @@ pub fn color_value(text: &str) -> Option<String> {
 /// Why a click cannot work, in words the caller can act on.
 ///
 /// A readonly control still takes a click, so it is not a refusal here.
-pub fn click_refusal(state: &ElementState) -> Option<String> {
+pub(crate) fn click_refusal(state: &ElementState) -> Option<String> {
     if state.disabled {
         return Some(if state.in_disabled_fieldset {
             "the element is inside a disabled fieldset".to_string()
@@ -328,7 +329,7 @@ pub fn click_refusal(state: &ElementState) -> Option<String> {
 /// so it is only off the screen when the scroll did not bring it there. An
 /// element with another element on top of it stays covered wherever it is,
 /// so that one is judged where it is.
-pub fn click_geometry_refusal(state: &ElementState) -> Option<String> {
+pub(crate) fn click_geometry_refusal(state: &ElementState) -> Option<String> {
     if state.off_screen {
         return Some("the element is outside the viewport".to_string());
     }
@@ -344,7 +345,7 @@ pub fn click_geometry_refusal(state: &ElementState) -> Option<String> {
 /// value, and then there is nothing to compare and nothing to refuse. A
 /// field that already holds the wanted value is a no-op, and a no-op is a
 /// success.
-pub fn fill_post_refusal(
+pub(crate) fn fill_post_refusal(
     before: Option<&str>,
     after: Option<&str>,
     wanted: &str,

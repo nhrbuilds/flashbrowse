@@ -175,6 +175,9 @@ fn grammar_name(format: TreeFormat) -> &'static str {
     match format {
         TreeFormat::Text => "text",
         TreeFormat::Compact => "compact",
+        // A format this recording corpus has no directory for; the caller
+        // then finds no expected tree and the test fails loudly.
+        _ => "unsupported",
     }
 }
 

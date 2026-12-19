@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::error::BidiError;
 use crate::transport::BidiClient;
 
-pub async fn perform_actions(
+pub(crate) async fn perform_actions(
     client: &BidiClient,
     context: &str,
     actions: Vec<Value>,
@@ -22,7 +22,7 @@ pub async fn perform_actions(
     Ok(())
 }
 
-pub async fn release_actions(client: &BidiClient, context: &str) -> Result<(), BidiError> {
+pub(crate) async fn release_actions(client: &BidiClient, context: &str) -> Result<(), BidiError> {
     let _: Value = client
         .send("input.releaseActions", json!({ "context": context }))
         .await?;
@@ -100,7 +100,7 @@ pub fn webdriver_key_value(key: &str) -> String {
 }
 
 /// Build BiDi key action steps (`keyDown` / `keyUp`) for a key or chord (e.g. `"Control+A"`).
-pub fn key_chord_actions(key_or_chord: &str) -> Vec<Value> {
+pub(crate) fn key_chord_actions(key_or_chord: &str) -> Vec<Value> {
     let parts: Vec<&str> = key_or_chord.split('+').map(str::trim).collect();
     let mapped: Vec<String> = parts
         .iter()
@@ -230,7 +230,7 @@ pub async fn move_to(client: &BidiClient, context: &str, x: i64, y: i64) -> Resu
 ///
 /// WebDriver gives a touch pointer a single button, `0`, so the press and the
 /// release carry button 0.
-pub fn touch_tap_actions(x: i64, y: i64) -> Vec<Value> {
+pub(crate) fn touch_tap_actions(x: i64, y: i64) -> Vec<Value> {
     vec![json!({
         "type": "pointer",
         "id": "touch",

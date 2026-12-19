@@ -21,6 +21,7 @@ const MAX_LOG_ENTRIES: usize = 200;
 
 /// One captured `console.*` call or uncaught JS exception.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ConsoleEntry {
     pub level: String,
     pub text: String,
@@ -32,7 +33,7 @@ pub struct ConsoleEntry {
 
 /// Bounded ring-buffer collector for `Runtime.consoleAPICalled` and `Runtime.exceptionThrown`.
 #[derive(Debug, Clone)]
-pub struct ConsoleTracker {
+pub(crate) struct ConsoleTracker {
     entries: Arc<Mutex<VecDeque<ConsoleEntry>>>,
     /// How many entries the cap dropped.
     ///
@@ -73,6 +74,7 @@ pub struct NetworkEntry {
 /// network log is written to disk. The credentials are not needed to tell
 /// two requests apart, so they are removed and the fact that the URL had
 /// them is stated, rather than the secret being kept in the log.
+#[doc(hidden)]
 pub fn strip_url_credentials(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
         // A string with no scheme can still carry a credential, as in
@@ -143,7 +145,7 @@ fn strip_schemeless_credentials(url: &str) -> String {
 /// Chrome silently ignores or rejects these, so a caller that sets one gets
 /// a request the browser did not ask for. The names are compared case
 /// insensitively.
-pub const BROWSER_OWNED_HEADERS: [&str; 5] = [
+pub(crate) const BROWSER_OWNED_HEADERS: [&str; 5] = [
     "Host",
     "Content-Length",
     "Connection",
@@ -175,7 +177,7 @@ pub fn refused_header_message(canonical: &str) -> String {
 ///
 /// It names the request id and points at the network log, which is where the
 /// ids whose bodies are available are listed.
-pub fn request_body_unavailable_message(request_id: &str, reason: &str) -> String {
+pub(crate) fn request_body_unavailable_message(request_id: &str, reason: &str) -> String {
     format!(
         "request id '{request_id}' has no response body that can be fetched ({reason}); read the network log for the request ids whose bodies are available"
     )
@@ -214,7 +216,7 @@ pub fn status_has_body(status: u16) -> bool {
 ///
 /// The log keeps the newest entry per hop, so the last match is the entry a
 /// caller means.
-pub fn latest_entry_for<'a>(
+pub(crate) fn latest_entry_for<'a>(
     entries: &'a [NetworkEntry],
     request_id: &str,
 ) -> Option<&'a NetworkEntry> {
@@ -236,7 +238,7 @@ pub struct RouteRule {
 
 /// Lazy `Fetch` domain interceptor scoped to one `session_id`.
 #[derive(Debug, Clone)]
-pub struct RouteInterceptor {
+pub(crate) struct RouteInterceptor {
     state: Arc<Mutex<RouteState>>,
 }
 
@@ -292,7 +294,7 @@ fn push_bounded_counting<T>(buf: &Mutex<VecDeque<T>>, dropped: Option<&Mutex<u64
 }
 
 /// Wildcard (`*`) or substring URL pattern matching.
-pub fn url_matches(pattern: &str, url: &str) -> bool {
+pub(crate) fn url_matches(pattern: &str, url: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }

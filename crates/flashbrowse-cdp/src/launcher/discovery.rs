@@ -7,6 +7,7 @@ use super::*;
 /// process and cannot be addressed on its own. The full Chrome for Testing
 /// build separates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChromeVariant {
     /// The small headless shell (no renderer process separation).
     Shell,
@@ -204,7 +205,7 @@ fn macos_chrome_paths() -> Vec<PathBuf> {
 ///
 /// The shell build lives in `chrome`, the full build in `chrome-full`, so
 /// the two installs never overwrite each other.
-pub fn managed_chrome_paths(variant: ChromeVariant) -> Vec<PathBuf> {
+pub(crate) fn managed_chrome_paths(variant: ChromeVariant) -> Vec<PathBuf> {
     let root = managed_chrome_root(variant);
     let names: &[&str] = match variant {
         ChromeVariant::Shell => &[
@@ -250,7 +251,7 @@ pub fn managed_chrome_root(variant: ChromeVariant) -> PathBuf {
 }
 
 /// The directory that holds every managed build.
-pub fn managed_chrome_base() -> PathBuf {
+pub(crate) fn managed_chrome_base() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(local) = env::var("LOCALAPPDATA") {

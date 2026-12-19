@@ -76,11 +76,12 @@ pub(super) async fn call_fill_form(
                 resolved_fields.push((*action_id, value.clone()));
             }
             Target::Selector(_) | Target::RoleName { .. } => {
-                match session.resolve_target(target).await {
+                match &session.resolve_target(target).await {
                     Ok(resolved) => resolved_fields.push((resolved.action_id, value.clone())),
                     Err(error) => return Ok(ToolResult::error(error.to_string())),
                 }
             }
+            other => return Ok(ToolResult::error(format!("unsupported target: {other:?}"))),
         }
     }
     let filled = session.fill_form(&resolved_fields).await;
@@ -525,6 +526,11 @@ pub(super) async fn call_mouse(
             delta_y,
         },
         MouseAction::Tap => MouseCommand::Tap { x, y },
+        other => {
+            return Ok(ToolResult::error(format!(
+                "unsupported mouse action: {other:?}"
+            )))
+        }
     };
 
     let mut guard = handle.lock().await;

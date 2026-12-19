@@ -12,7 +12,7 @@ impl SessionManager {
         }
     }
 
-    pub fn active_name(&self) -> &str {
+    pub(crate) fn active_name(&self) -> &str {
         &self.active
     }
 
@@ -28,7 +28,7 @@ impl SessionManager {
         self.as_ref().is_none()
     }
 
-    pub fn session_mut_for(
+    pub(crate) fn session_mut_for(
         &mut self,
         context: Option<&str>,
     ) -> Result<&mut EngineSession, McpError> {
@@ -42,7 +42,7 @@ impl SessionManager {
         })
     }
 
-    pub async fn shutdown_all(&mut self) {
+    pub(crate) async fn shutdown_all(&mut self) {
         if let Err(error) = flashbrowse_core::async_runtime::run(self.shutdown_all_inner()).await {
             tracing::warn!(target: "flashbrowse_mcp::tools", %error, "browser session cleanup could not start");
         }

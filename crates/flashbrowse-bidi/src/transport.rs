@@ -538,7 +538,7 @@ impl BidiClient {
         }
     }
 
-    pub async fn send_typed<P, R>(&self, method: &str, params: &P) -> Result<R, BidiError>
+    pub(crate) async fn send_typed<P, R>(&self, method: &str, params: &P) -> Result<R, BidiError>
     where
         P: Serialize,
         R: DeserializeOwned,
@@ -548,7 +548,7 @@ impl BidiClient {
     }
 
     /// Send a typed command with a custom timeout.
-    pub async fn send_typed_with_timeout<P, R>(
+    pub(crate) async fn send_typed_with_timeout<P, R>(
         &self,
         method: &str,
         params: &P,

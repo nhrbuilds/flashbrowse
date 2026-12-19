@@ -473,7 +473,7 @@ const CREATE_BUDGET: std::time::Duration = crate::transport::STARTUP_TIMEOUT;
 /// message. Only this error is retried: a `no such frame` without the discard
 /// marker (for example, a caller naming a closed reference context), a timeout,
 /// or an invalid argument fails immediately without retrying.
-pub fn is_discarded_context(error: &BidiError) -> bool {
+pub(crate) fn is_discarded_context(error: &BidiError) -> bool {
     matches!(
         error,
         BidiError::ProtocolError { error, message, .. }
@@ -667,7 +667,7 @@ impl StartupState {
 /// candidate to `about:blank` was the earlier probe and it was wrong twice. It
 /// erased the page of every attach that has no target context, and against a
 /// stale first entry it failed forever while the tree kept offering that id.
-pub async fn probe_context(
+pub(crate) async fn probe_context(
     client: &BidiClient,
     context: &str,
     timeout: std::time::Duration,
@@ -923,7 +923,7 @@ async fn acquire_context<O: StartupOps>(
 
 /// The phrase a startup context acquisition appends to its error when its
 /// budget or its step cap ran out while Firefox kept discarding contexts.
-pub const STARTUP_EXHAUSTED_MARKER: &str = "flashbrowse startup gave up";
+pub(crate) const STARTUP_EXHAUSTED_MARKER: &str = "flashbrowse startup gave up";
 
 /// True when a startup context acquisition gave up rather than failing on an
 /// error of its own.

@@ -5,16 +5,17 @@ use futures_util::StreamExt;
 ///
 /// A viewport beyond this cannot be rendered, so the request is refused with
 /// the offending value instead of being clamped silently.
-pub const MAX_VIEWPORT_SIDE: i32 = 16_384;
+pub(crate) const MAX_VIEWPORT_SIDE: i32 = 16_384;
 
 /// Largest device scale factor the capture path accepts.
-pub const MAX_DEVICE_SCALE_FACTOR: f64 = 10.0;
+pub(crate) const MAX_DEVICE_SCALE_FACTOR: f64 = 10.0;
 
 /// The viewport the browser actually applied, read back from the page.
 ///
 /// The requested emulation values are what the caller asked for. These are
 /// what the page really got, so the capture geometry follows the page.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[doc(hidden)]
 pub struct EffectiveViewport {
     /// Viewport width in CSS pixels.
     pub width: i32,
@@ -26,7 +27,7 @@ pub struct EffectiveViewport {
 
 impl EffectiveViewport {
     /// Pixels the viewport occupies on screen.
-    pub fn pixel_count(&self) -> f64 {
+    pub(crate) fn pixel_count(&self) -> f64 {
         let width = f64::from(self.width.max(0));
         let height = f64::from(self.height.max(0));
         width
@@ -101,7 +102,7 @@ fn invalid_viewport(reason: String) -> CoreError {
 ///
 /// Every failure names the offending value: a silently clamped viewport would
 /// capture something else than what the caller asked for.
-pub fn validate_viewport(vp: &ViewportOptions) -> Result<(), CoreError> {
+pub(crate) fn validate_viewport(vp: &ViewportOptions) -> Result<(), CoreError> {
     if vp.width <= 0 {
         return Err(invalid_viewport(format!(
             "width {} is not positive (expected 1..={MAX_VIEWPORT_SIDE})",

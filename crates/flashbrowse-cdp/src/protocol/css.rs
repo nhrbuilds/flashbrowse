@@ -8,7 +8,7 @@ use crate::transport::CdpClient;
 /// Metadata for an active stylesheet reported by `CSS.styleSheetAdded`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StyleSheetHeader {
+pub(crate) struct StyleSheetHeader {
     pub style_sheet_id: String,
 }
 

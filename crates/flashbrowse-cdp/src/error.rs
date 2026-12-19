@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 /// Errors produced by launcher, transport and protocol layers.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CdpError {
     #[error("no Chromium binary found (searched: {searched:?})")]
     NoChromeBinary {

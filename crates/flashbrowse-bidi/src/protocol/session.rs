@@ -90,7 +90,7 @@ pub async fn subscribe_with_timeout(
     Ok(())
 }
 
-pub async fn unsubscribe(
+pub(crate) async fn unsubscribe(
     client: &BidiClient,
     events: &[&str],
     contexts: Option<&[&str]>,

@@ -88,7 +88,8 @@ impl EngineSession {
         }
     }
 
-    pub async fn new_in_context(
+    #[allow(dead_code)] // constructor kept alongside the one this session uses
+    pub(crate) async fn new_in_context(
         client: Arc<CdpClient>,
         browser_ws_url: String,
         browser_context_id: String,
@@ -192,7 +193,8 @@ impl EngineSession {
     }
 
     /// The snapshot options currently in force.
-    pub fn snapshot_options(&self) -> SnapshotOptions {
+    #[allow(dead_code)] // getter for the options this session carries
+    pub(crate) fn snapshot_options(&self) -> SnapshotOptions {
         self.snapshot_options
     }
 
@@ -453,7 +455,7 @@ impl EngineSession {
     /// element afterwards; capturing the identity first is what lets
     /// [`Self::finish_tree_after_action`] tell a real target from a recycled
     /// one instead of quietly rendering the wrong region.
-    pub fn capture_target_identity(&mut self) {
+    pub(crate) fn capture_target_identity(&mut self) {
         self.target_identity = match self.snapshot_options.target {
             Some(action_id) => {
                 node_for_action(self.last_nodes(), action_id).map(|node| TargetIdentity {

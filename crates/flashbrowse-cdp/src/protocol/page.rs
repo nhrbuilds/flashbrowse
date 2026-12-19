@@ -8,7 +8,7 @@ use crate::transport::{CdpClient, STARTUP_TIMEOUT};
 /// Params for `Page.navigate`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NavigateParams {
+pub(crate) struct NavigateParams {
     pub url: String,
 }
 
@@ -28,7 +28,7 @@ pub struct NavigateResponse {
 /// Params for `Page.addScriptToEvaluateOnNewDocument`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AddScriptParams {
+pub(crate) struct AddScriptParams {
     pub source: String,
 }
 
@@ -54,7 +54,7 @@ pub struct Viewport {
 /// Params for `Page.captureScreenshot`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CaptureScreenshotParams {
+pub(crate) struct CaptureScreenshotParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

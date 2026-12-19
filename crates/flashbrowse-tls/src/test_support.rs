@@ -43,7 +43,7 @@ impl Drop for TestServer {
 }
 
 /// A certificate authority and the server certificate it signed.
-pub struct TestCertificates {
+pub(crate) struct TestCertificates {
     /// The certificate chain of the server, leaf first.
     pub chain: Vec<CertificateDer<'static>>,
     /// The private key of the server certificate.
@@ -56,7 +56,7 @@ pub struct TestCertificates {
 ///
 /// The authority is handed to the client as its trust configuration, which is
 /// the case a deployment with a private certificate runs.
-pub fn test_certificates() -> TestCertificates {
+pub(crate) fn test_certificates() -> TestCertificates {
     let mut ca_params = CertificateParams::new(Vec::<String>::new())
         .expect("an empty subject alternative name list is valid");
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);

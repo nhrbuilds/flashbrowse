@@ -323,7 +323,7 @@ async fn launch_connected_chrome_inner(
 }
 
 /// Launch headless Chromium over WebSocket (`--remote-debugging-port=0`).
-pub async fn launch_chrome_ws(opts: LaunchOptions) -> Result<ChromeProcess, CdpError> {
+pub(crate) async fn launch_chrome_ws(opts: LaunchOptions) -> Result<ChromeProcess, CdpError> {
     crate::runtime::run(launch_chrome_ws_inner(opts)).await?
 }
 

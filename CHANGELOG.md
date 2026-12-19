@@ -18,6 +18,30 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   A new page joins the corpus with
   `node scripts/record-ax-fixtures.mjs --url <url> --name <name>`.
 
+### Changed
+
+- **The crates can be published on crates.io.** Every inter-crate dependency
+  now carries the workspace version beside its path, each crate has a
+  description, a README, keywords, categories and a documentation link,
+  `rust-version = "1.98"` is declared, and `flashbrowse-core` excludes its
+  recorded accessibility trees from the package. The CLI package is named
+  `flashbrowse` (the binary already was), so `cargo install flashbrowse`
+  installs it.
+- **The published API is the part this project will keep.** The engine driver
+  seam, the interceptor, the action-ID bookkeeping, the emulation override
+  scripts and 151 internal item declarations are no longer public; the types a
+  sibling crate needs in a return position stay reachable but are hidden from
+  the documentation, and so do the protocol mirrors of both engines. Public
+  enums and the result types an engine fills in are `#[non_exhaustive]`. The
+  option structs the CLI and the MCP server build stay literal-constructible.
+- **A crate can depend on this one without a self dependency.** `test_support`
+  in `flashbrowse-cdp` no longer sits behind a feature: it needs no optional
+  dependency, and the feature existed only so this crate's own tests could turn
+  it on through a self dev-dependency, which cannot be published. The
+  dev-dependency from `flashbrowse-core` to `flashbrowse-mcp` formed a cycle
+  that blocked publishing in either order; the three MCP server tests that
+  needed it live in `flashbrowse-mcp/tests/server_framing.rs`.
+
 ### Fixed
 
 - **The token gate reads the rendered tree the way a reader reads it.** The

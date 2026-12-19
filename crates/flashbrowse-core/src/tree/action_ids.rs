@@ -274,6 +274,7 @@ impl ActionIdSpace {
     }
 
     /// The offset a local ID has to be shifted by.
+    #[allow(dead_code)] // the block's base, part of the persisted shape
     pub fn offset(&self) -> u32 {
         self.base
     }
@@ -437,6 +438,7 @@ pub struct DocumentKeyerState {
 /// process for act. The action IDs the first process printed have to resolve
 /// in the second one, so the space and the keyer have to be remembered.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct ActionSpaceSnapshot {
     /// The blocks of action IDs the session handed out.
     pub space: ActionIdSpaceState,

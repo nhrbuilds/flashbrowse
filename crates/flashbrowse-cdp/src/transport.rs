@@ -658,7 +658,8 @@ impl CdpClient {
     /// A session carries them from its own configuration, so a caller that
     /// knows it runs on a slow host can lengthen them; every other caller
     /// keeps [`TransportTimeouts::default`].
-    pub fn set_timeouts(&mut self, timeouts: TransportTimeouts) {
+    #[allow(dead_code)] // callers that need a longer deadline can set one
+    pub(crate) fn set_timeouts(&mut self, timeouts: TransportTimeouts) {
         self.timeouts = timeouts;
     }
 
@@ -790,7 +791,7 @@ impl CdpClient {
     }
 
     /// Typed variant of [`send`]: serializes `P` to params, deserializes result to `R`.
-    pub async fn send_typed<P, R>(
+    pub(crate) async fn send_typed<P, R>(
         &self,
         session_id: Option<&str>,
         method: &str,

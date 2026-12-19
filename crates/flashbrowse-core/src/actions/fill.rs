@@ -7,9 +7,9 @@ use flashbrowse_cdp::protocol::input::DispatchKeyEventParams;
 
 /// Select-all modifier: Cmd on macOS, Ctrl elsewhere.
 #[cfg(target_os = "macos")]
-pub const MODIFIER_CTRL: i64 = 4;
+pub(crate) const MODIFIER_CTRL: i64 = 4;
 #[cfg(not(target_os = "macos"))]
-pub const MODIFIER_CTRL: i64 = 2;
+pub(crate) const MODIFIER_CTRL: i64 = 2;
 
 /// The native virtual key code of the `a` key on macOS.
 ///
@@ -22,7 +22,7 @@ const NATIVE_A: Option<i64> = Some(0x61);
 const NATIVE_A: Option<i64> = None;
 
 /// `Cmd`/`Ctrl` + `A` key-down event (clear-before-type).
-pub fn select_all_event() -> DispatchKeyEventParams {
+pub(crate) fn select_all_event() -> DispatchKeyEventParams {
     DispatchKeyEventParams {
         type_: "keyDown".to_string(),
         key: "a".to_string(),
@@ -42,7 +42,7 @@ pub fn select_all_event() -> DispatchKeyEventParams {
 /// sequence the field is not cleared, the text lands next to what was
 /// already there, and the value ends up wrong.
 #[cfg(target_os = "macos")]
-pub fn select_all_events() -> Vec<DispatchKeyEventParams> {
+pub(crate) fn select_all_events() -> Vec<DispatchKeyEventParams> {
     let select = select_all_event();
     let mut up = select.clone();
     up.type_ = "keyUp".to_string();
@@ -72,7 +72,7 @@ pub fn select_all_events() -> Vec<DispatchKeyEventParams> {
 
 /// The key events that select the text of a field.
 #[cfg(not(target_os = "macos"))]
-pub fn select_all_events() -> Vec<DispatchKeyEventParams> {
+pub(crate) fn select_all_events() -> Vec<DispatchKeyEventParams> {
     let select = select_all_event();
     let mut up = select.clone();
     up.type_ = "keyUp".to_string();
@@ -80,7 +80,7 @@ pub fn select_all_events() -> Vec<DispatchKeyEventParams> {
 }
 
 /// `Backspace` key-down event (fires after select-all).
-pub fn backspace_event() -> DispatchKeyEventParams {
+pub(crate) fn backspace_event() -> DispatchKeyEventParams {
     DispatchKeyEventParams {
         type_: "keyDown".to_string(),
         key: "Backspace".to_string(),
@@ -93,7 +93,7 @@ pub fn backspace_event() -> DispatchKeyEventParams {
 }
 
 /// The key events that delete the selected text.
-pub fn backspace_events() -> Vec<DispatchKeyEventParams> {
+pub(crate) fn backspace_events() -> Vec<DispatchKeyEventParams> {
     let down = backspace_event();
     let mut up = down.clone();
     up.type_ = "keyUp".to_string();
@@ -101,7 +101,7 @@ pub fn backspace_events() -> Vec<DispatchKeyEventParams> {
 }
 
 /// `Escape` key-down event, used to dismiss a popup a failed attempt left open.
-pub fn escape_event() -> DispatchKeyEventParams {
+pub(crate) fn escape_event() -> DispatchKeyEventParams {
     DispatchKeyEventParams {
         type_: "keyDown".to_string(),
         key: "Escape".to_string(),

@@ -29,7 +29,7 @@ pub(crate) use bidi::handle_blocked_request;
 pub(crate) use bidi::BIDI_CLOSED_SHADOW_PRELOAD;
 pub use bidi::{BiDiDriver, BidiInterceptController};
 pub use cdp::CdpDriver;
-pub use frames::{FrameEntry, FrameRegistry};
+pub use frames::FrameRegistry;
 
 /// How many child frames one tree walk reads.
 ///
@@ -173,6 +173,7 @@ pub trait BrowserDriver: Send + Sync {
     ///
     /// The default reports nothing left out. An engine whose walk reads the
     /// whole tree has no depth limit to state.
+    #[allow(dead_code)] // driver capability the whole-tree engines answer with zero
     async fn last_omitted_nodes(&self) -> (usize, usize) {
         (0, 0)
     }

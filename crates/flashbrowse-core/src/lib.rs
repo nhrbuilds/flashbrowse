@@ -28,9 +28,9 @@
 compile_error!("flashbrowse requires panic unwinding for panic recovery.");
 
 pub mod actions;
-pub mod driver;
+pub(crate) mod driver;
 pub mod engine;
-pub mod interceptor;
+pub(crate) mod interceptor;
 pub mod markdown;
 pub mod marks;
 pub mod observability;

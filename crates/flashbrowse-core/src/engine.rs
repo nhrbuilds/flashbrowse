@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 /// Which browser binary/protocol stack backs a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum BrowserEngine {
     #[default]
     Chrome,

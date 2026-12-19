@@ -20,7 +20,7 @@ use serde_json::Value;
 ///
 /// The probe listens on the document in the capture phase, so it sees the
 /// events even when the page stops their propagation.
-pub const INSTALL_DRAG_PROBE: &str = r#"(() => {
+pub(crate) const INSTALL_DRAG_PROBE: &str = r#"(() => {
   if (window.__flashbrowseDragProbe) return true;
   const state = { drops: 0, dragStarts: 0, mouseUps: 0 };
   window.__flashbrowseDragProbe = state;
@@ -32,7 +32,7 @@ pub const INSTALL_DRAG_PROBE: &str = r#"(() => {
 })()"#;
 
 /// Read the drag probe back.
-pub const READ_DRAG_PROBE: &str = r#"(() => {
+pub(crate) const READ_DRAG_PROBE: &str = r#"(() => {
   const state = window.__flashbrowseDragProbe;
   if (!state) return null;
   return { drops: state.drops, dragStarts: state.dragStarts, mouseUps: state.mouseUps };
@@ -42,7 +42,7 @@ pub const READ_DRAG_PROBE: &str = r#"(() => {
 ///
 /// A draggable source means the page expects an HTML5 drop. A pointer drag
 /// that ends without a `drop` event did not give the page its drop.
-pub const SOURCE_IS_DRAGGABLE: &str = r#"(() => {
+pub(crate) const SOURCE_IS_DRAGGABLE: &str = r#"(() => {
   const el = document.elementFromPoint(Number(window.__flashbrowseDragX), Number(window.__flashbrowseDragY));
   if (!el) return false;
   return el.draggable === true || el.getAttribute("draggable") === "true";
@@ -50,7 +50,7 @@ pub const SOURCE_IS_DRAGGABLE: &str = r#"(() => {
 
 /// What the page saw during a drag.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DragOutcome {
+pub(crate) struct DragOutcome {
     /// `drop` events the page received.
     pub drops: usize,
     /// `dragstart` events the page received.
@@ -73,12 +73,12 @@ impl DragOutcome {
     }
 
     /// Whether the page received an HTML5 drop.
-    pub fn delivered_drop(&self) -> bool {
+    pub(crate) fn delivered_drop(&self) -> bool {
         self.drops > 0
     }
 
     /// Whether the page received the pointer release.
-    pub fn delivered_pointer_release(&self) -> bool {
+    pub(crate) fn delivered_pointer_release(&self) -> bool {
         self.mouse_ups > 0
     }
 

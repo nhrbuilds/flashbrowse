@@ -13,7 +13,7 @@ pattern such as MVC onto a command-line and protocol client.
 | `flashbrowse-bidi` | Firefox discovery and launch, WebDriver BiDi protocol wrappers, event delivery, and WebSocket transport |
 | `flashbrowse-core` | Browser session lifecycle, navigation, user actions, tree conversion, resource policy, stealth, and operation metrics |
 | `flashbrowse-mcp` | MCP JSON-RPC framing, request handling, recovery boundaries, tool schemas, and tool handlers |
-| `flashbrowse-cli` | Command-line parsing, command entry points, session-file persistence, and user-facing output |
+| `flashbrowse` | Command-line parsing, command entry points, session-file persistence, and user-facing output |
 | `flashbrowse-tls` | TLS trust configuration for encrypted `wss://` endpoints: the system roots, the bundled web roots, an optional CA file, and the explicit insecure mode |
 
 Dependencies flow from the CLI and MCP crates into core, and from core into

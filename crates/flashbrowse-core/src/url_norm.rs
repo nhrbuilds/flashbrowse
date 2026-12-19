@@ -40,6 +40,7 @@ const KNOWN_SCHEMES: &[&str] = &[
 
 /// Why a string could not be turned into a navigable URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UrlError {
     /// Nothing but whitespace.
     Empty,

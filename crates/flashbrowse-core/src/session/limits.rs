@@ -24,10 +24,10 @@ pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 /// limit of its own. The MCP transport still caps a request line at one
 /// mebibyte, so a caller that goes through the server is bounded there and
 /// is told so by the transport.
-pub const MAX_STORAGE_VALUE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_STORAGE_VALUE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Refuse a web storage value that is larger than [`MAX_STORAGE_VALUE_BYTES`].
-pub fn check_storage_value_size(size: usize) -> Result<(), CoreError> {
+pub(crate) fn check_storage_value_size(size: usize) -> Result<(), CoreError> {
     if size > MAX_STORAGE_VALUE_BYTES {
         return Err(CoreError::RequestTooLarge {
             kind: "web storage value".to_string(),
@@ -39,7 +39,7 @@ pub fn check_storage_value_size(size: usize) -> Result<(), CoreError> {
 }
 
 /// Refuse a value that is larger than [`MAX_REQUEST_BYTES`].
-pub fn check_request_size(kind: &str, size: usize) -> Result<(), CoreError> {
+pub(crate) fn check_request_size(kind: &str, size: usize) -> Result<(), CoreError> {
     if size > MAX_REQUEST_BYTES {
         return Err(CoreError::RequestTooLarge {
             kind: kind.to_string(),

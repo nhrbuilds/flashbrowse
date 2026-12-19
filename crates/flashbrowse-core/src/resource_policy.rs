@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 /// How aggressively to block decorative or heavy resources while navigating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ResourcePolicy {
     /// Fonts, images, and trackers blocked (legacy default).
     #[default]

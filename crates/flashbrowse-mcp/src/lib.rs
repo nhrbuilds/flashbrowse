@@ -38,6 +38,3 @@ pub mod tools;
 pub use protocol::{McpError, ToolResult};
 pub use server::{serve, serve_engine, serve_stdio, serve_stdio_engine};
 pub use tools::{call_tool, call_tool_engine, tool_definitions, SessionHandle};
-
-/// Crate identifier exposed by this library.
-pub const CRATE_NAME: &str = "flashbrowse-mcp";

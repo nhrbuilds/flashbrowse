@@ -808,7 +808,7 @@ impl CdpSession {
             &mut self.document_keyer,
             self.driver.as_ref(),
             &self.url,
-            crate::tree::highest_local_id(&nodes),
+            crate::tree::action_ids::highest_local_id(&nodes),
         )
         .await?;
         shift_tree_into_block(

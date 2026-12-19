@@ -16,7 +16,7 @@ pub async fn enable(client: &CdpClient, session_id: &str) -> Result<(), CdpError
 /// Params for `DOM.getBoxModel`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GetBoxModelParams {
+pub(crate) struct GetBoxModelParams {
     pub backend_node_id: i64,
 }
 
@@ -42,20 +42,20 @@ pub struct GetBoxModelResponse {
 /// Params for `DOM.scrollIntoViewIfNeeded`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScrollIntoViewParams {
+pub(crate) struct ScrollIntoViewParams {
     pub backend_node_id: i64,
 }
 
 /// Params for `DOM.resolveNode` (backend node id -> JS remote object id).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ResolveNodeParams {
+pub(crate) struct ResolveNodeParams {
     pub backend_node_id: i64,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetFileInputFilesParams {
+pub(crate) struct SetFileInputFilesParams {
     pub files: Vec<String>,
     pub backend_node_id: i64,
 }
@@ -114,7 +114,7 @@ pub async fn scroll_into_view_if_needed(
 /// Params for `DOM.getFrameOwner`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GetFrameOwnerParams {
+pub(crate) struct GetFrameOwnerParams {
     pub frame_id: String,
 }
 
@@ -278,7 +278,7 @@ pub async fn describe_node_by_backend(
 /// Params of `DOM.getDocument`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GetDocumentParams {}
+pub(crate) struct GetDocumentParams {}
 
 /// Response of `DOM.getDocument`.
 #[derive(Debug, Deserialize)]
@@ -305,7 +305,7 @@ pub struct DomNode {
 /// Params of `DOM.querySelectorAll`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QuerySelectorAllParams {
+pub(crate) struct QuerySelectorAllParams {
     pub node_id: i64,
     pub selector: String,
 }
@@ -321,7 +321,7 @@ pub struct QuerySelectorAllResponse {
 /// Params of `DOM.describeNode`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DescribeNodeParams {
+pub(crate) struct DescribeNodeParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]

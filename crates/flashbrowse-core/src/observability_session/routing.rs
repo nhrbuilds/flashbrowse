@@ -117,7 +117,7 @@ impl RouteInterceptor {
         Self { state }
     }
 
-    pub async fn add_rule(
+    pub(crate) async fn add_rule(
         &self,
         client: &CdpClient,
         session_id: &str,
@@ -164,14 +164,14 @@ impl RouteInterceptor {
         Ok(())
     }
 
-    pub fn list_rules(&self) -> Vec<RouteRule> {
+    pub(crate) fn list_rules(&self) -> Vec<RouteRule> {
         self.state
             .lock()
             .map(|state| state.rules.clone())
             .unwrap_or_default()
     }
 
-    pub async fn clear_rules(
+    pub(crate) async fn clear_rules(
         &self,
         client: &CdpClient,
         session_id: &str,

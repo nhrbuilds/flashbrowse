@@ -6,6 +6,7 @@
 
 /// A resolved key: value, DOM code and (optional) virtual key code.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct KeySpec {
     /// `KeyboardEvent.key`
     pub key: String,
@@ -195,7 +196,7 @@ const PUNCTUATION: &[(char, &str, i64, bool)] = &[
 ///
 /// The shifted characters need the Shift modifier, which the chord parser
 /// adds, so the character reaches the page as the caller wrote it.
-pub fn punctuation_key(character: char) -> Option<(KeySpec, bool)> {
+pub(crate) fn punctuation_key(character: char) -> Option<(KeySpec, bool)> {
     let (_, code, vk, needs_shift) = PUNCTUATION
         .iter()
         .find(|(candidate, _, _, _)| *candidate == character)?;
@@ -213,7 +214,7 @@ pub fn punctuation_key(character: char) -> Option<(KeySpec, bool)> {
 ///
 /// The shifted punctuation is sent as the shifted character with the Shift
 /// modifier held, so the page receives the character the caller wrote.
-pub fn requires_shift(spec: &KeySpec) -> bool {
+pub(crate) fn requires_shift(spec: &KeySpec) -> bool {
     let mut chars = spec.key.chars();
     let Some(character) = chars.next() else {
         return false;
@@ -237,7 +238,7 @@ fn function_key_number(name: &str) -> Option<u8> {
 }
 /// A resolved key chord (optional modifiers + primary key).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyChord {
+pub(crate) struct KeyChord {
     /// CDP modifier bitmask: Alt=1, Control=2, Meta=4, Shift=8.
     pub modifiers: i64,
     /// Modifier key specs to press before and release after the primary key.
@@ -254,7 +255,7 @@ pub struct KeyChord {
 /// `flashbrowse_bidi::protocol::input::webdriver_key_value`. The
 /// `every_accepted_key_name_maps_to_a_webdriver_value` test walks this list, so
 /// an alias cannot be added without a WebDriver value to go with it.
-pub const MODIFIER_ALIASES: &[(&str, &str, i64)] = &[
+pub(crate) const MODIFIER_ALIASES: &[(&str, &str, i64)] = &[
     ("alt", "Alt", 1),
     ("option", "Alt", 1),
     ("control", "Control", 2),
@@ -278,7 +279,7 @@ fn modifier_alias(part: &str) -> Option<(&'static str, i64)> {
 /// Text a key inserts through `Input.dispatchKeyEvent`, or `None` for keys
 /// that only trigger a default action. Enter carries `"\r"` so the browser
 /// runs implicit form submission; Ctrl/Alt/Meta chords never type.
-pub fn typed_text(chord: &KeyChord) -> Option<String> {
+pub(crate) fn typed_text(chord: &KeyChord) -> Option<String> {
     // Alt, Control and Meta turn the key into a shortcut, so it types
     // nothing.
     if chord.modifiers & (1 | 2 | 4) != 0 {
@@ -327,7 +328,7 @@ fn add_shift_if_needed(chord: &mut KeyChord) -> Option<()> {
     Some(())
 }
 /// Resolve a single key or `+`-delimited key chord (e.g. `"Control+K"`, `"Shift+Tab"`, `"Meta+Enter"`).
-pub fn resolve_chord(input: &str) -> Option<KeyChord> {
+pub(crate) fn resolve_chord(input: &str) -> Option<KeyChord> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;

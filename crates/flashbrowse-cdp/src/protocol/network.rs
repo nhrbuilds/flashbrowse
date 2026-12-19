@@ -10,7 +10,7 @@ use crate::transport::CdpClient;
 /// Params for `Network.setBlockedURLs`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetBlockedURLsParams {
+pub(crate) struct SetBlockedURLsParams {
     pub urls: Vec<String>,
 }
 
@@ -78,7 +78,7 @@ pub struct CdpCookie {
 /// Response of the cookie listing commands.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CookiesResponse {
+pub(crate) struct CookiesResponse {
     #[serde(default)]
     pub cookies: Vec<CdpCookie>,
 }

@@ -18,7 +18,7 @@ use serde_json::Value;
 ///
 /// The probe listens on the window in the capture phase, so it sees the
 /// events even when the page stops their propagation.
-pub const INSTALL_TOUCH_PROBE: &str = r#"(() => {
+pub(crate) const INSTALL_TOUCH_PROBE: &str = r#"(() => {
   if (window.__flashbrowseTouchProbe) return true;
   const state = { starts: 0, ends: 0 };
   window.__flashbrowseTouchProbe = state;
@@ -31,7 +31,7 @@ pub const INSTALL_TOUCH_PROBE: &str = r#"(() => {
 ///
 /// The point says whether the tap could have landed inside a frame, which a
 /// probe in this context cannot see.
-pub fn read_probe_expression(x: i64, y: i64) -> String {
+pub(crate) fn read_probe_expression(x: i64, y: i64) -> String {
     format!(
         r#"(() => {{
   const state = window.__flashbrowseTouchProbe;
@@ -48,7 +48,7 @@ pub fn read_probe_expression(x: i64, y: i64) -> String {
 
 /// What the page saw during a tap.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TouchOutcome {
+pub(crate) struct TouchOutcome {
     /// `touchstart` events the page received.
     pub starts: usize,
     /// `touchend` events the page received.
@@ -83,7 +83,7 @@ impl TouchOutcome {
     ///
     /// A point over a frame delivers its event inside that frame, so a probe
     /// that saw nothing says nothing about the tap.
-    pub fn inconclusive(&self) -> bool {
+    pub(crate) fn inconclusive(&self) -> bool {
         !self.delivered() && self.over_frame
     }
 }

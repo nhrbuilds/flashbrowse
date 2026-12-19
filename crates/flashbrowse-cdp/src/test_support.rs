@@ -31,7 +31,7 @@
 ///
 /// `FLASHBROWSE_REQUIRE_TEST_DEPS` enables strictness; `0`, `false`, and the
 /// empty string leave it off, so `=1` and `=true` both work.
-pub fn require_test_deps() -> bool {
+pub(crate) fn require_test_deps() -> bool {
     match std::env::var("FLASHBROWSE_REQUIRE_TEST_DEPS") {
         Ok(value) => {
             let v = value.trim();
@@ -88,7 +88,7 @@ pub fn skip_environmental(reason: &str) {
 /// there and the test would skip on the browser flashbrowse ships. CI sets this
 /// in the runs that provision the full build, so the coverage those runs exist
 /// for cannot silently disappear when the provisioning drifts.
-pub fn require_full_chrome() -> bool {
+pub(crate) fn require_full_chrome() -> bool {
     match std::env::var("FLASHBROWSE_REQUIRE_FULL_CHROME") {
         Ok(value) => {
             let v = value.trim();

@@ -11,6 +11,7 @@ use super::{BidiSession, CdpSession, CoreError, EngineSession, SessionBackend};
 
 /// What a cookie operation does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CookieAction {
     /// List the cookies.
     List,
@@ -49,6 +50,7 @@ pub struct CookieSpec {
 
 /// One cookie as the browser holds it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CookieInfo {
     /// The name of the cookie.
     pub name: String,
@@ -70,6 +72,7 @@ pub struct CookieInfo {
 
 /// Which storage area a web storage operation acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StorageArea {
     /// The `localStorage` of the current origin.
     Local,
@@ -79,6 +82,7 @@ pub enum StorageArea {
 
 /// What a web storage operation does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StorageAction {
     /// List the entries.
     List,

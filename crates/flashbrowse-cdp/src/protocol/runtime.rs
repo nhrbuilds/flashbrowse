@@ -17,7 +17,7 @@ pub async fn enable(client: &CdpClient, session_id: &str) -> Result<(), CdpError
 /// Params for `Runtime.evaluate`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EvaluateParams {
+pub(crate) struct EvaluateParams {
     pub expression: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub await_promise: Option<bool>,
@@ -61,7 +61,7 @@ impl CallArgument {
 /// Params for `Runtime.callFunctionOn`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CallFunctionOnParams {
+pub(crate) struct CallFunctionOnParams {
     pub function_declaration: String,
     pub object_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,7 +182,7 @@ pub fn call_function_on<'a>(
 ///
 /// Bounded by the same 15 s `CALL_TIMEOUT` as any other CDP call, so a promise
 /// that never settles fails with `CdpError::Timeout` instead of hanging.
-pub fn call_function_on_awaiting_promise<'a>(
+pub(crate) fn call_function_on_awaiting_promise<'a>(
     client: &'a CdpClient,
     session_id: &'a str,
     object_id: &'a str,

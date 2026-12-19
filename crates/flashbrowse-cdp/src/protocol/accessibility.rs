@@ -143,7 +143,7 @@ impl AXNode {
 /// parameter and the field is never serialized.
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GetFullAXTreeParams {
+pub(crate) struct GetFullAXTreeParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<i32>,
     #[serde(skip)]

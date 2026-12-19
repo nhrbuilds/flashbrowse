@@ -268,7 +268,9 @@ fn prepare_profile_prefs(profile_dir: &Path, owned: bool) -> std::io::Result<()>
 }
 
 /// Launch headless Firefox with WebDriver BiDi enabled on a temporary or caller profile.
-pub async fn launch_firefox(opts: FirefoxLaunchOptions) -> Result<FirefoxProcess, BidiError> {
+pub(crate) async fn launch_firefox(
+    opts: FirefoxLaunchOptions,
+) -> Result<FirefoxProcess, BidiError> {
     crate::runtime::run(launch_firefox_inner(opts)).await?
 }
 
@@ -526,7 +528,7 @@ fn format_stderr_tail(tail: &std::sync::Mutex<Vec<u8>>) -> String {
 ///
 /// Firefox prints `WebDriver BiDi listening on ws://127.0.0.1:<port>`.
 /// The WebSocket session path is `<base>/session`.
-pub fn parse_bidi_ws_url(line: &str) -> Option<String> {
+pub(crate) fn parse_bidi_ws_url(line: &str) -> Option<String> {
     let trimmed = line.trim();
     let (_, rest) = trimmed.split_once("WebDriver BiDi listening on ")?;
     let ws = rest.split_whitespace().next()?;

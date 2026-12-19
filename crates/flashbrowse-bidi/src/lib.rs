@@ -30,6 +30,7 @@ compile_error!("flashbrowse requires panic unwinding for panic recovery.");
 pub mod error;
 pub mod events;
 pub mod launcher;
+#[doc(hidden)]
 pub mod protocol;
 pub mod runtime;
 pub mod transport;
@@ -37,7 +38,6 @@ pub mod transport;
 pub use error::{BidiError, FirefoxNotAvailable};
 pub use events::{BidiEvent, BidiEventEmitter, BidiEventObserver};
 pub use launcher::{
-    find_firefox, firefox_version, launch_connected_firefox, launch_firefox, parse_bidi_ws_url,
-    FirefoxLaunchOptions, FirefoxProcess,
+    find_firefox, firefox_version, launch_connected_firefox, FirefoxLaunchOptions, FirefoxProcess,
 };
 pub use transport::BidiClient;

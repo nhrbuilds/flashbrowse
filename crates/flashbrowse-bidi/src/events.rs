@@ -65,7 +65,8 @@ impl BidiEventEmitter {
     }
 
     /// Subscribe to all BiDi events in wire order.
-    pub fn subscribe_all(&self) -> broadcast::Receiver<BidiEvent> {
+    #[allow(dead_code)] // every-event subscription kept for embedders
+    pub(crate) fn subscribe_all(&self) -> broadcast::Receiver<BidiEvent> {
         let (sender, receiver) = broadcast::channel(CHANNEL_CAPACITY);
         if let Ok(mut list) = self.all_subscribers.lock() {
             list.retain(|s| s.receiver_count() > 0);
@@ -144,7 +145,8 @@ impl BidiEventEmitter {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn event_count(&self, method: &str) -> u64 {
+    #[allow(dead_code)] // per-method counter for diagnostics
+    pub(crate) fn event_count(&self, method: &str) -> u64 {
         self.counts
             .get(method)
             .map(|c| c.load(Ordering::Relaxed))

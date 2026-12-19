@@ -62,6 +62,7 @@ impl TlsOptions {
 
 /// Errors of the TLS configuration.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum TlsError {
     /// The CA file could not be opened.
     #[error("cannot read the CA file {path}: {detail}")]
@@ -227,7 +228,7 @@ pub fn has_credentials(url: &str) -> bool {
 ///
 /// The values are returned so that a message that quotes the endpoint can be
 /// scrubbed even when the message echoes the endpoint in a normalized form.
-pub fn secret_values(url: &str) -> Vec<String> {
+pub(crate) fn secret_values(url: &str) -> Vec<String> {
     let rest = match url.split_once("://") {
         Some((_scheme, rest)) => rest,
         None => url,

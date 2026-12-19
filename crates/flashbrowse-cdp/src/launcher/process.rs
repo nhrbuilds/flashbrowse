@@ -23,7 +23,7 @@ impl ChromeProcess {
 
     /// Take the `--remote-debugging-pipe` descriptors if launched in pipe mode.
     #[cfg(unix)]
-    pub fn take_pipe_handles(&mut self) -> Option<PipeHandles> {
+    pub(crate) fn take_pipe_handles(&mut self) -> Option<PipeHandles> {
         self.pipe_handles.take()
     }
 

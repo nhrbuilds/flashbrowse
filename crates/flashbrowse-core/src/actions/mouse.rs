@@ -15,6 +15,7 @@
 
 /// A mouse button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MouseButton {
     Left,
     Middle,
@@ -33,7 +34,7 @@ impl MouseButton {
     }
 
     /// The name CDP expects in `Input.dispatchMouseEvent`.
-    pub fn cdp_name(self) -> &'static str {
+    pub(crate) fn cdp_name(self) -> &'static str {
         match self {
             Self::Left => "left",
             Self::Middle => "middle",
@@ -42,7 +43,7 @@ impl MouseButton {
     }
 
     /// The `buttons` bitmask CDP expects while the button is held.
-    pub fn cdp_mask(self) -> i32 {
+    pub(crate) fn cdp_mask(self) -> i32 {
         match self {
             Self::Left => 1,
             Self::Middle => 4,
@@ -51,7 +52,7 @@ impl MouseButton {
     }
 
     /// The button code WebDriver BiDi expects (0 left, 1 middle, 2 right).
-    pub fn bidi_code(self) -> u32 {
+    pub(crate) fn bidi_code(self) -> u32 {
         match self {
             Self::Left => 0,
             Self::Middle => 1,
@@ -62,6 +63,7 @@ impl MouseButton {
 
 /// The mouse operation a caller asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum MouseCommand {
     /// Press and release at a point. `click_count` is 1 for a click and 2
     /// for a double click.
@@ -97,6 +99,7 @@ pub enum MouseCommand {
 
 /// The named mouse operations the tools expose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MouseAction {
     Click,
     DoubleClick,

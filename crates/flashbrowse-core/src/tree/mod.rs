@@ -1,6 +1,6 @@
 //! AXTree compression pipeline (`compress` → `render`).
 
-pub mod action_ids;
+pub(crate) mod action_ids;
 pub mod compressor;
 pub mod formatter;
 pub mod node;
@@ -8,10 +8,7 @@ pub(crate) mod outline;
 pub mod search;
 pub mod snapshot;
 
-pub use action_ids::{
-    highest_local_id, shift_action_ids, shift_node_ids, ActionIdError, ActionIdSpace,
-    ActionIdSpaceState, ActionSpaceSnapshot, DocumentKeyer, DocumentKeyerState,
-};
+pub use action_ids::ActionSpaceSnapshot;
 pub use compressor::{
     compress, compress_with_options, dedupe_from_env, dedupe_from_value, default_dedupe,
     set_default_dedupe, CompressOptions,

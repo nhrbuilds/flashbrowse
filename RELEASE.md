@@ -192,7 +192,7 @@ by `npm`, not by `cargo install`. So:
 | how the user gets it | quarantine? | result |
 |---|---|---|
 | `curl ... \| sh` (our `install.sh`) | no | runs, no signing needed |
-| `cargo install --git ... flashbrowse-cli` | no | compiles locally, no signing needed |
+| `cargo install --git ... flashbrowse` | no | compiles locally, no signing needed |
 | `npm i -g flashbrowse` (not published yet) | no | would run, no signing needed |
 | `brew install flashbrowse` (not published yet) | removed by Homebrew | would run |
 | downloaded the `.tar.gz` in a browser and extracted it | **yes** | Gatekeeper blocks it → see below |

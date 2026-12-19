@@ -21,7 +21,7 @@
 //! not produced by this script. See [`Coverage`].
 
 /// In-page extraction script; returns `{title, url, markdown, stats}`.
-pub const EXTRACT_SCRIPT: &str = r#"
+pub(crate) const EXTRACT_SCRIPT: &str = r#"
 (() => {
   const title = document.title || '';
   const url = location.href || '';
@@ -987,6 +987,7 @@ pub const EXTRACT_SCRIPT: &str = r#"
 /// means the extractor dropped text the browser itself shows, which is the
 /// failure mode this guards against.
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[doc(hidden)]
 pub struct Coverage {
     /// Words in the browser's rendered text for the page.
     pub browser_words: usize,
@@ -1001,7 +1002,7 @@ pub struct Coverage {
 pub const COVERAGE_MIN_WORDS: usize = 30;
 
 /// Coverage below this ratio is reported as a warning.
-pub const COVERAGE_WARN_RATIO: f64 = 0.95;
+pub(crate) const COVERAGE_WARN_RATIO: f64 = 0.95;
 
 impl Coverage {
     /// Share of the rendered text the Markdown carries, from 0.0 to 1.0.
@@ -1044,6 +1045,7 @@ impl Coverage {
 /// were rendered in place, and how many hidden text nodes were left out
 /// because the page hides them (a collapsed section, a hidden tab panel).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[doc(hidden)]
 pub struct ExtractionStats {
     /// Leaf blocks emitted into the Markdown.
     #[serde(default)]
@@ -1067,6 +1069,7 @@ pub struct ExtractionStats {
 
 /// A Markdown payload plus the coverage of the page text it carries.
 #[derive(Debug, Clone, Default)]
+#[doc(hidden)]
 pub struct MarkdownDocument {
     /// The Markdown itself.
     pub markdown: String,
@@ -1078,7 +1081,7 @@ pub struct MarkdownDocument {
 
 impl MarkdownDocument {
     /// Words in the Markdown payload.
-    pub fn word_count(&self) -> usize {
+    pub(crate) fn word_count(&self) -> usize {
         words(&self.markdown).len()
     }
 

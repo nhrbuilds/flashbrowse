@@ -67,7 +67,7 @@ impl BidiSession {
             &mut self.document_keyer,
             &self.driver,
             &self.url,
-            crate::tree::highest_local_id(&nodes),
+            crate::tree::action_ids::highest_local_id(&nodes),
         )
         .await;
         let (_, offset) = match block {

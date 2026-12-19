@@ -15,6 +15,7 @@ use super::{ActionMap, BidiSession, CdpSession, CoreError, FrameSession};
 
 /// How an element is addressed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Target {
     /// A numbered action id from the current tree.
     ActionId(u32),
@@ -47,6 +48,7 @@ impl Target {
 
 /// An element a target resolved to.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ResolvedTarget {
     /// The action id of the element in the current tree.
     pub action_id: u32,
@@ -60,6 +62,7 @@ pub struct ResolvedTarget {
 
 /// A locator for an element, and whether it identifies exactly one.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LocatorInfo {
     /// The locator itself.
     pub locator: String,
@@ -72,7 +75,7 @@ pub struct LocatorInfo {
 
 /// One locator candidate and what the page said about it.
 #[derive(Debug, Clone)]
-pub struct LocatorCandidate {
+pub(crate) struct LocatorCandidate {
     /// The candidate itself.
     pub locator: String,
     /// How many elements it matches. A negative count means the candidate
@@ -147,14 +150,14 @@ fn action_id_for_match(
 }
 
 /// The node a section handle starts at, if the handle is in the tree.
-pub fn section_node(nodes: &[SemanticNode], handle: u32) -> Option<&SemanticNode> {
+pub(crate) fn section_node(nodes: &[SemanticNode], handle: u32) -> Option<&SemanticNode> {
     crate::tree::outline::section_indices(nodes)
         .get(handle.saturating_sub(1) as usize)
         .and_then(|index| nodes.get(*index))
 }
 
 /// The node of an action id.
-pub fn node_for_action(nodes: &[SemanticNode], action_id: u32) -> Option<&SemanticNode> {
+pub(crate) fn node_for_action(nodes: &[SemanticNode], action_id: u32) -> Option<&SemanticNode> {
     nodes.iter().find(|node| node.action_id == Some(action_id))
 }
 
@@ -163,7 +166,7 @@ pub fn node_for_action(nodes: &[SemanticNode], action_id: u32) -> Option<&Semant
 /// The role is compared for equality, ignoring case. The name is compared
 /// for equality when exact is true, and as a case-insensitive substring
 /// otherwise.
-pub fn role_name_candidates<'a>(
+pub(crate) fn role_name_candidates<'a>(
     nodes: &'a [SemanticNode],
     role: &str,
     name: &str,
@@ -188,7 +191,7 @@ pub fn role_name_candidates<'a>(
 /// `frames` and `main_session` name the frame the resolved element lives in,
 /// when it is not the main one, so a caller can tell an element of a
 /// cross-site frame from an element of the page.
-pub fn resolve_role_name(
+pub(crate) fn resolve_role_name(
     nodes: &[SemanticNode],
     role: &str,
     name: &str,
@@ -222,7 +225,7 @@ pub fn resolve_role_name(
 }
 
 /// A readable list of candidate elements, for an ambiguity error.
-pub fn describe_candidates(candidates: &[&SemanticNode]) -> String {
+pub(crate) fn describe_candidates(candidates: &[&SemanticNode]) -> String {
     candidates
         .iter()
         .map(|node| {
@@ -242,7 +245,7 @@ pub fn describe_candidates(candidates: &[&SemanticNode]) -> String {
 /// The decision is made on the DOM matches, not on the actionable ones:
 /// two matching elements are ambiguous even when only one of them carries
 /// an action id.
-pub fn resolve_selector_matches(
+pub(crate) fn resolve_selector_matches(
     matches: &SelectorMatches,
     action_map: &ActionMap,
     nodes: &[SemanticNode],
@@ -308,7 +311,7 @@ pub fn resolve_selector_matches(
 /// The first candidate that the page verified to match exactly the element
 /// wins. When no candidate verifies, the best one is returned with
 /// unique false: an unverified locator is never presented as unique.
-pub fn choose_locator(candidates: &[LocatorCandidate]) -> Option<LocatorInfo> {
+pub(crate) fn choose_locator(candidates: &[LocatorCandidate]) -> Option<LocatorInfo> {
     for candidate in candidates {
         if candidate.match_count == 1 && candidate.same_element {
             return Some(LocatorInfo {
@@ -330,7 +333,7 @@ pub fn choose_locator(candidates: &[LocatorCandidate]) -> Option<LocatorInfo> {
 }
 
 /// The first candidate the page verified to match exactly one element.
-pub fn first_verified(candidates: &[LocatorCandidate]) -> Option<&LocatorCandidate> {
+pub(crate) fn first_verified(candidates: &[LocatorCandidate]) -> Option<&LocatorCandidate> {
     candidates
         .iter()
         .find(|candidate| candidate.match_count == 1 && candidate.same_element)
@@ -343,7 +346,7 @@ pub fn first_verified(candidates: &[LocatorCandidate]) -> Option<&LocatorCandida
 /// counted against the root the element actually lives in: a document query
 /// cannot see inside a shadow root, so an element of a shadow tree would
 /// never verify there.
-pub const LOCATOR_CANDIDATES_JS: &str = r##"function(el) {
+pub(crate) const LOCATOR_CANDIDATES_JS: &str = r##"function(el) {
   // Chrome calls the function with the element as "this", Firefox with the
   // element as the first argument.
   if (!el) el = this;

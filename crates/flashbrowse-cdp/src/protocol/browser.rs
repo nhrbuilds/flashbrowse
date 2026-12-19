@@ -9,7 +9,7 @@ use flashbrowse_tls::{ca_certificates, redact_url, TlsOptions};
 /// Empty params for `Browser.getVersion`.
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GetVersionParams {}
+pub(crate) struct GetVersionParams {}
 
 /// Response of `Browser.getVersion`.
 #[derive(Debug, Deserialize)]
@@ -34,7 +34,7 @@ pub async fn get_version(client: &CdpClient) -> Result<GetVersionResponse, CdpEr
 
 /// Resolve a Chrome debugging endpoint (`http(s)://host[:port]`) or accept a
 /// direct `ws(s)://` browser WebSocket URL.
-pub async fn resolve_websocket_url(endpoint: &str) -> Result<String, CdpError> {
+pub(crate) async fn resolve_websocket_url(endpoint: &str) -> Result<String, CdpError> {
     crate::runtime::run(resolve_websocket_url_inner(
         endpoint,
         &TlsOptions::default(),

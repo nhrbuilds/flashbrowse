@@ -37,6 +37,7 @@ use super::{BidiSession, CdpSession, CoreError, EngineSession, SessionBackend};
 
 /// What a check asks about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VerifyKind {
     /// Is the target element rendered?
     Visible,
@@ -59,6 +60,7 @@ impl VerifyKind {
 
 /// What a value check expects of the live value.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ValueExpect {
     /// The value is exactly this text.
     Equals(String),
@@ -122,6 +124,7 @@ impl VerifyCheck {
 
 /// The verdict of one check.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CheckOutcome {
     /// What the check asked about.
     pub kind: VerifyKind,
@@ -152,6 +155,7 @@ impl CheckOutcome {
 
 /// The verdicts of every check of one call.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct VerifyReport {
     /// One verdict per check, in the order the checks were given.
     pub checks: Vec<CheckOutcome>,

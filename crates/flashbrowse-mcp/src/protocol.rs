@@ -62,7 +62,7 @@ pub struct JsonRpcRequest {
 
 impl JsonRpcRequest {
     /// `true` when this is a notification (no `id` → never respond).
-    pub fn is_notification(&self) -> bool {
+    pub(crate) fn is_notification(&self) -> bool {
         self.id.is_none()
     }
 }
@@ -158,6 +158,7 @@ impl ToolResult {
 
 /// MCP error type for transport/dispatch failures.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum McpError {
     #[error("parse error: {0}")]
     Parse(#[from] serde_json::Error),

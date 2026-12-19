@@ -28,7 +28,7 @@ pub const MAX_NAME_CHARS: usize = 120;
 ///
 /// An `extras` payload that does not fit keeps its first characters and
 /// says how many characters were left out.
-pub const MAX_EXTRAS_CHARS: usize = 80;
+pub(crate) const MAX_EXTRAS_CHARS: usize = 80;
 
 /// Escape the control characters a page can put in a name or a value.
 ///
@@ -450,6 +450,7 @@ pub fn parse_compact_header(line: &str) -> Option<(String, String)> {
 }
 
 /// A rendered tree and what the render left out.
+#[non_exhaustive]
 pub struct RenderedTree {
     /// The rendered text.
     pub text: String,
@@ -1003,7 +1004,10 @@ fn render_full_inner(
 }
 
 /// (role, name, extras joined, action_id) tuples for equality checks.
-pub fn semantic_tuples(nodes: &[SemanticNode]) -> Vec<(String, String, String, Option<u32>)> {
+#[allow(dead_code)] // equality helper for the compressor tests
+pub(crate) fn semantic_tuples(
+    nodes: &[SemanticNode],
+) -> Vec<(String, String, String, Option<u32>)> {
     nodes
         .iter()
         .filter_map(|n| {

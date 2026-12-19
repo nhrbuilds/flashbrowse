@@ -31,13 +31,13 @@ struct BytesValue {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct NetworkHeader {
+pub(crate) struct NetworkHeader {
     pub name: String,
     pub value: HeaderBytesValue,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct HeaderBytesValue {
+pub(crate) struct HeaderBytesValue {
     #[serde(rename = "type")]
     pub kind: String,
     pub value: String,

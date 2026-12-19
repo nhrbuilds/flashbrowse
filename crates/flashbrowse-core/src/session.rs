@@ -27,9 +27,10 @@ use crate::resource_policy::ResourcePolicy;
 use crate::stealth::{
     build_ua_override, stealth_script, StealthProfile, SETTLE_DIAGNOSTICS_SCRIPT,
 };
+use crate::tree::action_ids::{shift_action_ids, shift_node_ids, ActionIdSpace, DocumentKeyer};
 use crate::tree::{
-    compress, render_nested, shift_action_ids, shift_node_ids, ActionIdSpace, ActionMap,
-    ActionSpaceSnapshot, DocumentKeyer, SemanticNode, SnapshotMeta, SnapshotOptions,
+    compress, render_nested, ActionMap, ActionSpaceSnapshot, SemanticNode, SnapshotMeta,
+    SnapshotOptions,
 };
 
 mod actions;
@@ -37,7 +38,7 @@ mod bidi;
 mod capture;
 mod cookies;
 mod dispatch;
-pub mod emulation_overrides;
+pub(crate) mod emulation_overrides;
 mod geometry;
 mod http_auth;
 mod lifecycle;
@@ -227,6 +228,7 @@ const SETTLE_DOM_STATS_JS: &str = r#"(() => {
 
 /// Errors surfaced by the core engine (maps to MCP `tools/call` error).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CoreError {
     #[error("CDP error: {0}")]
     Cdp(#[from] CdpError),
@@ -448,7 +450,7 @@ impl Timeouts {
     /// The transport pair is named from `flashbrowse_cdp` so the two crates
     /// cannot drift apart, and the settle deadline is the 15s the open loop
     /// has always used.
-    pub const PRODUCTION: Self = Self {
+    pub(crate) const PRODUCTION: Self = Self {
         call: flashbrowse_cdp::transport::TransportTimeouts::DEFAULT.call,
         connect: flashbrowse_cdp::transport::TransportTimeouts::DEFAULT.connect,
         open: Duration::from_secs(15),
@@ -474,7 +476,7 @@ impl Timeouts {
     /// still needs the same evidence, so a longer deadline can never accept a
     /// tree a shorter one would have rejected. An absent or unparsable value
     /// means the production deadlines unchanged.
-    pub fn from_env_scale() -> Self {
+    pub(crate) fn from_env_scale() -> Self {
         let scale = std::env::var("FLASHBROWSE_TEST_TIMEOUT_SCALE")
             .ok()
             .and_then(|raw| raw.trim().parse::<u32>().ok())
@@ -624,7 +626,7 @@ pub struct SessionConfig {
 
 impl SessionConfig {
     /// The trust configuration for an encrypted endpoint.
-    pub fn tls_options(&self) -> flashbrowse_tls::TlsOptions {
+    pub(crate) fn tls_options(&self) -> flashbrowse_tls::TlsOptions {
         flashbrowse_tls::TlsOptions {
             ca_file: self.wss_ca_file.clone(),
             insecure: self.wss_insecure,
@@ -632,7 +634,7 @@ impl SessionConfig {
     }
 
     /// Check the trust configuration of an encrypted endpoint.
-    pub fn validate_tls(&self) -> Result<(), CoreError> {
+    pub(crate) fn validate_tls(&self) -> Result<(), CoreError> {
         if let Some(path) = &self.wss_ca_file {
             if !path.is_file() {
                 return Err(CoreError::NavigationFailed(format!(
@@ -753,6 +755,7 @@ impl std::ops::DerefMut for EngineSessionConfig {
 
 /// Native JavaScript dialog handling policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DialogPolicy {
     /// Accept alerts; dismiss confirms and prompts to avoid blocking the page.
     #[default]
@@ -764,6 +767,7 @@ pub enum DialogPolicy {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DialogInfo {
     pub dialog_type: String,
     pub message: String,
@@ -771,6 +775,7 @@ pub struct DialogInfo {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[doc(hidden)]
 pub struct DownloadInfo {
     pub guid: String,
     pub url: String,
@@ -890,7 +895,7 @@ impl SessionConfig {
     ///
     /// The flag is Chrome specific: Firefox does not block popups and does
     /// not know the flag, so the Firefox launch path is untouched.
-    pub fn chrome_extra_args(&self) -> Vec<String> {
+    pub(crate) fn chrome_extra_args(&self) -> Vec<String> {
         const DISABLE_POPUP_BLOCKING: &str = "--disable-popup-blocking";
         let mut args = self.extra_args.clone();
         if !args.iter().any(|arg| arg == DISABLE_POPUP_BLOCKING) {
@@ -1167,6 +1172,7 @@ fn install_dialog_handler(
 
 /// Result of [`BrowserSession::fill_form`].
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct FillFormOutcome {
     /// Action IDs that were filled before completion or failure.
     pub completed: Vec<u32>,
@@ -1178,6 +1184,7 @@ pub struct FillFormOutcome {
 
 /// Condition for [`BrowserSession::wait_for`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum WaitCondition {
     /// Wait until visible text appears in the document or an open shadow root.
     Text(String),
@@ -1383,7 +1390,7 @@ pub struct EngineSession {
 
 /// What a `target` named in the tree it was resolved against.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TargetIdentity {
+pub(crate) struct TargetIdentity {
     pub action_id: u32,
     pub role: String,
     pub name: String,
@@ -1391,7 +1398,7 @@ pub struct TargetIdentity {
 
 /// What a `section` handle named in the tree it was resolved against.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SectionIdentity {
+pub(crate) struct SectionIdentity {
     pub handle: u32,
     pub role: String,
     pub name: String,
@@ -1403,6 +1410,7 @@ enum SessionBackend {
 }
 
 /// One headless Chromium browser + one flattened page target.
+#[doc(hidden)]
 pub struct CdpSession {
     chrome: Option<ChromeProcess>,
     /// The navigation and call deadlines this session carries.
@@ -1782,7 +1790,7 @@ pub(crate) fn shift_tree_into_block(
     map: &mut ActionMap,
     sessions: &mut HashMap<u32, FrameSession>,
 ) -> Result<(), CoreError> {
-    let count = crate::tree::highest_local_id(nodes);
+    let count = crate::tree::action_ids::highest_local_id(nodes);
     shift_action_ids(nodes, map, offset).map_err(|_| CoreError::ActionIdSpaceExhausted)?;
     shift_frame_sessions(sessions, offset)?;
     space
@@ -1792,7 +1800,7 @@ pub(crate) fn shift_tree_into_block(
 }
 
 /// Action ID to `(role, accessible name)`, rebuilt with every action map.
-pub type ActionLabels = HashMap<u32, (String, String)>;
+pub(crate) type ActionLabels = HashMap<u32, (String, String)>;
 
 /// Capture the role and accessible name of every actionable node.
 ///

@@ -608,10 +608,12 @@ impl CdpDriver {
         }
     }
 
+    #[allow(dead_code)] // driver accessor
     pub fn client(&self) -> Arc<CdpClient> {
         self.client.clone()
     }
 
+    #[allow(dead_code)] // driver accessor
     pub fn session_id(&self) -> &str {
         &self.session_id
     }

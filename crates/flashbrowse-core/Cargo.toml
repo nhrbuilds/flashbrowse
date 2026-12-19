@@ -3,11 +3,23 @@ name = "flashbrowse-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+description = "Browser sessions, accessibility tree compression and automation primitives for flashbrowse"
+readme = "README.md"
+documentation = "https://docs.rs/flashbrowse-core"
+keywords = ["browser", "automation", "accessibility", "ax-tree", "mcp"]
+categories = ["web-programming", "api-bindings"]
+# The recorded accessibility trees are test inputs, not part of the library:
+# shipping them would add 1.2 MiB to the crate for code that never runs on
+# crates.io.
+exclude = ["tests/fixtures/", "tests/expected_trees/"]
 
 [dependencies]
-flashbrowse-bidi = { path = "../flashbrowse-bidi" }
-flashbrowse-cdp = { path = "../flashbrowse-cdp" }
-flashbrowse-tls = { path = "../flashbrowse-tls" }
+flashbrowse-bidi = { version = "1.12.2", path = "../flashbrowse-bidi" }
+flashbrowse-cdp = { version = "1.12.2", path = "../flashbrowse-cdp" }
+flashbrowse-tls = { version = "1.12.2", path = "../flashbrowse-tls" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -21,10 +33,11 @@ png = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
-flashbrowse-mcp = { path = "../flashbrowse-mcp" }
-# The `test-support` feature rides on the dev-dependency edge only, so
-# `cargo build --release` never enables it.
-flashbrowse-cdp = { path = "../flashbrowse-cdp", features = ["test-support"] }
+# `test_support` is part of the cdp surface now, so no feature rides on this
+# edge. The dev-dependency on `flashbrowse-mcp` is gone: it made the two
+# crates un-publishable in either order (a dev-dependency cycle), and the
+# three MCP server tests that needed it live in `flashbrowse-mcp/tests`.
+flashbrowse-cdp = { version = "1.12.2", path = "../flashbrowse-cdp" }
 # Browser-backed tests must never write downloads into the user's real
 # `~/.cache/flashbrowse/files`; each test gets its own auto-cleaned root.
 tempfile = "3.27"

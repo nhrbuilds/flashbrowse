@@ -186,7 +186,8 @@ impl EventEmitter {
     }
 
     /// Approximate number of events seen per method (for metrics/debug).
-    pub fn event_count(&self, method: &str) -> u64 {
+    #[allow(dead_code)] // per-method counter for diagnostics
+    pub(crate) fn event_count(&self, method: &str) -> u64 {
         self.counts
             .get(method)
             .map(|c| c.load(Ordering::Relaxed))

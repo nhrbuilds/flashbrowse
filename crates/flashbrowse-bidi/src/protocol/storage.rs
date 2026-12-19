@@ -54,7 +54,7 @@ pub struct CookieFilter {
 }
 
 /// The cookies that match the filter.
-pub async fn get_cookies_filtered(
+pub(crate) async fn get_cookies_filtered(
     client: &BidiClient,
     filter: &CookieFilter,
     user_context: Option<&str>,

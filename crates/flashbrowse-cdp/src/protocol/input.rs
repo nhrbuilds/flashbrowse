@@ -30,7 +30,7 @@ pub struct DispatchMouseEventParams {
 /// Params for `Input.insertText`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InsertTextParams {
+pub(crate) struct InsertTextParams {
     pub text: String,
 }
 

@@ -349,7 +349,7 @@ pub fn platform_asset(os: &str, arch: &str) -> Result<(&'static str, &'static st
         ("macos", "x86_64") => Ok(("flashbrowse-macos-x86_64.tar.gz", "flashbrowse")),
         ("windows", "x86_64") => Ok(("flashbrowse-windows-x86_64.zip", "flashbrowse.exe")),
         _ => Err(format!(
-            "unsupported platform {os}/{arch}; build from source with: cargo install --git https://github.com/nhrbuilds/flashbrowse flashbrowse-cli"
+            "unsupported platform {os}/{arch}; build from source with: cargo install --git https://github.com/nhrbuilds/flashbrowse flashbrowse"
         )),
     }
 }

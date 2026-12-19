@@ -12,7 +12,7 @@ use crate::transport::{CdpClient, STARTUP_TIMEOUT};
 /// parameter, so this field is never serialized.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CreateTargetParams {
+pub(crate) struct CreateTargetParams {
     pub url: String,
     #[serde(skip)]
     pub headless: Option<bool>,
@@ -30,7 +30,7 @@ pub struct CreateTargetResponse {
 /// Params for `Target.attachToTarget`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AttachToTargetParams {
+pub(crate) struct AttachToTargetParams {
     pub target_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flatten: Option<bool>,
@@ -169,7 +169,7 @@ pub async fn set_discover_targets(client: &CdpClient, discover: bool) -> Result<
 }
 
 /// Enable or disable auto-attaching to new targets in flatten mode.
-pub async fn set_auto_attach(
+pub(crate) async fn set_auto_attach(
     client: &CdpClient,
     auto_attach: bool,
     wait_for_debugger_on_start: bool,

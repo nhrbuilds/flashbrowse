@@ -78,7 +78,7 @@ them. macOS and Windows need nothing extra for the browser.
 Or install from this repository with Cargo:
 
 ```sh
-cargo install --locked --git https://github.com/nhrbuilds/flashbrowse flashbrowse-cli
+cargo install --locked --git https://github.com/nhrbuilds/flashbrowse flashbrowse
 ```
 
 An encrypted endpoint is supported on both `--cdp-url` and `--bidi-url`. Its
@@ -289,7 +289,7 @@ single large session or tool file:
 | `flashbrowse-bidi` | Firefox launch, WebDriver BiDi protocol calls, event handling, and WebSocket transport |
 | `flashbrowse-core` | Browser session, actions, tree compression, policies, and observability |
 | `flashbrowse-mcp` | MCP framing, request recovery, and tool handlers |
-| `flashbrowse-cli` | CLI commands and persistent session files |
+| `flashbrowse` | CLI commands and persistent session files |
 | `flashbrowse-tls` | TLS trust configuration for encrypted `wss://` endpoints, shared by both engines |
 
 See the [architecture guide](https://github.com/nhrbuilds/flashbrowse/blob/main/docs/architecture.md)

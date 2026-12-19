@@ -17,6 +17,7 @@ use super::{BidiSession, CdpSession, CoreError, EngineSession, SessionBackend};
 /// The color scheme the page sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ColorScheme {
     /// The light color scheme.
     Light,
@@ -29,6 +30,7 @@ pub enum ColorScheme {
 /// The reduced motion preference the page sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ReducedMotion {
     /// The page is told that the user wants less motion.
     Reduce,
@@ -39,6 +41,7 @@ pub enum ReducedMotion {
 /// The forced colors preference the page sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ForcedColors {
     /// The page is told that the system forces a color palette.
     Active,

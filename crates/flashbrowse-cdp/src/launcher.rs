@@ -14,14 +14,13 @@ mod profile;
 mod startup;
 
 pub use discovery::{
-    find_chrome, find_chrome_for, find_managed_binary, managed_chrome_base, managed_chrome_paths,
-    managed_chrome_root, ChromeVariant,
+    find_chrome, find_chrome_for, find_managed_binary, managed_chrome_root, ChromeVariant,
 };
 #[cfg(all(test, unix))]
 use process::kill_chrome_process_group_without_panicking;
 #[cfg(all(test, unix))]
 use startup::configure_process_group;
-pub use startup::{launch_chrome, launch_chrome_ws, launch_connected_chrome};
+pub use startup::{launch_chrome, launch_connected_chrome};
 
 use std::collections::hash_map::DefaultHasher;
 use std::env;
@@ -46,7 +45,7 @@ const DEVTOOLS_TIMEOUT_SECS: u64 = 20;
 
 /// Async pipes for `--remote-debugging-pipe` on Unix.
 #[cfg(unix)]
-pub struct PipeHandles {
+pub(crate) struct PipeHandles {
     pub read_pipe: ChildStdout,
     pub write_pipe: ChildStdin,
 }
