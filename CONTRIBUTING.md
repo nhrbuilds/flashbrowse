@@ -47,6 +47,25 @@ node scripts/settle_bench.mjs --iters 30
 - `scripts/settle_bench.mjs` measures the warm-open settle loop and the tree
   hash of each open; a change to the loop must not make a page unstable.
 
+One gate needs no browser and no site, so it runs in CI and covers the pages
+the other four cannot:
+
+```sh
+cargo test -p flashbrowse-core --test text_recall
+```
+
+`crates/flashbrowse-core/tests/text_recall.rs` compresses the accessibility
+trees of recorded real pages (`crates/flashbrowse-core/tests/fixtures/ax/`)
+and fails when a visible text is not in the compressed tree. A page joins the
+corpus with the recorder, which needs a browser once:
+
+```sh
+node scripts/record-ax-fixtures.mjs --url <url> --name <name>
+```
+
+The rule the recorder and the gate share is in `scripts/text-recall.mjs`; the
+`node --test scripts/gates.test.mjs` run asserts it.
+
 Report the pass or fail of each gate you ran, and say which ones do not apply to
 your change and why. Documentation-only changes may mark all four as `N/A`.
 

@@ -4,7 +4,30 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **A gate that catches visible text the compressor dropped on a real page.**
+  The accuracy rules were checked against the local fixture pages and by
+  scripts that need a browser and a live site, so a compressor change that
+  lost text on a real page had nothing to fail: the local corpus does not
+  contain the shapes that break (a link whose name is a word of a neighbour's,
+  a layout table, a paragraph whose name repeats a word of its own text).
+  `crates/flashbrowse-core/tests/text_recall.rs` now runs the compressor
+  against the accessibility trees of recorded real pages, offline and in
+  under a second, and fails with the lost texts and their place in the tree.
+  A new page joins the corpus with
+  `node scripts/record-ax-fixtures.mjs --url <url> --name <name>`.
+
 ### Fixed
+
+- **The token gate reads the rendered tree the way a reader reads it.** The
+  rule that decides whether a visible text survived compared the rendered
+  line with the raw text, so a non-breaking space inside a link name, a line
+  break the renderer escaped as `\n` and a quote it escaped as `\"` all
+  read as a lost text: 1,301 strings on 58 real pages that the tree carries.
+  The rendered side is read back and the whitespace is collapsed on both
+  sides now, and the rule lives in one place (`scripts/text-recall.mjs`) that
+  a CI test asserts.
 
 ## [1.12.2] - 2026-12-19
 

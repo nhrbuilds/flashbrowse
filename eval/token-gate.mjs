@@ -45,26 +45,22 @@ import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { encode as encodeCl100k } from "gpt-tokenizer/encoding/cl100k_base";
 import { encode as encodeO200k } from "gpt-tokenizer/encoding/o200k_base";
+import {
+  duplicatesIn,
+  dropWholeWords,
+  expectedTexts,
+  normalizeRendered,
+  normalizeWs,
+  presentInLines,
+} from "../scripts/text-recall.mjs";
 
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = path.join(root, "crates/flashbrowse-core/tests/fixtures");
-
-// Mirrors `crates/flashbrowse-core/tests/fidelity.rs`: text is decorative when
-// an ancestor within three levels renders its own name, when it is punctuation
-// only, and when the node concatenates meaningful children. Keeping the two
-// lists identical is the point: a gate that disagrees with the test proves
-// nothing.
-const NAME_BEARING = new Set([
-  "statictext", "heading", "button", "link", "menuitem", "menuitemcheckbox",
-  "menuitemradio", "tab", "checkbox", "radio", "switch", "cell", "gridcell",
-  "columnheader", "rowheader", "listitem", "paragraph", "textbox", "searchbox",
-  "combobox", "spinbutton", "slider", "option",
-]);
 
 // 1.9.0 prints text 1.8.2 dropped on purpose: the text inside a node the page
 // gave a name. Those fixtures cost more than the 1.8.2 baseline for the honest
@@ -76,56 +72,6 @@ const RESTORED_TEXT = {
     why: "the text inside a named paragraph: 'Long label' and 'Exact label'",
   },
 };
-
-const normalizeWs = (s) => s.split(/\s+/u).filter(Boolean).join(" ");
-
-const isPunctuationOnly = (s) =>
-  [...s].every((c) => /[!-/:-@[-`{-~\s]/u.test(c)) && [...s].some((c) => /[!-/:-@[-`{-~]/u.test(c));
-
-function expectedTexts(raw) {
-  const byId = new Map(raw.map((n) => [n.nodeId, n]));
-  const parentOf = new Map();
-  for (const node of raw) for (const child of node.childIds ?? []) parentOf.set(child, node.nodeId);
-  const roleOf = (id) => String(byId.get(id)?.role?.value ?? "").toLowerCase();
-  const nameOf = (id) => String(byId.get(id)?.name?.value ?? "").trim();
-  const hasMeaningfulChild = (id) =>
-    (byId.get(id)?.childIds ?? []).some((child) => !["inlinetextbox", "none"].includes(roleOf(child)));
-  // A name the page gave an ancestor (an `aria-label` on a paragraph) does not
-  // carry the text inside it, so that text is still the only copy and has to be
-  // in the render. Only a name assembled from the children excuses them.
-  const nameCarries = (haystack, needle) => {
-    if (!needle || needle.length > haystack.length) return false;
-    for (let from = 0; ; ) {
-      const at = haystack.indexOf(needle, from);
-      if (at < 0) return false;
-      const before = at === 0 ? "" : haystack[at - 1];
-      const after = haystack[at + needle.length] ?? "";
-      if (!/[\p{L}\p{N}]/u.test(before) && !/[\p{L}\p{N}]/u.test(after)) return true;
-      from = at + needle.length;
-    }
-  };
-  const hasNamedAncestor = (id, depth, text) => {
-    let current = id;
-    for (let i = 0; i < depth; i += 1) {
-      const parent = parentOf.get(current);
-      if (!parent) return false;
-      if (NAME_BEARING.has(roleOf(parent)) && nameCarries(nameOf(parent), text)) return true;
-      current = parent;
-    }
-    return false;
-  };
-  const out = [];
-  for (const node of raw) {
-    if (node.ignored) continue;
-    if (roleOf(node.nodeId) !== "statictext") continue;
-    const name = normalizeWs(String(node.name?.value ?? ""));
-    if (!name || isPunctuationOnly(name)) continue;
-    if (hasMeaningfulChild(node.nodeId)) continue;
-    if (hasNamedAncestor(node.nodeId, 3, name)) continue;
-    out.push(name);
-  }
-  return out;
-}
 
 function usage() {
   console.error(
@@ -192,40 +138,6 @@ function serve(directory) {
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port }));
   });
-}
-
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/// A pattern that matches `needle` only as a whole word.
-///
-/// Letters, digits and underscore bound a word. Everything else, including
-/// the `[` of an action id and the space before a name, does not.
-function wordPattern(needle) {
-  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(needle)}(?![\\p{L}\\p{N}_])`, "u");
-}
-
-/// Whether one rendered line carries `needle` as a whole word.
-function presentInLines(lines, needle) {
-  const pattern = wordPattern(needle);
-  return lines.some((line) => pattern.test(line));
-}
-
-/// Replace every whole-word occurrence of `needle` with a marker.
-///
-/// Used only by `--drop`, which simulates a lost string so the gate can be
-/// mutation tested.
-function dropWholeWords(text, needle) {
-  return text.replace(new RegExp(wordPattern(needle).source, "gu"), "«dropped»");
-}
-
-function duplicatesIn(text, names) {
-  const counts = new Map();
-  for (const name of names) {
-    if (name.length < 4) continue;
-    const matches = text.match(new RegExp(wordPattern(name).source, "gu"));
-    if (matches && matches.length > 1) counts.set(name, matches.length);
-  }
-  return [...counts];
 }
 
 function selfTest() {
@@ -361,4 +273,8 @@ async function main() {
   console.log("token gate: pass");
 }
 
-await main();
+// The gate runs when it is the program that was started, and the rules it
+// applies are exported so a test can assert them without a browser.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main();
+}
