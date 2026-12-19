@@ -5,16 +5,20 @@ Two kinds of statement live in this file and they have different dates.
 | What | Status |
 |---|---|
 | The expected-tree corpus, and the commands that record and review it | Current for `main`: 59 pages, every page recorded per engine and per grammar |
-| Every measured number in WP2 to WP6 | Recorded on 2026-12-01 (UTC) against `flashbrowse 1.6.1`, unless that section names a different build |
+| Every measured number in WP2 to WP6 | Historical evidence, not release-gate evidence. Each section names the date and the build its numbers came from: the build header below covers WP2, WP3 and WP5, and WP4 and WP6 name their own |
 
-Measured on 2026-12-01 (UTC) on `Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz`
-(`linux/x64`, Node `v26.14.0`) against `flashbrowse 1.6.1` (git `1e50ba1`,
+WP2, WP3 and WP5 were measured on 2026-11-30 and 2026-12-01 (UTC) on
+`Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz` (`linux/x64`, Node `v26.14.0`)
+against `flashbrowse 1.6.1` (git `1e50ba1`,
 `target/release/flashbrowse` `sha256: 112e5294b930710cb270cb73a6d5e003eed9541abd2b734b6e9068d75ff2a80d`,
 Chrome `/usr/bin/google-chrome-stable` `147.0.7727.116`, Playwright Chromium
-`159.0.8154.6`). No run on a later release has replaced these numbers, so they
-are historical evidence for the current source, not release-gate evidence. WP6
-names its own build (`1.7.0`, 2026-12-04) and its own runtime. A number a
-release claims comes from that release's soak reports and from
+`159.0.8154.6`). WP4 was recorded on 2026-12-02 (UTC) against `flashbrowse
+1.7.0` (`sha256: 40a81249523c98ab597b1bb1dfc7242296805064b7dec71b62844cafa415771e`),
+and WP6 on 2026-12-04 (UTC) against `flashbrowse 1.7.0`
+(`sha256: a924bd2bfbfd026679c02ba42281d5113eda9f9ed59b336ccb8d762e22968108`)
+and its own runtime. No run on a later release has replaced these numbers, so
+they are historical evidence for the current source, not release-gate evidence.
+A number a release claims comes from that release's soak reports and from
 [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## Release gates
@@ -26,7 +30,7 @@ release claims comes from that release's soak reports and from
 | `cargo test --workspace` | pass (all browser tests; `fidelity_across_fixtures` included) |
 | `flashbrowse doctor --json` | pass |
 | `cargo test -p flashbrowse-core --test expected_trees` | pass (59 fixture pages, both grammars, Chrome and Firefox; see below) |
-| `(cd eval && npm test)` | pass (31/31: unit tests, fake-LLM E2E, 7/7 capability tasks on Arm A & Arm E) |
+| `(cd eval && npm test)` | `38` tests. `35` of them need no browser; the other three drive a real session, so a full run needs a built `target/release/flashbrowse` and Playwright's Chromium, and this is not a CI job. Last full pass `38` of `38` on the v1.8.0 verification tree ([`docs/history/verification-v1.8.0.md`](docs/history/verification-v1.8.0.md)) |
 | `node eval/with-fixtures.mjs -- npm run verify -- --base http://127.0.0.1:8099` | recorded pass (`22` fixture pages were checked; `10` external URL tasks were schema and expression checked offline, not opened) |
 | `scripts/soak.mjs` 5 min (re-run post-loadshed) | pass (0% errors, drift 0.996x). See `eval/results/soak-smoke.json` |
 
@@ -120,7 +124,10 @@ Nested formatting adds ~15 to 40% on small pages; full tree (`c`/`d`) is
 3 to 10x larger on dense pages. Full 20-fixture table:
 [`eval/results/arm-sizes.json`](eval/results/arm-sizes.json).
 
-## WP4: Initial-state criterion checks (zero LLM, 2026-12-03)
+## WP4: Initial-state criterion checks (zero LLM)
+
+Recorded on 2026-12-02 (UTC) against `flashbrowse 1.7.0`; each MCP-arm
+artifact below names the binary and its SHA-256.
 
 `eval/run.mjs --dry-run` opens each task and runs its success criteria on the
 live browser with no LLM actions taken. These counts describe initial page

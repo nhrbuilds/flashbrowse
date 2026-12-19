@@ -250,14 +250,6 @@ switch: the policy is one rule everywhere, because an agent that can run a
 shell on the same machine can read the file anyway, and a rule that only
 applies to one surface stops nothing.
 
-## Verification against the v1.7.2 audit
-
-The four-round audit of v1.7.2 listed 74 issues. Every one of them is
-checked against this tree in
-[docs/history/verification-v1.8.0.md](docs/history/verification-v1.8.0.md), with the code path
-and the test as the evidence, and the ones that are still open are listed in
-one place at the end of that document.
-
 ## Build from source
 
 ```sh
@@ -286,27 +278,6 @@ measurement, so it does not claim a measured release-to-release size reduction.
 See [release notes](https://github.com/nhrbuilds/flashbrowse/blob/main/CHANGELOG.md)
 and [release checks](https://github.com/nhrbuilds/flashbrowse/blob/main/RELEASE.md).
 
-## What changed in v1.12.0
-
-This release is about what the tree carries and what an action id can reach,
-not about new surface. The compressor stops dropping text it used to drop (a
-table's own label, a paragraph under a named container, a long input value, a
-repeated place name) and stops leaking text the page hides; inline row
-references now shift with the action ids around them; a stalled document gets
-a fresh action-id block instead of colliding with another tab's; a click on an
-emulated viewport no longer pays a five-second geometry wait; and the Firefox
-extraction closes the remaining differences from Chrome on the recorded corpus
-and reports the nodes a depth limit left out. An opt-in context-budget mode
-(`--outline`, `--auto-outline-tokens`, `--section`) renders a structural
-skeleton for a huge page without truncating anything, and `browser_snapshot`
-can drill into a section of it. Default output is unchanged except for the
-defects the release fixes.
-
-[CHANGELOG.md](https://github.com/nhrbuilds/flashbrowse/blob/main/CHANGELOG.md)
-carries the full itemised notes for this and every earlier release; the
-"what changed" narratives that used to live here are gone so that one document
-owns them.
-
 ## Project structure
 
 The workspace uses Rust modules organized around responsibilities rather than a
@@ -319,6 +290,7 @@ single large session or tool file:
 | `flashbrowse-core` | Browser session, actions, tree compression, policies, and observability |
 | `flashbrowse-mcp` | MCP framing, request recovery, and tool handlers |
 | `flashbrowse-cli` | CLI commands and persistent session files |
+| `flashbrowse-tls` | TLS trust configuration for encrypted `wss://` endpoints, shared by both engines |
 
 See the [architecture guide](https://github.com/nhrbuilds/flashbrowse/blob/main/docs/architecture.md)
 for module responsibilities and change entry points.
@@ -363,6 +335,14 @@ for module responsibilities and change entry points.
   `--chrome-path` or `CHROME_PATH` still wins. `flashbrowse doctor`
   reports which build is in use and measures whether it separates a
   cross-site frame.
+- **Reading modes:** `open`, `dump` and `act` take `--outline`,
+  `--auto-outline-tokens N` and `--section sN`, and every tree-returning MCP
+  tool takes the matching `outline`, `auto_outline_tokens` and `section`
+  arguments. An outline renders a structural skeleton of a huge page, reports
+  exactly what it left out (lines, text, actions and tokens) and keeps the
+  complete action map, so a section handle drills into the same tree without
+  renumbering it. Default output is unchanged: nothing is truncated unless the
+  caller asks for it.
 - **Release evidence:** the paired per-engine reliability soak reports from
   v1.7.0 onwards are retained in [docs/benchmarks.md](docs/benchmarks.md), next
   to the earlier ones. They are not a matched performance or live-site accuracy
@@ -440,7 +420,7 @@ conditions of each.
 | Measurement | Recorded result |
 |---|---:|
 | Agent loop, one browser and N pages, 30th open (measured on v1.8.2, sequential) | flashbrowse median 570 ms and 649 tokens, against Puppeteer 554 ms and 16,697 tokens and Playwright 574 ms and 1,341 tokens |
-| v1.11.0 release reliability soaks, 30 minutes per engine, `v18` suite | Chrome 16,576 calls and Firefox 12,325 calls, 0 errors on both, per-tool drift 0.992x and 1.000x |
+| v1.12.0 release reliability soaks, 30 minutes per engine, `v18` suite | Chrome 16,832 calls and Firefox 12,375 calls, 0 errors on both, per-tool drift 1.000x and 1.002x |
 | v1.8.0 release reliability soaks, 30 minutes per engine, `v18` suite | Chrome 16,544 calls and Firefox 12,425 calls, 0 errors on both, per-tool drift 1.000x and 0.993x |
 
 These are reliability and compression observations under the conditions each

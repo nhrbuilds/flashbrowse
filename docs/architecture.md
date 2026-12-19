@@ -14,10 +14,14 @@ pattern such as MVC onto a command-line and protocol client.
 | `flashbrowse-core` | Browser session lifecycle, navigation, user actions, tree conversion, resource policy, stealth, and operation metrics |
 | `flashbrowse-mcp` | MCP JSON-RPC framing, request handling, recovery boundaries, tool schemas, and tool handlers |
 | `flashbrowse-cli` | Command-line parsing, command entry points, session-file persistence, and user-facing output |
+| `flashbrowse-tls` | TLS trust configuration for encrypted `wss://` endpoints: the system roots, the bundled web roots, an optional CA file, and the explicit insecure mode |
 
 Dependencies flow from the CLI and MCP crates into core, and from core into
-the selected CDP or BiDi protocol crate. Neither protocol crate depends on core
-or MCP. This keeps protocol mechanics independent of browser-agent policy.
+the selected CDP or BiDi protocol crate. The CDP and BiDi transports both take
+their TLS trust configuration from `flashbrowse-tls`, so one place decides how
+an encrypted endpoint is authenticated and the two engines cannot drift apart.
+Neither protocol crate depends on core or MCP. This keeps protocol mechanics
+independent of browser-agent policy.
 
 `EngineSession` owns an engine-neutral session and dispatches to Chrome CDP or
 Firefox WebDriver BiDi. Chrome is the default; `--engine firefox` or
