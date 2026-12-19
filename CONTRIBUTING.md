@@ -1,8 +1,12 @@
 # Contributing to flashbrowse
 
 Base pull requests on the current `main` branch and update the branch before
-requesting review. For code or behavior changes, run these commands against the
-final proposed commit:
+requesting review. `docs/testing.md` catalogues every suite: what it covers, how
+to run it, whether CI runs it, and the latest result recorded for it. Read it
+before deciding which of the gates below a change needs.
+
+For code or behavior changes, run these commands against the final proposed
+commit:
 
 ```sh
 cargo fmt --check

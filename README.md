@@ -28,6 +28,32 @@ launching headless Firefox directly without `geckodriver`. See the
 [usage guide](https://github.com/nhrbuilds/flashbrowse/blob/main/docs/usage.md)
 and [architecture guide](https://github.com/nhrbuilds/flashbrowse/blob/main/docs/architecture.md).
 
+## Current release and evidence
+
+flashbrowse is a single Rust binary that drives Chrome over the Chrome DevTools
+Protocol or Firefox over WebDriver BiDi and turns the page's accessibility tree
+into a compressed text view an agent can act on. The current release is v1.12.2,
+published 2026-12-19: five platform archives plus `SHA256SUMS` and
+`release-manifest.json` on the
+[release page](https://github.com/nhrbuilds/flashbrowse/releases/tag/v1.12.2).
+It is not published on crates.io, npm or Homebrew, so a release archive, the
+installer or `cargo install --git` is how you get it.
+
+Every claim the project makes has a file behind it, and each of those files
+names the date and the build its numbers came from:
+
+| Where to look | What is there |
+|---|---|
+| [docs/testing.md](docs/testing.md) | Every test suite: what it covers, how to run it, whether CI runs it, and its latest recorded result |
+| [docs/benchmarks.md](docs/benchmarks.md) | Every benchmark and soak run, with the host, browser and conditions of each |
+| [EVAL.md](EVAL.md) | Task-level evaluation against a Playwright baseline, with the dated evidence |
+| [docs/limitations.md](docs/limitations.md) | What does not hold today, with the source of each limit |
+| [docs/plans.md](docs/plans.md) | The distribution and launch plans, marked as plans rather than commitments |
+| [docs/releases.md](docs/releases.md) | Release history, indexed against the changelog and the soak reports of each binary |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | The gates a pull request runs, and how to run them |
+
+Each file says what it found; this list only says where to look.
+
 ## Install
 
 macOS and Linux:

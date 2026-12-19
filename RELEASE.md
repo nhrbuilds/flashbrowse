@@ -4,7 +4,11 @@ Every release follows this checklist. Nothing in it names a version: what a
 release contains is in `CHANGELOG.md`, which is the only place release notes
 are maintained, and the evidence for one release is the pair of reports
 `eval/results/soak-vX.Y.Z-chrome.json` and `soak-vX.Y.Z-firefox.json` that its
-final binary produced.
+final binary produced. [`docs/testing.md`](docs/testing.md) describes each of
+those suites and records the latest result for it, and
+[`docs/releases.md`](docs/releases.md) indexes the releases against the changelog
+and the reports each one produced. Add the new release's row there once the tag
+is public.
 
 ## The release, in order
 
@@ -60,10 +64,12 @@ final binary produced.
       SHA-256, host and load averages, error rate, drift, and memory gate. The
       browser process count is report-only and does not fail the soak;
       separately inspect for orphaned managed browser processes.
-- [ ] Run the 5-minute CI soak smoke. CI does not set `FLASHBROWSE_ENGINE`, so
-      that smoke is Chrome-only; the Firefox soak has to be run by hand from
-      the step above. A soak measures repeated tool behavior on the fixture
-      suite; it does not establish live-site accuracy or full feature parity.
+- [ ] Run the 5-minute CI soak smoke. Each CI leg runs three of them: the `v18`
+      suite on Chrome, the Chrome default suite, and the `v18` suite on Firefox
+      with `FLASHBROWSE_ENGINE=firefox`. They prove the harness works on a clean
+      runner; they do not replace the 30-minute pair above. A soak measures
+      repeated tool behavior on the fixture suite; it does not establish
+      live-site accuracy or full feature parity.
 - [ ] Update README benchmark claims only when the supporting per-engine
       reports and host/browser details are retained.
 - [ ] Bump `workspace.package.version` in `Cargo.toml` and `CHANGELOG.md` with date + highlights
