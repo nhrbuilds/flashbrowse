@@ -6,6 +6,12 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+## [1.12.2] - 2026-12-19
+
+A patch release for the marked capture's omission count.
+
+### Fixed
+
 - **A marked capture counts every action ID it does not mark.** The omission
   count was the number of IDs past the 500-box cap, so an element with no
   measurable box and an element outside the captured region were in neither
