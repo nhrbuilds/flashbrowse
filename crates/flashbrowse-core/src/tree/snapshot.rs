@@ -70,10 +70,23 @@ pub struct SnapshotOptions {
     pub target: Option<u32>,
     /// Render structural sections and headings, with exact omission counts.
     pub outline: bool,
-    /// Render the full tree within this token budget, otherwise its outline.
+    /// Render the full tree within this token budget, otherwise the largest
+    /// payload from the budget ladder that fits.
     pub auto_outline_tokens: Option<usize>,
     /// Render the structural section identified by its one-based `sN` handle.
     pub section: Option<u32>,
+    /// Start at this one-based line of the untruncated tree.
+    ///
+    /// This is the cursor a paged render reports as
+    /// [`SnapshotMeta::next_page`]: it names where the next page begins, and
+    /// it is read from the page before it, the way an `sN` handle is read from
+    /// an outline. A cursor past the last line renders the header and the note
+    /// that says so, never the whole tree.
+    ///
+    /// A page is always written in the compact grammar and counts its lines
+    /// there, so a cursor names the same line whatever grammar the call that
+    /// produced it asked for.
+    pub page: Option<usize>,
 }
 
 /// Parse a structural section handle such as `s2` into its one-based index.
@@ -105,6 +118,7 @@ impl SnapshotOptions {
             && !self.outline
             && self.auto_outline_tokens.is_none()
             && self.section.is_none()
+            && self.page.is_none()
     }
 }
 
@@ -124,11 +138,48 @@ pub struct NodeBox {
 /// Bounding boxes by action ID.
 pub type GeometryMap = HashMap<u32, NodeBox>;
 
+/// Which rung of the budget ladder produced a payload.
+///
+/// `auto_outline_tokens` asks for the biggest payload that fits a ceiling.
+/// When the full tree does not fit, the renderer steps down this ladder and
+/// names the step it stopped on, so a caller can tell a complete tree from one
+/// that was made smaller on purpose. [`BudgetRung::Compact`] and
+/// [`BudgetRung::Lean`] lose no visible text; [`BudgetRung::Paged`] and
+/// [`BudgetRung::Outline`] do, and their omission counts say how much.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum BudgetRung {
+    /// The same content in the compact grammar, because the requested grammar
+    /// did not fit.
+    Compact,
+    /// The compact grammar with the optional annotations (state, values
+    /// excepted) and the geometry suffix dropped.
+    Lean,
+    /// Whole subtrees from `page`, with the rest left for the next page.
+    Paged,
+    /// The structural outline: landmark, table and heading lines only.
+    Outline,
+}
+
+impl BudgetRung {
+    /// The spelling the wire report and the documentation use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Lean => "lean",
+            Self::Paged => "paged",
+            Self::Outline => "outline",
+        }
+    }
+}
+
 /// What a snapshot measured, and what it left out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SnapshotMeta {
-    /// True when a depth limit removed nodes from the tree.
+    /// True when a depth limit, a page or an outline removed visible nodes
+    /// from the payload.
     pub truncated: bool,
     /// Rendered lines removed by the depth limit.
     pub omitted_nodes: usize,
@@ -147,12 +198,21 @@ pub struct SnapshotMeta {
     pub total_nodes: usize,
     /// Characters in the unscoped full tree, including its header.
     pub total_chars: usize,
-    /// The full tree's estimated token count, `total_chars.div_ceil(4)`.
+    /// The full tree's estimated token count, from
+    /// [`crate::tree::estimate_tokens`]. A ceiling, never a guess below the
+    /// real count.
     pub estimated_tokens: usize,
     /// Actionable lines hidden by outline mode or another scope.
     pub omitted_actionable_nodes: usize,
     /// True when this payload is an outline rather than the full tree.
     pub outline: bool,
+    /// Which budget rung produced this payload, when one did.
+    pub truncated_by: Option<BudgetRung>,
+    /// The line a paged payload continues from, for the next call.
+    pub next_page: Option<usize>,
+    /// Optional annotations dropped by the lean rung: state notes, and the
+    /// bounding-box suffix. Visible text is never counted here.
+    pub omitted_optional: usize,
 }
 #[cfg(test)]
 mod tests {

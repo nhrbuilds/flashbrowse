@@ -91,6 +91,54 @@ pub(crate) fn scope_path(nodes: &[SemanticNode], scope: Option<(usize, usize)>) 
     path
 }
 
+/// The region of a tree one render covers, and the depth a limit counts from.
+///
+/// The renderer and the pager both need the same answer to "is this node in
+/// the payload", and they used to compute it in two places. One struct, built
+/// once per render, is what keeps a page from disagreeing with the tree it was
+/// cut out of.
+pub(crate) struct Scope {
+    /// The subtree a `target` or `section` names, as `[start, end)`.
+    pub(crate) range: Option<(usize, usize)>,
+    /// The ancestors of that subtree, printed as single lines for context.
+    pub(crate) path: Vec<usize>,
+    /// The depth a `max_depth` limit counts from.
+    pub(crate) depth_base: usize,
+    /// True when `target` or `section` named nothing in this tree.
+    pub(crate) missing: bool,
+}
+
+impl Scope {
+    pub(crate) fn new(nodes: &[SemanticNode], options: &super::SnapshotOptions) -> Self {
+        let range = scope_range(nodes, options.target, options.section);
+        let requested = options.target.is_some() || options.section.is_some();
+        let path = scope_path(nodes, range);
+        let depth_base = match range {
+            Some((start, _)) if requested => nodes.get(start).map(|n| n.depth).unwrap_or(0),
+            _ => 0,
+        };
+        Self {
+            range,
+            path,
+            depth_base,
+            missing: requested && range == Some((0, 0)),
+        }
+    }
+
+    /// True when a node at `index` is part of the payload's region.
+    pub(crate) fn contains(&self, index: usize) -> bool {
+        match self.range {
+            Some((start, end)) => (index >= start && index < end) || self.path.contains(&index),
+            None => true,
+        }
+    }
+
+    /// True when a `max_depth` limit excludes this node.
+    pub(crate) fn too_deep(&self, node: &SemanticNode, max_depth: Option<u32>) -> bool {
+        max_depth.is_some_and(|limit| node.depth.saturating_sub(self.depth_base) > limit as usize)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{scope_path, scope_range, section_indices};

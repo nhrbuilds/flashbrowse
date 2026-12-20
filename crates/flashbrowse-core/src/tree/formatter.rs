@@ -15,8 +15,10 @@
 //! can still be missing is text a depth limit dropped, and that is counted
 //! in the output.
 
+use super::budget::{self, LinePlan};
 use super::node::SemanticNode;
-use super::snapshot::{GeometryMap, SnapshotMeta, SnapshotOptions, TreeFormat};
+use super::outline::Scope;
+use super::snapshot::{BudgetRung, GeometryMap, SnapshotMeta, SnapshotOptions, TreeFormat};
 
 /// Longest name this renderer used to cut at.
 ///
@@ -121,14 +123,25 @@ fn is_value_extra(extra: &str) -> bool {
     extra.starts_with("value=")
 }
 
-fn render_extras(extras: &[String]) -> RenderedExtras {
-    if extras.is_empty() {
+fn render_extras(extras: &[String], lean: bool) -> RenderedExtras {
+    // The lean rung drops the annotations a caller can live without: the
+    // state notes (`checked`, `expanded`, `focused`). A control's own value is
+    // visible text, never an annotation, so it stays.
+    let kept: Vec<&String> = if lean {
+        extras
+            .iter()
+            .filter(|extra| is_value_extra(extra))
+            .collect()
+    } else {
+        extras.iter().collect()
+    };
+    if kept.is_empty() {
         return RenderedExtras {
             text: String::new(),
             omitted: 0,
         };
     }
-    let escaped: Vec<(String, bool)> = extras
+    let escaped: Vec<(String, bool)> = kept
         .iter()
         .map(|extra| (escape_control(extra).into_owned(), is_value_extra(extra)))
         .collect();
@@ -237,18 +250,26 @@ fn geometry_suffix(id: u32, geometry: Option<&GeometryMap>) -> String {
 /// The name is rendered in full. Nothing is elided, so the line is as long
 /// as the page's own text is. A double quote inside the name is escaped, so
 /// the quoted field always closes where the renderer put it.
-fn format_node(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<(String, usize)> {
+fn format_node(
+    n: &SemanticNode,
+    geometry: Option<&GeometryMap>,
+    lean: bool,
+) -> Option<(String, usize)> {
     let escaped = escape_control(n.name.trim());
     let name = escape_quotes(&escaped);
     let role_title = role_title(&n.role);
-    let extras = render_extras(&n.extras);
+    let extras = render_extras(&n.extras, lean);
     let omitted = extras.omitted;
     match n.action_id {
         Some(id) => Some((
             format!(
                 "[{id}] {role_title}: \"{name}\"{}{}",
                 extras.text,
-                geometry_suffix(id, geometry)
+                if lean {
+                    String::new()
+                } else {
+                    geometry_suffix(id, geometry)
+                }
             ),
             omitted,
         )),
@@ -265,6 +286,24 @@ fn format_node(n: &SemanticNode, geometry: Option<&GeometryMap>) -> Option<(Stri
             }
             Some((format!("{role_title}: {name}{}", extras.text), omitted))
         }
+    }
+}
+
+/// One node's line in a given grammar, at a given level of detail.
+///
+/// The renderer, the outline accounting and the pager all ask this one
+/// function for a node's text, so a page cannot show a line the tree it came
+/// from would not have shown.
+fn node_line(
+    n: &SemanticNode,
+    geometry: Option<&GeometryMap>,
+    compact: bool,
+    lean: bool,
+) -> Option<(String, usize)> {
+    if compact {
+        format_node_compact(n, geometry, lean)
+    } else {
+        format_node(n, geometry, lean)
     }
 }
 
@@ -341,6 +380,7 @@ fn role_code(role: &str, level: Option<u32>) -> String {
 fn format_node_compact(
     n: &SemanticNode,
     geometry: Option<&GeometryMap>,
+    lean: bool,
 ) -> Option<(String, usize)> {
     let name = escape_leading_hash(&escape_control(n.name.trim()));
     let code = role_code(&n.role, n.level);
@@ -348,11 +388,14 @@ fn format_node_compact(
         Some(id) => format!("#{id} "),
         None => String::new(),
     };
-    let geometry_text = n
-        .action_id
-        .map(|id| geometry_suffix(id, geometry))
-        .unwrap_or_default();
-    let extras = render_extras(&n.extras);
+    let geometry_text = if lean {
+        String::new()
+    } else {
+        n.action_id
+            .map(|id| geometry_suffix(id, geometry))
+            .unwrap_or_default()
+    };
+    let extras = render_extras(&n.extras, lean);
     let omitted = extras.omitted;
     // A node the text grammar prints as a bare role title keeps a line here
     // too, as a bare code. Dropping it left the children indented under a
@@ -501,6 +544,8 @@ struct OutlineStats {
     first_action: Option<u32>,
     last_action: Option<u32>,
     chars: usize,
+    /// The same lines measured by the budget estimator, in its units.
+    units: u64,
 }
 
 struct OutlineAccounting {
@@ -514,31 +559,29 @@ impl OutlineAccounting {
         nodes: &[SemanticNode],
         options: &SnapshotOptions,
         geometry: Option<&GeometryMap>,
-        nested: bool,
     ) -> Self {
         let compact = options.format == TreeFormat::Compact;
         let indent = if compact { " " } else { "  " };
+        // The plan renders every line once, with the same indentation a page
+        // would use, so a section's reported size and a page's packed size are
+        // the same measurement.
+        let plan = LinePlan::new(
+            nodes,
+            &|_index, node| node_line(node, geometry, compact, false),
+            indent,
+        );
         let mut prefix = Vec::with_capacity(nodes.len().saturating_add(1));
         let mut next_action = vec![None; nodes.len().saturating_add(1)];
         let mut previous_action = Vec::with_capacity(nodes.len());
         prefix.push(OutlineStats::default());
         for (index, node) in nodes.iter().enumerate() {
             let mut stats = OutlineStats::default();
-            let line = if compact {
-                format_node_compact(node, geometry)
-            } else {
-                format_node(node, geometry)
-            };
-            if let Some((line, _)) = line {
+            if let Some(line) = plan.line(index) {
                 stats.lines = 1;
                 stats.text = usize::from(!node.name.trim().is_empty());
                 stats.actions = usize::from(node.action_id.is_some());
-                stats.chars = line.chars().count().saturating_add(1);
-                if nested {
-                    stats.chars = stats
-                        .chars
-                        .saturating_add(node.depth.min(128).saturating_mul(indent.len()));
-                }
+                stats.chars = line.text.chars().count().saturating_add(1);
+                stats.units = line.units;
             }
             let previous = prefix.get(index).copied().unwrap_or_default();
             prefix.push(OutlineStats {
@@ -546,6 +589,7 @@ impl OutlineAccounting {
                 text: previous.text.saturating_add(stats.text),
                 actions: previous.actions.saturating_add(stats.actions),
                 chars: previous.chars.saturating_add(stats.chars),
+                units: previous.units.saturating_add(stats.units),
                 ..OutlineStats::default()
             });
             let prior = previous_action.last().copied().flatten();
@@ -592,6 +636,7 @@ impl OutlineAccounting {
             first_action,
             last_action,
             chars: after.chars.saturating_sub(before.chars),
+            units: after.units.saturating_sub(before.units),
         }
     }
 }
@@ -605,7 +650,19 @@ fn render_inner(
     nested: bool,
 ) -> RenderedTree {
     if !options.outline && options.auto_outline_tokens.is_none() {
-        let mut rendered = render_full_inner(title, url, nodes, options, geometry, nested);
+        if options.page.is_some() {
+            // A cursor with no ceiling is a resume: everything from that line
+            // on. It is the same pager with the ceiling taken off, in the
+            // grammar a page is always written in, so that a cursor means the
+            // same line whichever grammar the earlier call asked for.
+            let (_, totals) = TreeTotals::measure(title, url, nodes, options, geometry, nested);
+            if let Some(page) = render_page_inner(
+                title, url, nodes, options, geometry, nested, None, true, &totals,
+            ) {
+                return page;
+            }
+        }
+        let mut rendered = render_full_inner(title, url, nodes, options, geometry, nested, false);
         if options.target.is_some() || options.section.is_some() || options.max_depth.is_some() {
             // A scope keeps the tree it returned small; the size of the tree
             // it came from is what tells a caller whether widening is worth
@@ -617,59 +674,484 @@ fn render_inner(
                 max_depth: None,
                 outline: false,
                 auto_outline_tokens: None,
+                page: None,
                 ..*options
             };
-            let full = render_full_inner(title, url, nodes, &full_options, geometry, nested);
+            let full = render_full_inner(title, url, nodes, &full_options, geometry, nested, false);
             rendered.meta.total_nodes = full.meta.total_nodes;
             rendered.meta.total_chars = full.meta.total_chars;
             rendered.meta.estimated_tokens = full.meta.estimated_tokens;
         }
         return rendered;
     }
-    let full_options = SnapshotOptions {
-        target: None,
-        section: None,
-        max_depth: None,
-        outline: false,
-        auto_outline_tokens: None,
-        ..*options
-    };
-    let full = render_full_inner(title, url, nodes, &full_options, geometry, nested);
-    let accounting = OutlineAccounting::new(nodes, &full_options, geometry, nested);
-    let full_stats = accounting.range(nodes, 0, nodes.len());
-    let total_chars = full.text.chars().count();
-    let estimated_tokens = total_chars.div_ceil(4);
+    render_budgeted_inner(title, url, nodes, options, geometry, nested)
+}
 
-    let requested_options = SnapshotOptions {
-        outline: false,
-        auto_outline_tokens: None,
-        ..*options
-    };
-    let requested = render_full_inner(title, url, nodes, &requested_options, geometry, nested);
-    if let Some(budget) = options.auto_outline_tokens {
-        if requested.text.chars().count().div_ceil(4) <= budget {
-            let mut meta = requested.meta;
-            meta.total_nodes = full_stats.lines;
-            meta.total_chars = total_chars;
-            meta.estimated_tokens = estimated_tokens;
-            return RenderedTree {
-                text: requested.text,
-                meta,
-            };
+/// The size of the tree a caller did not scope away, in every number a
+/// payload reports.
+#[derive(Clone, Copy)]
+struct TreeTotals {
+    nodes: usize,
+    text: usize,
+    actions: usize,
+    chars: usize,
+    tokens: usize,
+}
+
+impl TreeTotals {
+    /// Measure the whole tree, unscoped, in the grammar the caller asked for.
+    ///
+    /// The render comes back with the numbers: a caller with no scope gets
+    /// exactly this tree as the first rung, and rendering it twice would be
+    /// work the answer already paid for.
+    fn measure(
+        title: &str,
+        url: &str,
+        nodes: &[SemanticNode],
+        options: &SnapshotOptions,
+        geometry: Option<&GeometryMap>,
+        nested: bool,
+    ) -> (RenderedTree, Self) {
+        let full_options = SnapshotOptions {
+            target: None,
+            section: None,
+            max_depth: None,
+            outline: false,
+            auto_outline_tokens: None,
+            page: None,
+            ..*options
+        };
+        let full = render_full_inner(title, url, nodes, &full_options, geometry, nested, false);
+        let compact = full_options.format == TreeFormat::Compact;
+        let mut text = 0usize;
+        let mut actions = 0usize;
+        for node in nodes {
+            if node_line(node, geometry, compact, false).is_some() {
+                text = text.saturating_add(usize::from(!node.name.trim().is_empty()));
+                actions = actions.saturating_add(usize::from(node.action_id.is_some()));
+            }
+        }
+        let size = Self {
+            nodes: full.meta.total_nodes,
+            text,
+            actions,
+            chars: full.text.chars().count(),
+            tokens: budget::estimate_tokens(&full.text),
+        };
+        (full, size)
+    }
+
+    fn from_parts(size: &TreeTotals, stats: OutlineStats) -> Self {
+        Self {
+            nodes: size.nodes,
+            text: stats.text,
+            actions: stats.actions,
+            chars: size.chars,
+            tokens: size.tokens,
         }
     }
-    render_outline(
+}
+
+/// The ladder: the biggest payload that fits the caller's ceiling.
+///
+/// The order is the order of what a caller loses. The compact grammar loses
+/// nothing but the spelling; the optional annotations are state a caller can
+/// ask for again on the next call; a page loses content but never splits a
+/// subtree and says where to continue; the outline is the last rung and the
+/// only one that existed before this ladder.
+fn render_budgeted_inner(
+    title: &str,
+    url: &str,
+    nodes: &[SemanticNode],
+    options: &SnapshotOptions,
+    geometry: Option<&GeometryMap>,
+    nested: bool,
+) -> RenderedTree {
+    let (full, size) = TreeTotals::measure(title, url, nodes, options, geometry, nested);
+    let accounting = OutlineAccounting::new(nodes, options, geometry);
+    let full_stats = accounting.range(nodes, 0, nodes.len());
+    let totals = TreeTotals::from_parts(&size, full_stats);
+
+    let budget_units = options
+        .auto_outline_tokens
+        .and_then(|budget| u64::try_from(budget).ok())
+        .map(|budget| budget.saturating_mul(budget::UNITS_PER_TOKEN))
+        .unwrap_or(0);
+
+    let scoped = SnapshotOptions {
+        outline: false,
+        auto_outline_tokens: None,
+        page: None,
+        ..*options
+    };
+
+    if options.outline {
+        // `--outline` asks for a shape, not a size: the full tree when it
+        // fits the budget, the outline otherwise. The ladder would answer a
+        // caller who asked for an outline with a page, so it stays out of
+        // this path.
+        if options.auto_outline_tokens.is_some() {
+            let requested = render_full_inner(title, url, nodes, &scoped, geometry, nested, false);
+            if budget::cost_units(&requested.text) <= budget_units {
+                let mut meta = requested.meta;
+                meta.total_nodes = totals.nodes;
+                meta.total_chars = totals.chars;
+                meta.estimated_tokens = totals.tokens;
+                return RenderedTree {
+                    text: requested.text,
+                    meta,
+                };
+            }
+        }
+        // `truncated_by` names the rung a budget forced. An outline the
+        // caller asked for is not a rung, so it only names one when a budget
+        // left no other choice.
+        let rung = options
+            .auto_outline_tokens
+            .is_some()
+            .then_some(BudgetRung::Outline);
+        return render_outline(
+            title,
+            url,
+            nodes,
+            options,
+            geometry,
+            nested,
+            &accounting,
+            full_stats,
+            totals,
+            rung,
+        );
+    }
+
+    let Some(budget) = options.auto_outline_tokens else {
+        // Unreachable: `render_inner` sends a request with neither an
+        // outline nor a budget to the plain renderer.
+        return render_full_inner(title, url, nodes, &scoped, geometry, nested, false);
+    };
+
+    // Rung 0: exactly what was asked for. With no scope that is the tree
+    // measured above, so it is reused rather than rendered again.
+    let requested =
+        if options.target.is_none() && options.section.is_none() && options.max_depth.is_none() {
+            full
+        } else {
+            render_full_inner(title, url, nodes, &scoped, geometry, nested, false)
+        };
+    if budget::cost_units(&requested.text) <= budget_units {
+        let mut meta = requested.meta;
+        meta.total_nodes = totals.nodes;
+        meta.total_chars = totals.chars;
+        meta.estimated_tokens = totals.tokens;
+        return RenderedTree {
+            text: requested.text,
+            meta,
+        };
+    }
+
+    // Rung 1: the same content, in the compact grammar.
+    if options.format != TreeFormat::Compact {
+        let compact_options = SnapshotOptions {
+            format: TreeFormat::Compact,
+            ..scoped
+        };
+        let compact =
+            render_full_inner(title, url, nodes, &compact_options, geometry, nested, false);
+        if budget::cost_units(&compact.text) <= budget_units {
+            return rung_result(compact, totals, BudgetRung::Compact);
+        }
+    }
+
+    // Rung 2: compact, with the optional annotations and the geometry suffix
+    // dropped.
+    let lean = render_full_inner(
+        title,
+        url,
+        nodes,
+        &scoped_compact(&scoped),
+        geometry,
+        nested,
+        true,
+    );
+    if budget::cost_units(&lean.text) <= budget_units {
+        return rung_result(lean, totals, BudgetRung::Lean);
+    }
+
+    // Rung 3: whole subtrees, with a cursor for the rest.
+    if let Some(paged) = render_page_inner(
         title,
         url,
         nodes,
         options,
         geometry,
         nested,
-        &accounting,
-        full_stats,
-        total_chars,
-        estimated_tokens,
-    )
+        Some(budget),
+        true,
+        &totals,
+    ) {
+        return paged;
+    }
+
+    // Rung 4: the ceiling is below the smallest page this tree can render.
+    // Returning an outline that is bigger than the ceiling would break the
+    // one promise the flag makes, so the answer is a note that names the
+    // smallest budget that would render a line.
+    render_too_small(title, url, nodes, options, geometry, nested, totals, budget)
+}
+
+/// The floor of the ladder: the header, and a note when the budget can carry
+/// one, saying what the smallest useful budget is.
+///
+/// No payload can be smaller than the header, so a budget below it is
+/// answered with the header alone. That is the only case where the payload
+/// can be bigger than the ceiling, and it is bounded by the header.
+#[allow(clippy::too_many_arguments)]
+fn render_too_small(
+    title: &str,
+    url: &str,
+    nodes: &[SemanticNode],
+    options: &SnapshotOptions,
+    geometry: Option<&GeometryMap>,
+    nested: bool,
+    totals: TreeTotals,
+    budget: usize,
+) -> RenderedTree {
+    let scope = Scope::new(nodes, options);
+    let indent = match (nested, options.format) {
+        (false, _) => "",
+        (true, TreeFormat::Compact) => " ",
+        (true, TreeFormat::Text) => "  ",
+    };
+    let plan = LinePlan::new(
+        nodes,
+        &|index, node| {
+            if !scope.contains(index) || scope.too_deep(node, options.max_depth) {
+                return None;
+            }
+            node_line(node, geometry, false, false)
+        },
+        indent,
+    );
+    let header = page_header(title, url, options.format == TreeFormat::Compact);
+    let smallest = plan
+        .line(0)
+        .map(|line| line.units)
+        .unwrap_or(0)
+        .saturating_add(budget::cost_units(&header));
+    let smallest_tokens = usize::try_from(smallest.div_ceil(budget::UNITS_PER_TOKEN))
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    let mut meta = SnapshotMeta {
+        total_nodes: totals.nodes,
+        total_chars: totals.chars,
+        estimated_tokens: totals.tokens,
+        truncated: true,
+        truncated_by: Some(BudgetRung::Paged),
+        next_page: Some(1),
+        omitted_nodes: totals.nodes,
+        omitted_text_nodes: totals.text,
+        omitted_actionable_nodes: totals.actions,
+        ..SnapshotMeta::default()
+    };
+    let mut out = header;
+    let note = format!(
+        "... budget {budget} is below one line of this tree (the header and the first line are {smallest_tokens} tokens); nothing was rendered. Use a budget of at least {smallest_tokens} to start paging.\n"
+    );
+    meta.omitted_optional = 0;
+    if budget::estimate_tokens(&note) <= budget {
+        out.push_str(&note);
+    }
+    RenderedTree { text: out, meta }
+}
+
+/// The compact spelling of a scoped render.
+fn scoped_compact(options: &SnapshotOptions) -> SnapshotOptions {
+    SnapshotOptions {
+        format: TreeFormat::Compact,
+        ..*options
+    }
+}
+
+/// A rung that kept every line: the same accounting, one field naming the rung.
+fn rung_result(mut rendered: RenderedTree, totals: TreeTotals, rung: BudgetRung) -> RenderedTree {
+    rendered.meta.total_nodes = totals.nodes;
+    rendered.meta.total_chars = totals.chars;
+    rendered.meta.estimated_tokens = totals.tokens;
+    rendered.meta.truncated_by = Some(rung);
+    rendered
+}
+
+/// How much of the budget a page keeps back for its own footer.
+///
+/// The footer names the cursor, which is only known once the page is cut, so
+/// it cannot be measured first. This covers the longest footer this renderer
+/// writes with room to spare; the page is measured again after it is
+/// assembled, and gives back a subtree if the reserve was not enough.
+const PAGE_FOOTER_UNITS: u64 = 1_600;
+
+/// Rung 3: cut one page, or `None` when not a single line fits.
+#[allow(clippy::too_many_arguments)]
+fn render_page_inner(
+    title: &str,
+    url: &str,
+    nodes: &[SemanticNode],
+    options: &SnapshotOptions,
+    geometry: Option<&GeometryMap>,
+    nested: bool,
+    budget: Option<usize>,
+    compact: bool,
+    totals: &TreeTotals,
+) -> Option<RenderedTree> {
+    let scope = Scope::new(nodes, options);
+    let indent = match (nested, compact) {
+        (false, _) => "",
+        (true, true) => " ",
+        (true, false) => "  ",
+    };
+    let plan = LinePlan::new(
+        nodes,
+        &|index, node| {
+            if !scope.contains(index) || scope.too_deep(node, options.max_depth) {
+                return None;
+            }
+            node_line(node, geometry, compact, false)
+        },
+        indent,
+    );
+    let start = options
+        .page
+        .map(|page| plan.node_at_line(page))
+        .unwrap_or(0);
+    let total_lines = plan.line_count(0, plan.len());
+    let header = page_header(title, url, compact);
+    let ceiling = budget
+        .and_then(|b| u64::try_from(b).ok())
+        .map(|b| b.saturating_mul(budget::UNITS_PER_TOKEN));
+    let reserve = ceiling
+        .map(|total| PAGE_FOOTER_UNITS.min(total / 4))
+        .unwrap_or(0);
+    let body_budget = ceiling
+        .unwrap_or(u64::MAX)
+        .saturating_sub(budget::cost_units(&header))
+        .saturating_sub(reserve);
+
+    let mut page = budget::plan_page(nodes, &plan, start, body_budget)?;
+    loop {
+        let rendered = assemble_page(&header, &plan, &page, nodes, start, total_lines);
+        if let Some(limit) = budget {
+            if budget::estimate_tokens(&rendered.text) > limit {
+                // The footer was longer than the reserve: give the last
+                // subtree back and measure again. A page that fits nothing is
+                // the outline's job.
+                page.blocks.pop()?;
+                page.body_end = page
+                    .blocks
+                    .last()
+                    .map(|first| plan.subtree_end(*first))
+                    .unwrap_or(page.body_start);
+                if page.body_start >= page.body_end {
+                    return None;
+                }
+                page.next = Some(page.body_end);
+                continue;
+            }
+        }
+        let mut meta = SnapshotMeta {
+            total_nodes: totals.nodes,
+            total_chars: totals.chars,
+            estimated_tokens: totals.tokens,
+            truncated_by: Some(BudgetRung::Paged),
+            next_page: page.next.map(|next| plan.line_number(next)),
+            ..SnapshotMeta::default()
+        };
+        meta.omitted_nodes = totals.nodes.saturating_sub(rendered.lines);
+        meta.omitted_text_nodes = totals.text.saturating_sub(rendered.text_lines);
+        meta.omitted_actionable_nodes = totals.actions.saturating_sub(rendered.actions);
+        meta.truncated = meta.omitted_nodes > 0;
+        if geometry.is_some() {
+            meta.geometry_nodes = rendered.actions;
+        }
+
+        return Some(RenderedTree {
+            text: rendered.text,
+            meta,
+        });
+    }
+}
+
+/// One assembled page and what it delivered.
+struct AssembledPage {
+    text: String,
+    lines: usize,
+    text_lines: usize,
+    actions: usize,
+}
+
+fn page_header(title: &str, url: &str, compact: bool) -> String {
+    let title = title.trim();
+    if compact {
+        format!(
+            "# fb2 | {} | {}\n",
+            escape_header_field(url.trim()),
+            escape_header_field(title)
+        )
+    } else {
+        format!("Title: {title}\nURL: {}\n---\n", url.trim())
+    }
+}
+
+fn assemble_page(
+    header: &str,
+    plan: &LinePlan,
+    page: &super::budget::PagePlan,
+    nodes: &[SemanticNode],
+    start: usize,
+    total_lines: usize,
+) -> AssembledPage {
+    let mut out = String::from(header);
+    let mut assembled = AssembledPage {
+        text: String::new(),
+        lines: 0,
+        text_lines: 0,
+        actions: 0,
+    };
+    for (index, line) in budget::page_lines(plan, page) {
+        out.push_str(line);
+        out.push('\n');
+        assembled.lines = assembled.lines.saturating_add(1);
+        if let Some(node) = nodes.get(index) {
+            assembled.text_lines = assembled
+                .text_lines
+                .saturating_add(usize::from(!node.name.trim().is_empty()));
+            assembled.actions = assembled
+                .actions
+                .saturating_add(usize::from(node.action_id.is_some()));
+        }
+    }
+    // The note says what was left and where to continue. The handle of the
+    // next section is offered when the cursor lands on one, so a caller that
+    // already knows how to read a section can stay on that mechanism.
+    if assembled.lines == 0 {
+        out.push_str(&format!(
+            "... paged: page {start} is past the last line ({total_lines}); nothing was rendered.\n"
+        ));
+    } else if assembled.lines < total_lines || start > 1 {
+        // A page cursor is a line number, not a handle: a page ends where the
+        // budget runs out, and that is almost never a section start, so the
+        // continuation is named in lines. `--section` still reads a region the
+        // outline named; the two mechanisms answer different questions.
+        let first_line = plan.line_number(page.body_start);
+        let next = page
+            .next
+            .map(|next| format!("; continue with page={}", plan.line_number(next)))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "... paged: {} of {} lines from line {first_line}{next}.\n",
+            assembled.lines, total_lines
+        ));
+    }
+    assembled.text = out;
+    assembled
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -682,8 +1164,8 @@ fn render_outline(
     nested: bool,
     accounting: &OutlineAccounting,
     full_stats: OutlineStats,
-    total_chars: usize,
-    estimated_tokens: usize,
+    totals: TreeTotals,
+    rung: Option<BudgetRung>,
 ) -> RenderedTree {
     let compact = options.format == TreeFormat::Compact;
     let title = title.trim();
@@ -698,30 +1180,27 @@ fn render_outline(
     };
     let mut meta = SnapshotMeta {
         total_nodes: full_stats.lines,
-        total_chars,
-        estimated_tokens,
+        total_chars: totals.chars,
+        estimated_tokens: totals.tokens,
         outline: true,
+        truncated_by: rung,
         ..SnapshotMeta::default()
     };
     let indent = if compact { " " } else { "  " };
-    let scope = super::outline::scope_range(nodes, options.target, options.section);
-    if (options.target.is_some() || options.section.is_some()) && scope == Some((0, 0)) {
+    let scope = Scope::new(nodes, options);
+    if scope.missing {
         meta.target_missing = true;
     }
-    let path = super::outline::scope_path(nodes, scope);
+    let path = scope.path.clone();
     let sections = super::outline::section_indices(nodes);
     let mut outline_lines = 0usize;
     let mut outline_text = 0usize;
     let mut outline_actions = 0usize;
 
     for (index, node) in nodes.iter().enumerate() {
-        if let Some((start, end)) = scope {
+        if let Some((start, end)) = scope.range {
             if (index < start || index >= end) && !path.contains(&index) {
-                let counted = if compact {
-                    format_node_compact(node, geometry).is_some()
-                } else {
-                    format_node(node, geometry).is_some()
-                };
+                let counted = node_line(node, geometry, compact, false).is_some();
                 if counted {
                     meta.omitted_outside_scope = meta.omitted_outside_scope.saturating_add(1);
                     if node.action_id.is_some() {
@@ -744,12 +1223,7 @@ fn render_outline(
         if handle.is_none() && node.role != "heading" && !path.contains(&index) {
             continue;
         }
-        let line = if compact {
-            format_node_compact(node, geometry)
-        } else {
-            format_node(node, geometry)
-        };
-        let Some((mut line, omitted)) = line else {
+        let Some((mut line, omitted)) = node_line(node, geometry, compact, false) else {
             continue;
         };
         if omitted > 0 {
@@ -758,7 +1232,8 @@ fn render_outline(
         if let Some(handle) = handle {
             let end = super::outline::subtree_end(nodes, index);
             let stats = accounting.range(nodes, index, end);
-            let tokens = stats.chars.div_ceil(4);
+            let tokens = usize::try_from(stats.units.div_ceil(budget::UNITS_PER_TOKEN))
+                .unwrap_or(usize::MAX);
             let action_word = if stats.actions == 1 {
                 "action"
             } else {
@@ -831,7 +1306,7 @@ fn render_outline(
         full_stats.lines,
         meta.omitted_text_nodes,
         meta.omitted_actionable_nodes,
-        estimated_tokens
+        totals.tokens
     ));
     RenderedTree { text: out, meta }
 }
@@ -848,6 +1323,7 @@ fn render_full_inner(
     options: &SnapshotOptions,
     geometry: Option<&GeometryMap>,
     nested: bool,
+    lean: bool,
 ) -> RenderedTree {
     let compact = options.format == TreeFormat::Compact;
     let title = title.trim();
@@ -871,39 +1347,20 @@ fn render_full_inner(
     let indent = if compact { " " } else { "  " };
 
     // A target or structural section keeps one subtree. The ancestors come
-    // along as single lines so the region keeps its context.
-    let scope_range = super::outline::scope_range(nodes, options.target, options.section);
-    if (options.target.is_some() || options.section.is_some()) && scope_range == Some((0, 0)) {
+    // along as single lines so the region keeps its context. The depth base
+    // inside a scope is the scope's own depth: a depth limit on a subtree
+    // means levels below it, not an absolute depth that can exclude the
+    // subtree itself.
+    let scope = Scope::new(nodes, options);
+    if scope.missing {
         meta.target_missing = true;
     }
-    let scope_path = super::outline::scope_path(nodes, scope_range);
-
-    // With a target, `max_depth` is relative to the target: an agent that
-    // asked for one subtree and a depth limit means "this many levels below
-    // it", not an absolute depth that can exclude the target itself.
-    // A scope of either kind is a subtree, so a depth limit on it means
-    // levels below it. Keeping the base at zero for a section dropped the
-    // section's own content whenever it sat deeper than the limit.
-    let depth_base = match scope_range {
-        Some((start, _)) if options.target.is_some() || options.section.is_some() => {
-            nodes.get(start).map(|n| n.depth).unwrap_or(0)
-        }
-        _ => 0,
-    };
     let mut rendered_actions: usize = 0;
     let mut emitted_lines: usize = 0;
 
     for (index, n) in nodes.iter().enumerate() {
-        let in_scope = match scope_range {
-            Some((start, end)) => (index >= start && index < end) || scope_path.contains(&index),
-            None => true,
-        };
-        let line = if compact {
-            format_node_compact(n, geometry)
-        } else {
-            format_node(n, geometry)
-        };
-        if !in_scope {
+        let line = node_line(n, geometry, compact, lean);
+        if !scope.contains(index) {
             if line.is_some() {
                 meta.omitted_outside_scope = meta.omitted_outside_scope.saturating_add(1);
                 if n.action_id.is_some() {
@@ -912,22 +1369,32 @@ fn render_full_inner(
             }
             continue;
         }
-        if let Some(limit) = options.max_depth {
-            if n.depth.saturating_sub(depth_base) > limit as usize {
-                if line.is_some() {
-                    meta.omitted_nodes = meta.omitted_nodes.saturating_add(1);
-                    if !n.name.trim().is_empty() {
-                        meta.omitted_text_nodes = meta.omitted_text_nodes.saturating_add(1);
-                    }
-                    if n.action_id.is_some() {
-                        meta.omitted_actionable_nodes =
-                            meta.omitted_actionable_nodes.saturating_add(1);
-                    }
+        if scope.too_deep(n, options.max_depth) {
+            if line.is_some() {
+                meta.omitted_nodes = meta.omitted_nodes.saturating_add(1);
+                if !n.name.trim().is_empty() {
+                    meta.omitted_text_nodes = meta.omitted_text_nodes.saturating_add(1);
                 }
-                continue;
+                if n.action_id.is_some() {
+                    meta.omitted_actionable_nodes = meta.omitted_actionable_nodes.saturating_add(1);
+                }
             }
+            continue;
         }
         if let Some((line, omitted)) = line {
+            if lean {
+                meta.omitted_optional = meta.omitted_optional.saturating_add(
+                    n.extras
+                        .iter()
+                        .filter(|extra| !is_value_extra(extra))
+                        .count(),
+                );
+                if let (Some(map), Some(id)) = (geometry, n.action_id) {
+                    if map.contains_key(&id) {
+                        meta.omitted_optional = meta.omitted_optional.saturating_add(1);
+                    }
+                }
+            }
             // An extras payload that had to be shortened is reported the
             // same way a depth limit is: the tree never hides the fact that
             // something was left out.
@@ -960,7 +1427,7 @@ fn render_full_inner(
     if unscoped {
         meta.total_nodes = emitted_lines;
         meta.total_chars = body_chars;
-        meta.estimated_tokens = body_chars.div_ceil(4);
+        meta.estimated_tokens = budget::estimate_tokens(&out);
     }
     if let Some(limit) = options.max_depth {
         if meta.omitted_nodes > 0 {
@@ -1343,16 +1810,19 @@ mod tests {
         assert_eq!(rendered.meta.omitted_nodes, 3);
         assert_eq!(rendered.meta.omitted_text_nodes, 3);
         assert_eq!(rendered.meta.omitted_actionable_nodes, 2);
-        assert_eq!(
-            rendered.meta.estimated_tokens,
-            rendered.meta.total_chars.div_ceil(4)
+        // The reported count is a ceiling: never the old `chars / 4` guess,
+        // which a caller could be over budget by.
+        assert!(
+            rendered.meta.estimated_tokens >= rendered.meta.total_chars.div_ceil(4),
+            "{:?}",
+            rendered.meta
         );
         assert!(rendered.meta.outline);
         assert!(rendered.meta.truncated);
     }
 
     #[test]
-    fn auto_outline_returns_full_tree_within_budget_and_outline_above_it() {
+    fn a_budget_returns_the_full_tree_when_it_fits_and_the_floor_when_it_does_not() {
         let nodes = outline_nodes();
         let full = super::render_nested_with_options(
             "T",
@@ -1367,7 +1837,12 @@ mod tests {
         assert!(!full.meta.outline);
         assert!(full.text.contains("Docs"));
         assert_eq!(full.meta.total_nodes, 7);
-        let outline = super::render_nested_with_options(
+        assert_eq!(full.meta.truncated_by, None);
+        // One token cannot hold a header, let alone a line of the tree. The
+        // answer used to be the outline, which was bigger than the budget;
+        // it is the header and a note now, and `next_page` says the tree is
+        // still there to read.
+        let floor = super::render_nested_with_options(
             "T",
             "u",
             &nodes,
@@ -1377,8 +1852,80 @@ mod tests {
             },
             None,
         );
-        assert!(outline.meta.outline);
-        assert!(!outline.text.contains("Docs"));
+        assert!(!floor.meta.outline);
+        assert!(!floor.text.contains("Docs"));
+        assert_eq!(
+            floor.meta.truncated_by,
+            Some(crate::tree::snapshot::BudgetRung::Paged)
+        );
+        assert_eq!(floor.meta.next_page, Some(1));
+        assert_eq!(floor.meta.omitted_nodes, floor.meta.total_nodes);
+        assert_eq!(
+            floor.text, "Title: T\nURL: u\n---\n",
+            "the floor is the header alone, because a note would not fit either"
+        );
+    }
+
+    /// The rungs between "everything" and "the floor" spend the budget in the
+    /// order the caller loses least: the compact grammar first, then a page.
+    #[test]
+    fn a_budget_steps_down_the_ladder_instead_of_falling_to_the_outline() {
+        let nodes = outline_nodes();
+        let full = super::render_nested_with_options(
+            "T",
+            "u",
+            &nodes,
+            &crate::tree::snapshot::SnapshotOptions::default(),
+            None,
+        );
+        let tokens = crate::tree::budget::estimate_tokens(&full.text);
+        let compact = super::render_nested_with_options(
+            "T",
+            "u",
+            &nodes,
+            &crate::tree::snapshot::SnapshotOptions {
+                format: crate::tree::snapshot::TreeFormat::Compact,
+                ..Default::default()
+            },
+            None,
+        );
+        let compact_tokens = crate::tree::budget::estimate_tokens(&compact.text);
+        assert!(compact_tokens < tokens, "compact must be the cheaper rung");
+        // A budget the text grammar misses and the compact one meets.
+        let rung = super::render_nested_with_options(
+            "T",
+            "u",
+            &nodes,
+            &crate::tree::snapshot::SnapshotOptions {
+                auto_outline_tokens: Some(compact_tokens),
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(
+            rung.meta.truncated_by,
+            Some(crate::tree::snapshot::BudgetRung::Compact)
+        );
+        assert!(rung.text.contains("Docs"), "every line survives that rung");
+        assert_eq!(rung.meta.omitted_nodes, 0);
+        assert!(!rung.meta.outline);
+        // A budget below the compact tree pages, and names where to continue.
+        let page = super::render_nested_with_options(
+            "T",
+            "u",
+            &nodes,
+            &crate::tree::snapshot::SnapshotOptions {
+                auto_outline_tokens: Some(compact_tokens / 2),
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(
+            page.meta.truncated_by,
+            Some(crate::tree::snapshot::BudgetRung::Paged)
+        );
+        assert!(page.meta.next_page.is_some(), "{:?}", page.meta);
+        assert!(page.meta.omitted_nodes > 0);
     }
 
     /// A scoped call still reports the size of the tree it came from.
@@ -1398,9 +1945,10 @@ mod tests {
         );
         assert!(full.meta.total_nodes >= nodes.len(), "{:?}", full.meta);
         assert!(full.meta.total_chars > 0, "{:?}", full.meta);
-        assert_eq!(
-            full.meta.estimated_tokens,
-            full.meta.total_chars.div_ceil(4),
+        // The reported count is a ceiling, so it can be over `chars / 4` but
+        // never under it.
+        assert!(
+            full.meta.estimated_tokens >= full.meta.total_chars.div_ceil(4),
             "{:?}",
             full.meta
         );

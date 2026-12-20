@@ -1,6 +1,7 @@
 //! AXTree compression pipeline (`compress` → `render`).
 
 pub(crate) mod action_ids;
+pub(crate) mod budget;
 pub mod compressor;
 pub mod formatter;
 pub mod node;
@@ -9,6 +10,7 @@ pub mod search;
 pub mod snapshot;
 
 pub use action_ids::ActionSpaceSnapshot;
+pub use budget::estimate_tokens;
 pub use compressor::{
     compress, compress_with_options, dedupe_from_env, dedupe_from_value, default_dedupe,
     set_default_dedupe, CompressOptions,
@@ -20,6 +22,6 @@ pub use formatter::{
 pub use node::{ActionMap, InlineActionRef, SemanticNode};
 pub use search::{search_tree, InvalidPattern, SearchHit, SearchOptions, SearchResults};
 pub use snapshot::{
-    parse_section_handle, GeometryMap, NodeBox, SnapshotMeta, SnapshotOptions, TreeFormat,
-    MAX_GEOMETRY_BOXES,
+    parse_section_handle, BudgetRung, GeometryMap, NodeBox, SnapshotMeta, SnapshotOptions,
+    TreeFormat, MAX_GEOMETRY_BOXES,
 };

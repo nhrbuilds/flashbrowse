@@ -38,6 +38,11 @@ regex = { workspace = true }
 # crates un-publishable in either order (a dev-dependency cycle), and the
 # three MCP server tests that needed it live in `flashbrowse-mcp/tests`.
 flashbrowse-cdp = { version = "1.12.2", path = "../flashbrowse-cdp" }
+# The token budget is a claim about a real tokenizer, so the test that holds it
+# to that claim counts with the real thing. `tiktoken-rs` (MIT) embeds the
+# cl100k_base ranks, so the test needs no network, and it is a dev-dependency:
+# it never reaches what the published package runs.
+tiktoken-rs = "0.6"
 # Browser-backed tests must never write downloads into the user's real
 # `~/.cache/flashbrowse/files`; each test gets its own auto-cleaned root.
 tempfile = "3.27"
