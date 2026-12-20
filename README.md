@@ -28,6 +28,23 @@ launching headless Firefox directly without `geckodriver`. See the
 [usage guide](https://github.com/nhrbuilds/flashbrowse/blob/main/docs/usage.md)
 and [architecture guide](https://github.com/nhrbuilds/flashbrowse/blob/main/docs/architecture.md).
 
+## Clients
+
+Drive flashbrowse from your language, or install the CLI from crates.io:
+
+| Language | Install | Repository |
+| --- | --- | --- |
+| JavaScript and TypeScript | `npm install @nhrbuilds/flashbrowse` | [nhrbuilds/flashbrowse-js](https://github.com/nhrbuilds/flashbrowse-js) |
+| Go | `go get github.com/nhrbuilds/flashbrowse-go` | [nhrbuilds/flashbrowse-go](https://github.com/nhrbuilds/flashbrowse-go) |
+| Python | `pip install flashbrowse-py` | [nhrbuilds/flashbrowse-clients](https://github.com/nhrbuilds/flashbrowse-clients) |
+| .NET | `dotnet add package Flashbrowse` | [nhrbuilds/flashbrowse-clients](https://github.com/nhrbuilds/flashbrowse-clients) |
+| PHP | `composer require nhrbuilds/flashbrowse` | [nhrbuilds/flashbrowse-php](https://github.com/nhrbuilds/flashbrowse-php) |
+
+Rust: `cargo install flashbrowse` installs the CLI, and the six crates are
+`flashbrowse`, `flashbrowse-core`, `flashbrowse-cdp`, `flashbrowse-bidi`,
+`flashbrowse-mcp` and `flashbrowse-tls`. Every client pins a native release,
+verifies its archive before it runs anything, and implements the same contract.
+
 ## Current release and evidence
 
 flashbrowse is a single Rust binary that drives Chrome over the Chrome DevTools
