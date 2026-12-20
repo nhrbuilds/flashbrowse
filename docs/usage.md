@@ -385,8 +385,41 @@ outline you are drilling into. The footer counts every omitted line,
 visible-text line and actionable line. Nothing is silently truncated.
 
 `--auto-outline-tokens N` and `auto_outline_tokens: N` return the full
-lossless tree when its estimated size is within the budget, and the outline
-when it is above it. The estimate is `characters / 4`, rounded up.
+lossless tree when its estimated size is within the budget, and otherwise the
+largest payload that does fit. The budget is spent in value order, and the
+report names the step it stopped on in `truncated_by`:
+
+1. `null`: the full tree in the grammar you asked for.
+2. `compact`: the same nodes in the compact grammar, which is the same content
+   in a cheaper spelling.
+3. `lean`: compact, with the optional annotations (state such as `checked` or
+   `expanded`, and the geometry suffix) dropped. A control's own value is
+   visible text and is never dropped.
+4. `paged`: whole subtrees from the start of the tree, cut at a subtree
+   boundary, with the rest left for the next call. The payload ends with the
+   cursor to continue from: `--page N` on the CLI, `page: N` on an MCP tool.
+   The cursor is a line number rather than an `sN` handle because a page ends
+   where the budget runs out, and that is almost never a section start: on the
+   Wikipedia fixture the `main` section is 96 percent of the page, so no
+   section handle can name the middle of it. A page is always written in the
+   compact grammar and counts its lines there, so the cursor names the same
+   line whichever grammar the earlier call used.
+5. There is no fifth step. A budget below one line of the tree returns the
+   header and a note that names the smallest budget that would render a line,
+   because returning an outline bigger than the ceiling would break the one
+   promise the flag makes.
+
+The number the budget is compared against is `estimate_tokens`: a cost model,
+not a tokenizer, calibrated against `cl100k_base` so that it never reports less
+than the real count of the text it measured. It charges a quarter of a token
+per ASCII letter, a full token per digit, three quarters per punctuation
+character, a token per line, and a per-script rate for anything outside ASCII,
+with a surcharge on hash-shaped runs. On the recorded page corpus it
+over-counts by 1.10 to 1.48 times and never under-counts, so a budget of
+35,000 tokens holds at or below 35,000 real tokens and returns about three
+quarters of a 3,500-line page rather than an outline of it. The estimate is
+what `estimated_tokens` reports, and `tests/token_budget.rs` in
+`flashbrowse-core` proves both halves with a real tokenizer.
 
 Pass `--section s2` or `section: "s2"` to drill into one handle. The full
 subtree and its ancestor lines are returned, with the number of lines outside
@@ -400,9 +433,10 @@ stay in the session during an outline, so an action id from the full tree,
 `browser_find`, or a later section snapshot works without re-navigation.
 
 The MCP snapshot report includes `total_nodes`, `total_chars`,
-`estimated_tokens`, `omitted_actionable_nodes`, `outline`, and
-`target_missing` alongside the existing omission counts. Default calls do
-not request an outline and remain byte-identical.
+`estimated_tokens`, `omitted_actionable_nodes`, `outline`, `truncated_by`,
+`next_page`, `omitted_optional` and `target_missing` alongside the existing
+omission counts. Default calls do not request an outline or a budget and
+remain byte-identical.
 
 ### Writing the tree to a file
 

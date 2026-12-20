@@ -362,13 +362,15 @@ for module responsibilities and change entry points.
   reports which build is in use and measures whether it separates a
   cross-site frame.
 - **Reading modes:** `open`, `dump` and `act` take `--outline`,
-  `--auto-outline-tokens N` and `--section sN`, and every tree-returning MCP
-  tool takes the matching `outline`, `auto_outline_tokens` and `section`
-  arguments. An outline renders a structural skeleton of a huge page, reports
-  exactly what it left out (lines, text, actions and tokens) and keeps the
-  complete action map, so a section handle drills into the same tree without
-  renumbering it. Default output is unchanged: nothing is truncated unless the
-  caller asks for it.
+  `--auto-outline-tokens N`, `--section sN` and `--page N`, and every
+  tree-returning MCP tool takes the matching `outline`, `auto_outline_tokens`,
+  `section` and `page` arguments. An outline renders a structural skeleton of a
+  huge page and keeps the complete action map, so a section handle drills into
+  the same tree without renumbering it. A token budget is a ceiling: the
+  renderer steps down a ladder (compact grammar, dropped optional annotations,
+  a page of whole subtrees with a cursor) until the payload fits, never returns
+  a payload over the budget, and names the step in `truncated_by`. Default
+  output is unchanged: nothing is truncated unless the caller asks for it.
 - **Release evidence:** the paired per-engine reliability soak reports from
   v1.7.0 onwards are retained in [docs/benchmarks.md](docs/benchmarks.md), next
   to the earlier ones. They are not a matched performance or live-site accuracy
