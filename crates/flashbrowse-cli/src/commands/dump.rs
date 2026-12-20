@@ -266,10 +266,13 @@ pub async fn run(request: DumpRequest, config: EngineSessionConfig) -> anyhow::R
     // A depth-limited or outline tree is an incomplete extraction, so
     // --strict fails even though the payload states every omission.
     if strict && snapshot_meta.truncated {
-        let reason = if snapshot_meta.outline {
-            "outline mode".to_string()
-        } else {
-            format!("depth limit {}", options.max_depth.unwrap_or_default())
+        // Name the rung that shortened the tree: a budget that paged is not a
+        // depth limit, and a caller reading the refusal has to know which
+        // option to change.
+        let reason = match snapshot_meta.truncated_by {
+            Some(rung) => format!("budget rung '{}'", rung.as_str()),
+            None if snapshot_meta.outline => "outline mode".to_string(),
+            None => format!("depth limit {}", options.max_depth.unwrap_or_default()),
         };
         failures.push(format!(
             "the tree used {reason}, and {} nodes were omitted",

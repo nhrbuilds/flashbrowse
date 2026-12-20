@@ -441,6 +441,11 @@ enum Commands {
         /// Render only the structural section identified by a handle such as s2.
         #[arg(long, value_parser = parse_section_arg, conflicts_with = "target")]
         section: Option<u32>,
+        /// Start at this line of the untruncated tree. It is the `page=` cursor a
+        /// paged output reports, and it reads the next page of the same tree in
+        /// the compact grammar a page is always written in.
+        #[arg(long, conflicts_with = "outline")]
+        page: Option<usize>,
         /// Write the tree to this file and print one summary line, instead
         /// of writing the whole tree to stdout.
         #[arg(long)]
@@ -489,6 +494,11 @@ enum Commands {
         /// Render only the structural section identified by a handle such as s2.
         #[arg(long, value_parser = parse_section_arg)]
         section: Option<u32>,
+        /// Start at this line of the untruncated tree. It is the `page=` cursor a
+        /// paged output reports, and it reads the next page of the same tree in
+        /// the compact grammar a page is always written in.
+        #[arg(long, conflicts_with = "outline")]
+        page: Option<usize>,
     },
     /// Extract Markdown, the compressed AXTree, or the raw CDP AX tree.
     Dump {
@@ -537,6 +547,11 @@ enum Commands {
         /// Render only the structural section identified by a handle such as s2.
         #[arg(long, value_parser = parse_section_arg, conflicts_with = "target")]
         section: Option<u32>,
+        /// Start at this line of the untruncated tree. It is the `page=` cursor a
+        /// paged output reports, and it reads the next page of the same tree in
+        /// the compact grammar a page is always written in.
+        #[arg(long, conflicts_with = "outline")]
+        page: Option<usize>,
         /// Write the payload to this file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -817,6 +832,7 @@ async fn run_cli() -> anyhow::Result<()> {
                 outline,
                 auto_outline_tokens,
                 section,
+                page,
                 out,
             } => {
                 let mut config = base_config;
@@ -831,6 +847,7 @@ async fn run_cli() -> anyhow::Result<()> {
                     outline,
                     auto_outline_tokens,
                     section,
+                    page,
                 };
                 commands::open::run(url, session_id, options, out, config).await
             }
@@ -842,6 +859,7 @@ async fn run_cli() -> anyhow::Result<()> {
                 outline,
                 auto_outline_tokens,
                 section,
+                page,
             } => {
                 commands::act::run(
                     session_id,
@@ -871,6 +889,7 @@ async fn run_cli() -> anyhow::Result<()> {
                         outline,
                         auto_outline_tokens,
                         section,
+                        page,
                         format: tree_format,
                         ..SnapshotOptions::default()
                     },
@@ -889,6 +908,7 @@ async fn run_cli() -> anyhow::Result<()> {
                 outline,
                 auto_outline_tokens,
                 section,
+                page,
                 out,
             } => {
                 let options = SnapshotOptions {
@@ -899,6 +919,7 @@ async fn run_cli() -> anyhow::Result<()> {
                     outline,
                     auto_outline_tokens,
                     section,
+                    page,
                 };
                 commands::dump::run(
                     commands::dump::DumpRequest {
@@ -1131,30 +1152,34 @@ mod cli_tests {
             ],
         ] {
             let cli = cli_from(&args);
-            let (outline, budget, section) = match cli.command {
+            let (outline, budget, section, page) = match cli.command {
                 Commands::Open {
                     outline,
                     auto_outline_tokens,
                     section,
+                    page,
                     ..
                 }
                 | Commands::Dump {
                     outline,
                     auto_outline_tokens,
                     section,
+                    page,
                     ..
                 }
                 | Commands::Act {
                     outline,
                     auto_outline_tokens,
                     section,
+                    page,
                     ..
-                } => (outline, auto_outline_tokens, section),
+                } => (outline, auto_outline_tokens, section, page),
                 _ => panic!("wrong command"),
             };
             assert!(outline, "{args:?}");
             assert_eq!(budget, Some(4000), "{args:?}");
             assert_eq!(section, Some(2), "{args:?}");
+            assert_eq!(page, None, "{args:?}");
         }
         assert!(Cli::command()
             .try_get_matches_from([
