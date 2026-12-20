@@ -6,6 +6,19 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **A token budget that spends the ceiling instead of falling off a cliff.**
+  `--auto-outline-tokens N` and `auto_outline_tokens: N` keep their names and
+  now return the largest payload that fits, walking a ladder in the order of
+  what a caller loses: the grammar they asked for, then the compact grammar,
+  then the same content without optional annotations, then a page of whole
+  subtrees cut at a subtree boundary. `SnapshotMeta` gains `truncated_by`
+  (which rung produced the payload), `next_page` (the line the next page
+  starts at) and `omitted_optional` (annotations the lean rung dropped), and
+  the MCP snapshot report carries all three. `SnapshotOptions` gains `page`,
+  the cursor a paged payload reports, exposed as `--page N` on `open`, `dump`
+  and `act` and as `page` on the tree-returning MCP tools. On the Wikipedia
+  article fixture a 35,000-token budget now returns 2,678 of 3,498 lines
+  instead of a 2,593-token outline.
 - **A gate that catches visible text the compressor dropped on a real page.**
   The accuracy rules were checked against the local fixture pages and by
   scripts that need a browser and a live site, so a compressor change that
@@ -20,6 +33,15 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **The token count a budget is compared against is a ceiling, not a guess.**
+  `estimated_tokens` and the budget comparison used `characters / 4`, which
+  under-counted real payloads by up to 25.6 percent: on the Wikipedia fixture
+  the estimate was 32,251 tokens for a payload of 43,324, so every budget
+  between the two was exceeded with nothing in the payload saying so. Both now
+  use `flashbrowse_core::estimate_tokens`, a cost model calibrated against
+  `cl100k_base` that charges each character class, script and line at or above
+  its measured cost. It never reports less than the real count and over-counts
+  a recorded page by 1.10 to 1.48 times.
 - **The crates can be published on crates.io.** Every inter-crate dependency
   now carries the workspace version beside its path, each crate has a
   description, a README, keywords, categories and a documentation link,
@@ -44,6 +66,12 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A budget below the whole tree no longer returns an outline bigger than the
+  budget.** When even one line did not fit, the old renderer answered with the
+  structural outline whatever its size: a 40-token budget on a 419-line page
+  returned 31 lines and roughly 350 tokens. That case now returns the header
+  and a note naming the smallest budget that would render a line, and every
+  budget above it returns a payload inside the ceiling.
 - **The token gate reads the rendered tree the way a reader reads it.** The
   rule that decides whether a visible text survived compared the rendered
   line with the raw text, so a non-breaking space inside a link name, a line
