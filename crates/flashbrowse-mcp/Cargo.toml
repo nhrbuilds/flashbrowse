@@ -13,7 +13,7 @@ keywords = ["mcp", "json-rpc", "browser", "automation", "server"]
 categories = ["web-programming", "api-bindings"]
 
 [dependencies]
-flashbrowse-core = { version = "1.12.2", path = "../flashbrowse-core" }
+flashbrowse-core = { version = "1.13.0", path = "../flashbrowse-core" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -25,9 +25,9 @@ futures-util = { workspace = true }
 tempfile = "3.27"
 
 [dev-dependencies]
-flashbrowse-bidi = { version = "1.12.2", path = "../flashbrowse-bidi" }
-flashbrowse-cdp = { version = "1.12.2", path = "../flashbrowse-cdp" }
-flashbrowse-core = { version = "1.12.2", path = "../flashbrowse-core" }
+flashbrowse-bidi = { version = "1.13.0", path = "../flashbrowse-bidi" }
+flashbrowse-cdp = { version = "1.13.0", path = "../flashbrowse-cdp" }
+flashbrowse-core = { version = "1.13.0", path = "../flashbrowse-core" }
 
 [lints]
 workspace = true
