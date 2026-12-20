@@ -6,6 +6,14 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [1.13.0] - 2026-12-20
+
+### Added
+
 - **A token budget that spends the ceiling instead of falling off a cliff.**
   `--auto-outline-tokens N` and `auto_outline_tokens: N` keep their names and
   now return the largest payload that fits, walking a ladder in the order of
