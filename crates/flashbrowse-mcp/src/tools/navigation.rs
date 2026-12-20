@@ -984,6 +984,9 @@ pub(super) async fn call_tabs(
         if options.section.is_some() {
             inert.push("'section'");
         }
+        if options.page.is_some() {
+            inert.push("'page'");
+        }
         if !inert.is_empty() {
             return Err(McpError::InvalidParams(format!(
                 "browser_tabs action=list returns the tab list and no action tree, so {} cannot apply. Nothing was done. Use browser_snapshot for a scoped tree.",

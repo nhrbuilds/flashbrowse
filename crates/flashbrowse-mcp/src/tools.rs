@@ -100,8 +100,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
                     "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."},
                     "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids), the same as --out on the CLI. A name with a path separator is refused."},
                     "http_auth": {
                         "type": "object",
@@ -140,8 +142,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
-                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."}
                 },
                 "required": ["action"]
             }
@@ -168,8 +172,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
-                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."}
                 },
                 "required": ["action", "x", "y"]
             }
@@ -186,8 +192,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
                     "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."},
                     "filename": {"type": "string", "description": "Write the tree to this name under the configured file root instead of returning it, and answer with one summary line (where it went, bytes, lines, action ids). A name with a path separator is refused."}
                 }
             }
@@ -238,8 +246,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
-                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."}
                 },
                 "required": ["action"]
             }
@@ -271,8 +281,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
-                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."}
                 },
                 "required": ["action_id", "files"]
             }
@@ -319,8 +331,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
-                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."}
                 },
                 "required": ["fields"]
             }
@@ -339,8 +353,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
-                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."}
                 },
                 "required": ["action"]
             }
@@ -362,8 +378,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tree_format": {"type": "string", "enum": ["text", "compact"], "default": "text", "description": "Text grammar. `compact` writes role codes, the same decimal action ids and a one-space indent: the same nodes in fewer tokens."},
                     "target": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Render only this action id and its descendants, with one line per ancestor above it. The result states how many lines fell outside the scope."},
                     "outline": {"type": "boolean", "default": false, "description": "Render structural sections and headings with exact line, text, action and token accounting instead of the full tree."},
-                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this estimated token budget, otherwise return its structural outline."},
-                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."}
+                    "auto_outline_tokens": {"type": "integer", "minimum": 0, "maximum": 9007199254740991u64, "description": "Return the full tree within this token budget, otherwise the largest payload of it that fits: the compact grammar first, then the tree without optional annotations, then a page of whole subtrees with a cursor, then the outline. The report names the rung in `truncated_by`."},
+                    "section": {"type": "string", "pattern": "^s[1-9][0-9]*$", "description": "Render only the structural section with this outline handle, such as s2."},
+
+                    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991u64, "description": "Start at this line of the untruncated tree. It is the `next_page` cursor a paged report returned, and it reads the next page of the same tree."}
                 }
             }
         }),
@@ -1002,6 +1020,16 @@ fn arg_snapshot_options(arguments: &Args) -> Result<SnapshotOptions, McpError> {
             "'target' and 'section' are mutually exclusive".to_string(),
         ));
     }
+    // `outline` asks for a structural skeleton and `page` reads a page of the
+    // tree; a call that asks for both is answered by neither, so it is
+    // refused rather than silently resolved in favour of one.
+    if arg_bool(arguments, "outline")?
+        && arg_opt_u64(arguments, "page")?.is_some_and(|page| page > 0)
+    {
+        return Err(McpError::InvalidParams(
+            "'outline' and 'page' are mutually exclusive: an outline has no pages".to_string(),
+        ));
+    }
     let auto_outline_tokens = arg_opt_u64(arguments, "auto_outline_tokens")?
         .map(|value| {
             usize::try_from(value).map_err(|_| {
@@ -1009,6 +1037,15 @@ fn arg_snapshot_options(arguments: &Args) -> Result<SnapshotOptions, McpError> {
             })
         })
         .transpose()?;
+    // A cursor of zero names no line, and `page=0` would silently mean the
+    // first page; nothing is read, so it is the same as omitting the argument.
+    let page = arg_opt_u64(arguments, "page")?
+        .map(|value| {
+            usize::try_from(value)
+                .map_err(|_| McpError::InvalidParams("'page' is out of range".to_string()))
+        })
+        .transpose()?
+        .filter(|page| *page > 0);
     Ok(SnapshotOptions {
         geometry: arg_bool(arguments, "geometry")?,
         max_depth: arg_opt_u32(arguments, "max_depth")?,
@@ -1017,6 +1054,7 @@ fn arg_snapshot_options(arguments: &Args) -> Result<SnapshotOptions, McpError> {
         outline: arg_bool(arguments, "outline")?,
         auto_outline_tokens,
         section,
+        page,
     })
 }
 
@@ -1118,6 +1156,9 @@ fn snapshot_report(meta: SnapshotMeta) -> String {
         "estimated_tokens": meta.estimated_tokens,
         "omitted_actionable_nodes": meta.omitted_actionable_nodes,
         "outline": meta.outline,
+        "truncated_by": meta.truncated_by.map(|rung| rung.as_str()),
+        "next_page": meta.next_page,
+        "omitted_optional": meta.omitted_optional,
     });
     serde_json::to_string(&report).unwrap_or_default()
 }

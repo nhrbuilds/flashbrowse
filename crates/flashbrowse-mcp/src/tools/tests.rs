@@ -257,6 +257,32 @@ fn an_unknown_tree_format_is_refused_not_defaulted() {
 }
 
 #[test]
+fn a_page_cursor_parses_and_a_zero_is_no_cursor() {
+    let options = arg_snapshot_options(&snapshot_args(&serde_json::json!({
+        "auto_outline_tokens": 1000,
+        "page": 42
+    })))
+    .expect("a cursor parses");
+    assert_eq!(options.auto_outline_tokens, Some(1000));
+    assert_eq!(options.page, Some(42));
+    // The tree is one-based, so a zero names no line. It reads nothing on any
+    // surface, which is what omitting the argument means.
+    let zero = arg_snapshot_options(&snapshot_args(&serde_json::json!({"page": 0})))
+        .expect("zero is not an error");
+    assert_eq!(zero.page, None);
+    // A crowd of these options in one call must not move a payload's size: the
+    // report is where a caller reads them back.
+    let mut meta = SnapshotMeta::default();
+    meta.truncated_by = Some(flashbrowse_core::BudgetRung::Paged);
+    meta.next_page = Some(1234);
+    meta.omitted_optional = 7;
+    let report = snapshot_report(meta);
+    assert!(report.contains("\"truncated_by\":\"paged\""), "{report}");
+    assert!(report.contains("\"next_page\":1234"), "{report}");
+    assert!(report.contains("\"omitted_optional\":7"), "{report}");
+}
+
+#[test]
 fn outline_options_parse_strictly_and_scopes_do_not_mix() {
     let options = arg_snapshot_options(&snapshot_args(&serde_json::json!({
         "outline": true,
