@@ -60,6 +60,11 @@ pub enum UrlError {
         /// The URL that was refused.
         input: String,
     },
+    /// A link-local or cloud metadata address without the explicit opt-in.
+    LinkLocalNotAllowed {
+        /// The URL that was refused.
+        input: String,
+    },
 }
 
 impl std::fmt::Display for UrlError {
@@ -77,6 +82,12 @@ impl std::fmt::Display for UrlError {
                 f,
                 "local files are closed by default: '{input}' is a file:// URL; \
                  open it with --allow-file or {ALLOW_FILE_ENV}=1"
+            ),
+            Self::LinkLocalNotAllowed { input } => write!(
+                f,
+                "link-local and cloud metadata addresses are closed by default: \
+                 '{input}' is one; open it with --allow-link-local or \
+                 {ALLOW_LINK_LOCAL_ENV}=1"
             ),
         }
     }
@@ -123,6 +134,97 @@ pub fn check_file_url(url: &str, allowed: bool) -> Result<(), UrlError> {
     let trimmed = url.trim();
     if trimmed.to_ascii_lowercase().starts_with("file:") {
         return Err(UrlError::FileNotAllowed {
+            input: trimmed.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The environment variable that opens link-local and cloud metadata
+/// addresses.
+pub const ALLOW_LINK_LOCAL_ENV: &str = "FLASHBROWSE_ALLOW_LINK_LOCAL";
+
+/// Host names the cloud metadata services answer on.
+///
+/// The IPv4 and IPv6 addresses they serve on are refused by range; these are
+/// the names that resolve to them, so a policy that checked only the address
+/// would let `metadata.google.internal` through.
+const METADATA_HOSTS: &[&str] = &[
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "instance-data.ec2.internal",
+];
+
+/// The metadata address Alibaba Cloud serves on, which sits in the shared
+/// carrier-grade NAT range rather than in a link-local one.
+const ALIBABA_METADATA: [u8; 4] = [100, 100, 100, 200];
+
+/// Whether a link-local or cloud metadata address may be opened.
+///
+/// An agent that reads a hostile page can be told to open the instance
+/// metadata service, and the accessibility tree of that answer is the
+/// instance's temporary credentials. The address is closed by default for the
+/// same reason `file://` is: the browser can reach something the caller must
+/// not hand to a page. The opt-in is the `--allow-link-local` flag, or the
+/// `FLASHBROWSE_ALLOW_LINK_LOCAL` environment variable, and the flag wins when
+/// both are given.
+pub fn link_local_urls_allowed(explicit: Option<bool>) -> bool {
+    if let Some(value) = explicit {
+        return value;
+    }
+    std::env::var(ALLOW_LINK_LOCAL_ENV)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Refuse a link-local or cloud metadata address unless the caller opted in.
+///
+/// Only `http` and `https` are judged: `file:`, `data:` and `about:blank`
+/// carry no host to reach, and a scheme-less input is normalized before this
+/// runs, so `169.254.169.254` is judged as the `http://` URL it becomes.
+/// RFC1918 addresses and `localhost` stay open: a service on the operator's
+/// own network is a real use, and the policy is about the ranges that are
+/// never a page.
+pub fn check_link_local_url(url: &str, allowed: bool) -> Result<(), UrlError> {
+    if allowed {
+        return Ok(());
+    }
+    let trimmed = url.trim();
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return Ok(());
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Ok(());
+    }
+    let Some(host) = parsed.host() else {
+        return Ok(());
+    };
+    let refused = match host {
+        url::Host::Domain(domain) => {
+            let name = domain.trim_end_matches('.').to_ascii_lowercase();
+            METADATA_HOSTS.contains(&name.as_str())
+        }
+        url::Host::Ipv4(ip) => ip.is_link_local() || ip.octets() == ALIBABA_METADATA,
+        url::Host::Ipv6(ip) => {
+            // `fe80::/10` is the IPv6 link-local range. `fd00:ec2::254` is the
+            // address AWS serves the same metadata on over IPv6, and a
+            // v4-mapped address is the IPv4 range wearing an IPv6 spelling.
+            (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_link_local() || v4.octets() == ALIBABA_METADATA)
+        }
+    };
+    if refused {
+        return Err(UrlError::LinkLocalNotAllowed {
             input: trimmed.to_string(),
         });
     }
@@ -524,5 +626,76 @@ mod tests {
             normalize_url("HTTP://Example.COM/Path").unwrap(),
             "HTTP://Example.COM/Path"
         );
+    }
+}
+
+#[cfg(test)]
+mod link_local_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_metadata_addresses_are_refused_by_default() {
+        for url in [
+            "http://169.254.169.254/latest/meta-data/iam/security-credentials/role",
+            "http://169.254.169.254",
+            "http://169.254.1.1/",
+            "http://[fe80::1]/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.google.internal./",
+            "http://METADATA.GOOGLE.INTERNAL/",
+            "http://metadata.goog/",
+            "http://instance-data/latest/meta-data/",
+            "http://instance-data.ec2.internal/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+        ] {
+            let error = check_link_local_url(url, false).unwrap_err().to_string();
+            assert!(error.contains("--allow-link-local"), "{url}: {error}");
+            assert!(
+                error.contains(ALLOW_LINK_LOCAL_ENV),
+                "{url}: the refusal must name the environment variable"
+            );
+        }
+    }
+
+    #[test]
+    fn the_operator_s_own_network_and_the_web_stay_open() {
+        for url in [
+            "http://localhost:8099/",
+            "http://127.0.0.1:8099/",
+            "http://192.168.1.5:8080/admin",
+            "http://10.0.0.5:8080/",
+            "http://172.16.4.4/",
+            "https://example.com/",
+            "file:///etc/passwd",
+            "data:text/html,<b>x</b>",
+            "about:blank",
+        ] {
+            assert!(check_link_local_url(url, false).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_opt_in_opens_the_metadata_address() {
+        assert!(check_link_local_url("http://169.254.169.254/", true).is_ok());
+        assert!(check_link_local_url("http://metadata.google.internal/", true).is_ok());
+    }
+
+    #[test]
+    fn a_bare_metadata_address_is_judged_after_normalization() {
+        // A bare address becomes `http://169.254.169.254`, which is the scheme
+        // the metadata service answers, so it has to be refused too.
+        let normalized = normalize_url("169.254.169.254").unwrap();
+        assert_eq!(normalized, "http://169.254.169.254");
+        assert!(check_link_local_url(&normalized, false).is_err());
+    }
+
+    #[test]
+    fn the_flag_wins_over_the_environment_variable() {
+        // The helper reads the environment only when the flag is absent, the
+        // same precedence `--allow-file` follows.
+        assert!(link_local_urls_allowed(Some(true)));
+        assert!(!link_local_urls_allowed(Some(false)));
     }
 }

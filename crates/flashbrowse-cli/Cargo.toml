@@ -32,6 +32,7 @@ zip = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
 futures-util = { workspace = true }
+ring = { workspace = true }
 
 [dev-dependencies]
 # CI must fail if browser-backed CLI tests silently skip for missing Chrome.

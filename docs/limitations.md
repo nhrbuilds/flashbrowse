@@ -80,28 +80,25 @@ maintainer checking a number in `EVAL.md`.
 **Workaround.** `npm install` once in `eval/`, and expect resolved versions rather
 than the versions a lockfile would pin.
 
-## The crates are not on crates.io, and the npm wrapper lags the native release
+## The npm wrapper lags the native release
 
-**What it is.** `cargo install` from crates.io is not available for any of the six
-crates; `cargo install --git` and the release archives are the ways in. On npm,
-`@nhrbuilds/flashbrowse` serves version 1.6.0, while the wrapper that pins native
-v1.12.2 is 1.6.2. Until 1.6.2 is published, `npm i` installs a wrapper pinned to
-an earlier native release.
+**What it is.** The CLI and the six crates are published on crates.io at the
+current release, so `cargo install flashbrowse` installs it. On npm,
+`@nhrbuilds/flashbrowse` serves version 1.6.0, while the wrapper that pins
+native v1.12.2 is 1.6.2. Until 1.6.2 is published, `npm i` installs a wrapper
+pinned to an earlier native release.
 
-**Source.** `README.md` states that the project is not published on crates.io or
-npm; the npm registry served 1.6.0 when checked on 2026-12-19, and the wrapper
-repository's
+**Source.** The npm registry served 1.6.0 when checked on 2026-12-20, and the
+wrapper repository's
 [`scripts/native-release.json`](https://github.com/nhrbuilds/flashbrowse-js/blob/main/scripts/native-release.json)
 names v1.12.2 for wrapper 1.6.2.
 
 **Who it affects.** Node users who expect `npm i` to bring the current native
-binary, and Rust users who expect crates.io, `docs.rs` and `cargo add`.
+binary.
 
 **Workaround.** Use `install.sh`, `install.ps1` or the release archives for the
-native binary, and `cargo install --locked --git
-https://github.com/nhrbuilds/flashbrowse flashbrowse` to build from source.
-[`docs/plans.md`](plans.md) describes the crates.io work and the first publish
-version.
+current native binary, or `cargo install flashbrowse`. There is no Homebrew
+formula or tap.
 
 ## A combobox option inside a closed shadow root cannot be selected
 

@@ -189,6 +189,13 @@ fn the_estimator_never_under_counts_a_script() {
         ("numbers", "2026 1234 5 0.5 99.99"),
         ("punctuation", "· · · | | | → ← ≠ ≤ "),
         ("short", "x"),
+        // Long letter runs that the tokenizer does not have a merged token
+        // for: an all-caps code word (0.45 token per character) and a
+        // consonant cluster (0.88). Both used to be charged 0.25 a character,
+        // which let a budget through on a page of licence keys or SKUs.
+        ("caps-word", "LOREMTOKENA"),
+        ("caps-cluster", "KXQZJWPBVNRHT"),
+        ("caps-acronym", "RINDFLEISCHETIKETTIERUNG"),
     ];
     let mut worst_over = 0.0f64;
     let mut check = |name: &str, lines: &[String]| {
@@ -472,5 +479,62 @@ fn a_large_tree_is_paged_and_not_outlined() {
         } else {
             assert!(rendered.meta.truncated_by.is_none());
         }
+    }
+}
+
+#[test]
+fn a_page_of_caps_codes_stays_inside_its_budget() {
+    // Sixty links named from all-caps code words: the payload that used to be
+    // estimated at 726 tokens against 853 real ones, so a budget of 776
+    // returned the whole tree at 109 percent of its ceiling with nothing in
+    // the payload saying so.
+    let words = ["KXQZJWPB", "VNRHTDMS", "QWZJKXVB", "MNBVCXZL", "PLOKIJUH"];
+    let mut nodes = vec![SemanticNode {
+        action_id: None,
+        inline_refs: Vec::new(),
+        role: "main".to_string(),
+        name: String::new(),
+        extras: Vec::new(),
+        level: None,
+        node_id: "0".to_string(),
+        depth: 0,
+    }];
+    for index in 0..60u32 {
+        let code = format!(
+            "{}-{}-{}",
+            words[index as usize % words.len()],
+            words[(index as usize + 2) % words.len()],
+            words[(index as usize + 4) % words.len()]
+        );
+        nodes.push(SemanticNode {
+            action_id: Some(index + 1),
+            inline_refs: Vec::new(),
+            role: "link".to_string(),
+            name: format!("Licence key {code}"),
+            extras: Vec::new(),
+            level: None,
+            node_id: format!("{}", index + 1),
+            depth: 1,
+        });
+    }
+    let options = SnapshotOptions::default();
+    let full = render_with_options("caps", "https://example.com", &nodes, &options, None).text;
+    let real = real_tokens(&full);
+    let estimate = estimate_tokens(&full);
+    assert!(
+        estimate >= real,
+        "the estimate {estimate} is below the {real} real tokens of a caps page"
+    );
+    for budget in [estimate, estimate / 2] {
+        let options = SnapshotOptions {
+            auto_outline_tokens: Some(budget),
+            ..SnapshotOptions::default()
+        };
+        let rendered = render_with_options("caps", "https://example.com", &nodes, &options, None);
+        let got = real_tokens(&rendered.text);
+        assert!(
+            got <= budget,
+            "a budget of {budget} returned {got} real tokens"
+        );
     }
 }

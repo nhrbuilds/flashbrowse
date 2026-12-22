@@ -780,10 +780,22 @@ note: the effective viewport could not be read back ({error}), so the requested 
 /// the storage-state directory. What it prevents is a `file://` URL being
 /// used to read an arbitrary path through the browser.
 ///
+/// A link-local or cloud metadata address is refused here for the same
+/// reason: `169.254.169.254` answers with the instance's temporary
+/// credentials, and a page an agent is told to read can ask it to open one.
+/// That check lives in `flashbrowse_core::url_norm::check_link_local_url`, so
+/// the policy and its opt-in are the same on every surface, and RFC1918
+/// addresses and `localhost` stay open because a service on the operator's own
+/// network is a real use.
+///
 /// Expects an already-normalized URL: `resolve_mcp_url` adds the scheme for a
 /// bare host first, so the shorthand `example.com` is judged as the
 /// `https://example.com` it becomes rather than rejected for having no scheme.
-pub(super) fn validate_mcp_url(url: &str, allow_file: bool) -> Result<(), McpError> {
+pub(super) fn validate_mcp_url(
+    url: &str,
+    allow_file: bool,
+    allow_link_local: bool,
+) -> Result<(), McpError> {
     let t = url.trim();
     if t.is_empty() {
         return Err(McpError::InvalidParams("url must not be empty".to_string()));
@@ -808,6 +820,8 @@ pub(super) fn validate_mcp_url(url: &str, allow_file: bool) -> Result<(), McpErr
                 "url contains control characters".to_string(),
             ));
         }
+        flashbrowse_core::url_norm::check_link_local_url(t, allow_link_local)
+            .map_err(|error| McpError::InvalidParams(error.to_string()))?;
         return Ok(());
     }
     Err(McpError::InvalidParams(format!(
@@ -820,9 +834,13 @@ pub(super) fn validate_mcp_url(url: &str, allow_file: bool) -> Result<(), McpErr
 /// Order matters: normalizing first means `example.com` is checked as
 /// `https://example.com`, while `file:///etc/passwd` keeps its scheme and is
 /// still rejected by the allowlist.
-pub(super) fn resolve_mcp_url(raw: &str, allow_file: bool) -> Result<String, McpError> {
+pub(super) fn resolve_mcp_url(
+    raw: &str,
+    allow_file: bool,
+    allow_link_local: bool,
+) -> Result<String, McpError> {
     let url = normalize_url(raw).map_err(|e| McpError::InvalidParams(e.to_string()))?;
-    validate_mcp_url(&url, allow_file)?;
+    validate_mcp_url(&url, allow_file, allow_link_local)?;
     Ok(url)
 }
 
@@ -832,7 +850,11 @@ pub(super) async fn call_open(
     default_config: &EngineSessionConfig,
 ) -> Result<ToolResult, McpError> {
     let raw = arg_string(arguments, "url")?;
-    let url = resolve_mcp_url(&raw, default_config.base.allow_file)?;
+    let url = resolve_mcp_url(
+        &raw,
+        default_config.base.allow_file,
+        default_config.base.allow_link_local,
+    )?;
     let policy = arg_resource_policy(arguments, default_config)?;
     let options = arg_snapshot_options(arguments)?;
     let filename = arg_opt_string(arguments, "filename")?;

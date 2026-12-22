@@ -19,8 +19,11 @@
 //! The guarantee, stated as a bound the tests prove rather than assert: over
 //! the calibration corpus (19 recorded pages in three grammars, plus one
 //! synthetic page per script and per shape), `estimate_tokens` is never below
-//! the real count and at most 1.49 times it on a recorded page. Inside one
-//! line the model charges:
+//! the real count and at most 1.49 times it on a recorded page. The same
+//! check runs over every one of the 236 recorded rendered trees under
+//! `tests/expected_trees` (`tests/estimator_corpus.rs`), where the dearest
+//! case is a page written in a non-Latin script, at 2.25 times: a band
+//! charges the dearest script it holds. Inside one line the model charges:
 //!
 //! - 1/4 token per ASCII letter, and 1 token per ASCII digit. Numbers do not
 //!   merge into the surrounding token the way words do (`cl100k_base` encodes
@@ -32,6 +35,14 @@
 //!   case-alternating over 12 characters) costs 1.125 tokens per character:
 //!   that is what a hash or a base64 blob costs, and it is the one shape where
 //!   a word-shaped model under-counts by 4x.
+//! - A run of six or more letters that is at least four fifths capitals is
+//!   not a word to the tokenizer, whatever it looks like to a reader: a caps
+//!   code word costs 0.45 token per character and a consonant cluster 0.88,
+//!   against the 0.25 a word-shaped run is charged. Such a run is charged
+//!   0.625 per character when it holds a vowel and 0.9375 when it holds none.
+//!   The old word-shaped rate under-counted a page of licence keys, SKUs or
+//!   base32 ids by 15 to 42 percent, so a budget between the estimate and the
+//!   real count was exceeded with nothing in the payload saying so.
 //! - A non-ASCII character costs what its script measured, in ten bands.
 //!   Charging every script the dearest band would make a Chinese page deliver
 //!   a third of its budget; charging them the cheapest would under-count a
@@ -59,6 +70,15 @@ const PUNCT: u64 = 12;
 const LINE: u64 = 16;
 /// One character of a dense run (a hash, a base64 blob, an id).
 const DENSE: u64 = 18;
+/// One letter of an uppercase run whose letters carry no vowels. `cl100k_base`
+/// has no merged token for a consonant cluster, so such a run costs what a
+/// hash costs: 0.88 token per character measured on random capitals.
+const CAPS_SOLID: u64 = 15;
+/// One letter of an uppercase run that has vowels. The tokenizer keeps the
+/// word-shaped pieces it has seen there: 0.45 token per character on a
+/// repeated caps code word and 0.58 on a vowel-rich run of visible capitals,
+/// so it is dearer than a word and nothing like a hash.
+const CAPS_WORDLIKE: u64 = 10;
 
 /// Estimated tokens in `text`.
 ///
@@ -115,8 +135,14 @@ fn non_ascii_units(c: char) -> u64 {
     }
 }
 
-/// The cost of one alphanumeric run, in units.
-fn run_units(letters: u64, digits: u64, case_changes: u64) -> u64 {
+/// What one alphanumeric run costs, in units.
+///
+/// A word-shaped run is charged four units a letter because the tokenizer
+/// merges it. A run that is not word-shaped is not: an all-caps code, a
+/// consonant cluster or a base32 id costs between 0.5 and 1 token per
+/// character, so charging 0.25 there under-counts by up to 3.5 times and lets
+/// a budget through. `upper` and `vowels` decide which band a run is in.
+fn run_units(letters: u64, digits: u64, case_changes: u64, upper: u64, vowels: u64) -> u64 {
     let len = letters.saturating_add(digits);
     if len == 0 {
         return 0;
@@ -127,10 +153,23 @@ fn run_units(letters: u64, digits: u64, case_changes: u64) -> u64 {
     let digit_heavy = len >= 6 && digits.saturating_mul(5) >= len;
     let case_heavy = len >= 12 && case_changes.saturating_mul(3) >= len;
     if digit_heavy || case_heavy {
-        base.max(len.saturating_mul(DENSE))
-    } else {
-        base
+        return base.max(len.saturating_mul(DENSE));
     }
+    // Four fifths of the letters capitals, over at least six of them: an
+    // acronym or a code rather than a word. A run with no vowel at all is the
+    // dearer of the two measured bands.
+    if letters >= 6 && upper.saturating_mul(5) >= letters.saturating_mul(4) {
+        let per_letter = if vowels == 0 {
+            CAPS_SOLID
+        } else {
+            CAPS_WORDLIKE
+        };
+        let caps = letters
+            .saturating_mul(per_letter)
+            .saturating_add(digits.saturating_mul(DIGIT));
+        return base.max(caps);
+    }
+    base
 }
 
 /// The cost of `text` in units of [`UNITS_PER_TOKEN`], the sum
@@ -140,6 +179,8 @@ pub(crate) fn cost_units(text: &str) -> u64 {
     let mut letters: u64 = 0;
     let mut digits: u64 = 0;
     let mut case_changes: u64 = 0;
+    let mut upper: u64 = 0;
+    let mut vowels: u64 = 0;
     let mut run_has_letter = false;
     let mut last_upper = false;
     let mut prev_digit = false;
@@ -159,11 +200,17 @@ pub(crate) fn cost_units(text: &str) -> u64 {
                 prev_digit = true;
                 run_has_letter = false;
             } else {
-                let upper = c.is_ascii_uppercase();
-                if run_has_letter && upper != last_upper {
+                let upper_case = c.is_ascii_uppercase();
+                if upper_case {
+                    upper = upper.saturating_add(1);
+                }
+                if matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y') {
+                    vowels = vowels.saturating_add(1);
+                }
+                if run_has_letter && upper_case != last_upper {
                     case_changes = case_changes.saturating_add(1);
                 }
-                last_upper = upper;
+                last_upper = upper_case;
                 run_has_letter = true;
                 letters = letters.saturating_add(1);
                 prev_digit = false;
@@ -172,10 +219,12 @@ pub(crate) fn cost_units(text: &str) -> u64 {
             continue;
         }
         if letters > 0 || digits > 0 {
-            total = total.saturating_add(run_units(letters, digits, case_changes));
+            total = total.saturating_add(run_units(letters, digits, case_changes, upper, vowels));
             letters = 0;
             digits = 0;
             case_changes = 0;
+            upper = 0;
+            vowels = 0;
             run_has_letter = false;
         }
         if c == '\n' {
@@ -199,7 +248,7 @@ pub(crate) fn cost_units(text: &str) -> u64 {
             prev_digit = false;
         }
     }
-    total.saturating_add(run_units(letters, digits, case_changes))
+    total.saturating_add(run_units(letters, digits, case_changes, upper, vowels))
 }
 
 /// How a plan asks the renderer for one node's line: the node's index and the
@@ -302,6 +351,12 @@ impl LinePlan {
         before.saturating_add(1)
     }
 
+    /// The first node at or after `index` whose line renders, if any.
+    pub(crate) fn next_rendered(&self, index: usize) -> Option<usize> {
+        (index.min(self.len)..self.len)
+            .find(|i| self.lines.get(*i).is_some_and(|line| line.is_some()))
+    }
+
     /// The node index a 1-based line number starts at.
     pub(crate) fn node_at_line(&self, line: usize) -> usize {
         if line <= 1 {
@@ -357,7 +412,7 @@ fn subtree_ends(nodes: &[SemanticNode]) -> Vec<usize> {
 
 /// One page of a tree: the ancestor lines above it, a contiguous run of
 /// complete subtrees, and where the next page starts.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct PagePlan {
     /// Ancestor nodes whose lines are printed above the page for context.
     pub(crate) path: Vec<usize>,
@@ -367,9 +422,6 @@ pub(crate) struct PagePlan {
     pub(crate) body_end: usize,
     /// The first node the next page delivers, if any is left.
     pub(crate) next: Option<usize>,
-    /// Where each delivered subtree starts, so a page that turns out longer
-    /// than the reserve can give the last one back.
-    pub(crate) blocks: Vec<usize>,
 }
 
 /// The ancestors of `index`, outermost first.
@@ -401,6 +453,15 @@ fn ancestor_path(nodes: &[SemanticNode], index: usize) -> Vec<usize> {
     path
 }
 
+/// The cost of the container lines a page has to print above its body when it
+/// starts at `start`.
+pub(crate) fn context_units(nodes: &[SemanticNode], plan: &LinePlan, start: usize) -> u64 {
+    ancestor_path(nodes, start)
+        .into_iter()
+        .map(|index| plan.units(index, index.saturating_add(1)))
+        .fold(0u64, u64::saturating_add)
+}
+
 /// Cut one page out of the plan, in `budget` units.
 ///
 /// The page takes whole subtrees in document order. A subtree that does not
@@ -430,13 +491,11 @@ pub(crate) fn plan_page(
     }
     let mut cursor = body_start;
     let mut delivered = false;
-    let mut blocks: Vec<usize> = Vec::new();
     while cursor < plan.len() {
         let end = plan.subtree_end(cursor);
         let whole = plan.units(cursor, end);
         if used.saturating_add(whole) <= budget {
             used = used.saturating_add(whole);
-            blocks.push(cursor);
             cursor = end;
             delivered = true;
             continue;
@@ -452,6 +511,11 @@ pub(crate) fn plan_page(
             }
             used = used.saturating_add(own);
             cursor = cursor.saturating_add(1);
+            // A page made only of container lines is still a page: the
+            // descent happens exactly when no complete subtree fits, and the
+            // old code reported the whole cut as empty here, which is how a
+            // pager could deliver nothing for a budget that had room.
+            delivered = true;
             continue;
         }
         break;
@@ -469,7 +533,6 @@ pub(crate) fn plan_page(
         body_start,
         body_end: cursor,
         next,
-        blocks,
     })
 }
 

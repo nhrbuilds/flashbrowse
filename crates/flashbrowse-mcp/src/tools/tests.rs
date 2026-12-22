@@ -86,11 +86,11 @@ async fn invalid_arguments_do_not_create_browser_session() {
 #[test]
 fn bare_host_is_resolved_then_allowed() {
     assert_eq!(
-        resolve_mcp_url("example.com", false).unwrap(),
+        resolve_mcp_url("example.com", false, false).unwrap(),
         "https://example.com"
     );
     assert_eq!(
-        resolve_mcp_url("localhost:8099", false).unwrap(),
+        resolve_mcp_url("localhost:8099", false, false).unwrap(),
         "http://localhost:8099"
     );
 }
@@ -99,9 +99,9 @@ fn bare_host_is_resolved_then_allowed() {
 fn file_urls_are_still_rejected() {
     // The allowlist runs on the normalized value, so an explicit file
     // scheme survives normalization and is refused here.
-    assert!(resolve_mcp_url("file:///etc/passwd", false).is_err());
+    assert!(resolve_mcp_url("file:///etc/passwd", false, false).is_err());
     // The refusal names the opt-in, so the caller knows how to open the file.
-    let err = resolve_mcp_url("file:///etc/passwd", false).unwrap_err();
+    let err = resolve_mcp_url("file:///etc/passwd", false, false).unwrap_err();
     let message = err.to_string();
     assert!(message.contains("--allow-file"), "{message}");
     assert!(message.contains("FLASHBROWSE_ALLOW_FILE"), "{message}");
@@ -112,31 +112,31 @@ fn file_urls_open_only_with_the_explicit_opt_in() {
     // The opt-in is the same switch the CLI uses, so the server has to be
     // started with it: the URL string alone never opens a local file.
     assert_eq!(
-        resolve_mcp_url("file:///tmp/flashbrowse-opt-in.html", true).unwrap(),
+        resolve_mcp_url("file:///tmp/flashbrowse-opt-in.html", true, false).unwrap(),
         "file:///tmp/flashbrowse-opt-in.html"
     );
     // The opt-in opens local files only. It does not open any other scheme.
-    assert!(resolve_mcp_url("ftp://example.com", true).is_err());
-    assert!(resolve_mcp_url("javascript:alert(1)", true).is_err());
+    assert!(resolve_mcp_url("ftp://example.com", true, false).is_err());
+    assert!(resolve_mcp_url("javascript:alert(1)", true, false).is_err());
 }
 
 #[test]
 fn paths_and_schemes_without_a_host_are_rejected() {
     // A bare path never becomes a URL, so it cannot slip through as
     // `https://` + path.
-    assert!(resolve_mcp_url("/etc/passwd", false).is_err());
-    assert!(resolve_mcp_url("../secret", false).is_err());
-    assert!(resolve_mcp_url("javascript:alert(1)", false).is_err());
+    assert!(resolve_mcp_url("/etc/passwd", false, false).is_err());
+    assert!(resolve_mcp_url("../secret", false, false).is_err());
+    assert!(resolve_mcp_url("javascript:alert(1)", false, false).is_err());
 }
 
 #[test]
 fn data_and_about_blank_still_work() {
     assert_eq!(
-        resolve_mcp_url("data:text/html,<b>x</b>", false).unwrap(),
+        resolve_mcp_url("data:text/html,<b>x</b>", false, false).unwrap(),
         "data:text/html,<b>x</b>"
     );
     assert_eq!(
-        resolve_mcp_url("about:blank", false).unwrap(),
+        resolve_mcp_url("about:blank", false, false).unwrap(),
         "about:blank"
     );
 }
@@ -144,7 +144,7 @@ fn data_and_about_blank_still_work() {
 #[test]
 fn allowlist_still_rejects_other_schemes() {
     // A scheme the allowlist does not know, with a host, is refused.
-    assert!(resolve_mcp_url("ftp://example.com", false).is_err());
+    assert!(resolve_mcp_url("ftp://example.com", false, false).is_err());
 }
 
 #[test]
@@ -423,4 +423,91 @@ async fn a_network_idle_wait_past_the_cap_is_refused_before_any_session() {
         error.to_string().contains("no browser session"),
         "{error:?}"
     );
+}
+
+#[test]
+fn cloud_metadata_addresses_are_refused_over_mcp() {
+    // A hostile page can tell the agent to open the instance metadata
+    // service, and the tree of that answer is the instance's credentials.
+    // The check runs on the normalized URL, so a bare address is judged as
+    // the `http://` URL it becomes.
+    let host = "169.254.169.254/latest/meta-data/iam/security-credentials/role";
+    assert!(resolve_mcp_url(host, false, false).is_err());
+    for url in [
+        "http://169.254.169.254/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://[fe80::1]/",
+        "http://100.100.100.200/latest/meta-data/",
+    ] {
+        let error = resolve_mcp_url(url, false, false).unwrap_err().to_string();
+        assert!(error.contains("--allow-link-local"), "{url}: {error}");
+        assert!(
+            error.contains("FLASHBROWSE_ALLOW_LINK_LOCAL"),
+            "{url}: {error}"
+        );
+    }
+}
+
+#[test]
+fn the_local_network_and_the_web_stay_open_over_mcp() {
+    // The policy is about the ranges that are never a page, not about every
+    // address that is not public: a service on the operator's own network,
+    // and `localhost`, are the reason MCP can reach a page at all.
+    for url in [
+        "http://localhost:8099/",
+        "http://127.0.0.1:8099/",
+        "http://192.168.1.5:8080/admin",
+        "http://10.0.0.5:8080/",
+        "https://example.com/",
+    ] {
+        assert!(
+            resolve_mcp_url(url, false, false).is_ok(),
+            "{url} must stay reachable"
+        );
+    }
+}
+
+#[test]
+fn the_link_local_opt_in_is_explicit() {
+    assert_eq!(
+        resolve_mcp_url("http://169.254.169.254/", false, true).unwrap(),
+        "http://169.254.169.254/"
+    );
+    // The opt-in opens metadata addresses only: it never opens another
+    // scheme, and the file policy keeps its own switch.
+    assert!(resolve_mcp_url("ftp://169.254.169.254/", false, true).is_err());
+    assert!(resolve_mcp_url("file:///etc/passwd", false, true).is_err());
+}
+
+#[tokio::test]
+async fn a_metadata_url_is_refused_before_either_engine_launches() {
+    // The policy sits above the driver seam, so it has to hold for both
+    // engines: the same call is refused for a Chrome session and for a
+    // Firefox one, and neither leaves a browser session behind.
+    let url = "http://169.254.169.254/latest/meta-data/";
+    for engine in [
+        flashbrowse_core::BrowserEngine::Chrome,
+        flashbrowse_core::BrowserEngine::Firefox,
+    ] {
+        let handle: SessionHandle = Arc::new(Mutex::new(SessionManager::new()));
+        let config = SessionConfig {
+            engine,
+            ..Default::default()
+        };
+        let result = call_tool(
+            "browser_open",
+            &serde_json::json!({ "url": url }),
+            &handle,
+            &config,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(McpError::InvalidParams(_))),
+            "{engine:?} accepted a metadata URL"
+        );
+        assert!(
+            handle.lock().await.is_none(),
+            "{engine:?} launched a browser"
+        );
+    }
 }

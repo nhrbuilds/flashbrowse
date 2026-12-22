@@ -599,6 +599,13 @@ pub struct SessionConfig {
     /// Local files are closed by default on every surface. This is the
     /// explicit opt-in, set by `--allow-file` or `FLASHBROWSE_ALLOW_FILE=1`.
     pub allow_file: bool,
+    /// Whether the MCP server may open a link-local or cloud metadata address.
+    ///
+    /// The instance metadata service answers on a link-local address, and its
+    /// answer is the instance's credentials, so it is closed by default for
+    /// the same reason `file://` is. This is the explicit opt-in, set by
+    /// `--allow-link-local` or `FLASHBROWSE_ALLOW_LINK_LOCAL=1`.
+    pub allow_link_local: bool,
     /// Root for MCP upload inputs and browser downloads.
     pub mcp_file_root: Option<PathBuf>,
     /// Stealth User-Agent/platform/Client-Hints profile (`host-native` default).

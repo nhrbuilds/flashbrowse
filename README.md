@@ -49,12 +49,16 @@ verifies its archive before it runs anything, and implements the same contract.
 
 flashbrowse is a single Rust binary that drives Chrome over the Chrome DevTools
 Protocol or Firefox over WebDriver BiDi and turns the page's accessibility tree
-into a compressed text view an agent can act on. The current release is v1.12.2,
-published 2026-12-19: five platform archives plus `SHA256SUMS` and
+into a compressed text view an agent can act on. The current release is v1.13.0,
+published 2026-12-20: five platform archives plus `SHA256SUMS` and
 `release-manifest.json` on the
-[release page](https://github.com/nhrbuilds/flashbrowse/releases/tag/v1.12.2).
-It is not published on crates.io, npm or Homebrew, so a release archive, the
-installer or `cargo install --git` is how you get it.
+[release page](https://github.com/nhrbuilds/flashbrowse/releases/tag/v1.13.0).
+
+The CLI and all six crates are published on crates.io at 1.13.0, so
+`cargo install flashbrowse` installs the current release. The npm wrapper
+`@nhrbuilds/flashbrowse` is at 1.6.0 on npm and pins native v1.12.2 until the
+next wrapper publish. There is no Homebrew formula or tap, so on a machine
+without Rust the installer or a release archive is how you get it.
 
 Every claim the project makes has a file behind it, and each of those files
 names the date and the build its numbers came from:
@@ -94,8 +98,9 @@ flashbrowse open https://example.com
 flashbrowse mcp
 ```
 
-Both installers check the archive they downloaded against the release's
-`SHA256SUMS` and refuse a mismatch before anything is installed, and `curl |
+Both installers and `flashbrowse update` check the archive they downloaded
+against the release's `SHA256SUMS` and refuse a mismatch before anything is
+installed on disk, and `curl |
 sh` on Linux also refuses a host older than the glibc the binary needs (see
 below) instead of installing an executable that cannot load.
 
@@ -131,7 +136,8 @@ optional certificate authority file (`--wss-ca-file <path>`, or
 host name; it switches the authentication of the server off, it is named in a
 warning on stderr, and the metrics trail records `tls_insecure: true`.
 
-flashbrowse is not published on crates.io, npm, or Homebrew.
+The supported install paths are the crate, the npm wrapper and the release
+archives. flashbrowse has no Homebrew formula or tap.
 
 See the [official documentation](https://nhrdev.com/flashbrowse/docs) or the repository
 [usage guide](https://github.com/nhrbuilds/flashbrowse/blob/main/docs/usage.md)
@@ -292,6 +298,24 @@ started with `flashbrowse --allow-file mcp`. There is no separate MCP-only
 switch: the policy is one rule everywhere, because an agent that can run a
 shell on the same machine can read the file anyway, and a rule that only
 applies to one surface stops nothing.
+
+## Cloud metadata addresses
+
+A link-local address is what a cloud instance answers its own metadata on:
+`169.254.169.254` returns its temporary credentials to anything that asks, and
+`metadata.google.internal`, `[fe80::1]` and `100.100.100.200` are the same
+service elsewhere. A page an agent is told to read can carry the address, so
+the MCP server refuses it by default and the refusal names the opt-in:
+
+```
+link-local and cloud metadata addresses are closed by default: 'http://169.254.169.254/latest/meta-data/' is one; open it with --allow-link-local or FLASHBROWSE_ALLOW_LINK_LOCAL=1
+```
+
+- `--allow-link-local`, a global flag, and `FLASHBROWSE_ALLOW_LINK_LOCAL=1`,
+  for a private network test that needs the address.
+- The policy is about the ranges that are never a page. RFC1918 addresses and
+  `localhost` stay open: a service on your own network is a real use, and the
+  CLI is not affected, because a person who types the address means it.
 
 ## Build from source
 

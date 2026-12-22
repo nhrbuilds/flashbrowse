@@ -6,9 +6,66 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **A cloud metadata address is refused by the MCP server.** The instance
+  metadata service answers on `169.254.169.254`, and its answer is the
+  instance's temporary credentials: a page an agent is told to read can carry
+  that address, and `browser_open` used to fetch it. The policy refuses the
+  link-local ranges (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
+  v4-mapped spellings), the Alibaba Cloud address `100.100.100.200` and the
+  names the services answer on (`metadata.google.internal`, `metadata.goog`,
+  `instance-data`), on both engines and before a browser is launched. It sits
+  beside the `file://` rule in `flashbrowse_core::url_norm` and has the same
+  kind of opt-in: `--allow-link-local` or `FLASHBROWSE_ALLOW_LINK_LOCAL=1`,
+  the flag winning over the variable. RFC1918 addresses and `localhost` stay
+  reachable, and the CLI is unaffected. `SessionConfig::allow_link_local` is
+  the new field the switch fills in.
+
 ### Changed
 
+- **The token budget's estimate charges what a long letter run costs.** A run
+  of six or more letters that is at least four fifths capitals is charged
+  0.625 token per character when it holds a vowel and 0.9375 when it holds
+  none, instead of the 0.25 a word-shaped run costs: a caps code word measures
+  0.45 token per character and a consonant cluster 0.88, so a page of licence
+  keys, SKUs or base32 ids was under-counted by 15 to 42 percent and could
+  exceed its `auto_outline_tokens` (853 real tokens against a 776 budget, with
+  nothing in the payload saying so). The documented bound changes
+  with it: the published model is never below the real count on every
+  recorded tree under `tests/expected_trees` (`tests/estimator_corpus.rs`, 236
+  trees), and over-counts the dearest of them, a non-Latin script page, by
+  2.25 times. The calibration test's own ceiling is unchanged for prose.
+- **A page that cannot continue says so instead of printing a cursor.** A
+  payload with content left reports `next_page: None` only when no page can
+  carry the next line, and the footer then names the budget that would; a
+  page whose own footer does not fit keeps its cursor and the call that
+  follows answers with the refusal. A cursor past the last line ends the walk
+  with `next_page: None` rather than naming itself, and the "n of m lines"
+  count no longer includes the container lines the page repeats for context.
+
 ### Fixed
+
+- **The pager no longer stalls mid-walk, and a larger budget no longer
+  delivers fewer lines.** When the one coarse block a plan delivered
+  overflowed the footer reserve, the cut popped it, came out empty and
+  answered with the header and `next_page: 1`: a client following the cursor
+  looped forever, and one that stopped at `next_page <= cursor` believed it
+  had the whole tree. On the `iana-example-domains` fixture at a 132-token
+  budget, 33 of 44 lines were reachable by no cursor, and the same tree
+  delivered 4 lines at 60 tokens and none at 70. The cut now retries at a
+  smaller body budget, which makes the plan descend into the section instead
+  of taking it whole, and the largest budget that fits is found by bisection,
+  so the ladder is monotonic. `tests/pager_walk.rs` walks every recorded page
+  at 18 budgets, asserts every page is exactly its slice of the tree, that the
+  slices tile the tree in order, and that a larger budget never delivers
+  fewer lines.
+- **`flashbrowse update` verifies the archive against the release's
+  `SHA256SUMS` before it replaces the executable.** The updater installed
+  whatever bytes the download served, while `install.sh` had always refused an
+  archive it could not verify. A missing `SHA256SUMS`, a file with no entry
+  for the archive, and a digest that does not match all refuse with the
+  expected and actual digests and nothing is installed;
+  `FLASHBROWSE_SKIP_CHECKSUM=1` installs unverified with a warning, the same
+  escape hatch the installer has.
 
 ## [1.13.0] - 2026-12-20
 

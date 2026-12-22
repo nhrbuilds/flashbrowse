@@ -932,36 +932,91 @@ fn render_too_small(
         },
         indent,
     );
-    let header = page_header(title, url, options.format == TreeFormat::Compact);
-    let smallest = plan
-        .line(0)
-        .map(|line| line.units)
-        .unwrap_or(0)
-        .saturating_add(budget::cost_units(&header));
-    let smallest_tokens = usize::try_from(smallest.div_ceil(budget::UNITS_PER_TOKEN))
-        .unwrap_or(usize::MAX)
-        .saturating_add(1);
+    let compact = options.format == TreeFormat::Compact;
+    let header = page_header(title, url, compact);
+    let total_lines = plan.line_count(0, plan.len());
+    let start = options
+        .page
+        .map(|page| plan.node_at_line(page))
+        .unwrap_or(0);
+    let cursor = plan.line_number(start).min(total_lines.max(1));
+    // The exact size of the smallest page that continues from this cursor:
+    // the line itself, the containers above it and the header, measured the
+    // way the caller measures a payload. The footer is part of it.
+    let needed = smallest_page_tokens(&header, nodes, &plan, start, total_lines);
     let mut meta = SnapshotMeta {
         total_nodes: totals.nodes,
         total_chars: totals.chars,
         estimated_tokens: totals.tokens,
         truncated: true,
         truncated_by: Some(BudgetRung::Paged),
-        next_page: Some(1),
+        // No page was delivered, so there is no cursor to follow. A payload
+        // that printed one here is what kept a client paging the same empty
+        // answer forever.
+        next_page: None,
         omitted_nodes: totals.nodes,
         omitted_text_nodes: totals.text,
         omitted_actionable_nodes: totals.actions,
         ..SnapshotMeta::default()
     };
     let mut out = header;
-    let note = format!(
-        "... budget {budget} is below one line of this tree (the header and the first line are {smallest_tokens} tokens); nothing was rendered. Use a budget of at least {smallest_tokens} to start paging.\n"
-    );
+    // The refusal says what to raise the budget to. The long form explains
+    // the arithmetic; a budget too small to carry it gets the short form, so
+    // a caller that receives no content still receives a reason.
+    let long = if total_lines == 0 {
+        format!(
+            "... budget {budget} is below the header of this tree; nothing was rendered. Use a budget of at least {needed} to render it.\n"
+        )
+    } else {
+        format!(
+            "... budget {budget} cannot render line {cursor} of {total_lines}: that line, its context and the header cost {needed} tokens on their own, so nothing was rendered and no page follows. Use a budget of at least {needed} to continue from line {cursor}.\n"
+        )
+    };
+    let short = if total_lines == 0 {
+        format!("... budget {budget} cannot render this tree: the header alone needs {needed} tokens.\n")
+    } else {
+        format!(
+            "... budget {budget} cannot render line {cursor} of {total_lines}: it needs {needed} tokens.\n"
+        )
+    };
     meta.omitted_optional = 0;
-    if budget::estimate_tokens(&note) <= budget {
-        out.push_str(&note);
+    for note in [&long, &short] {
+        if budget::estimate_tokens(&format!("{out}{note}")) <= budget {
+            out.push_str(note);
+            break;
+        }
     }
     RenderedTree { text: out, meta }
+}
+
+/// The body budget of the smallest page that starts at `start`: the first
+/// rendered line at or after that cursor, plus the containers printed above
+/// it. Nodes that render no line cost nothing and are not where a page can
+/// start, so the search for the floor skips them.
+fn smallest_page_units(nodes: &[SemanticNode], plan: &LinePlan, start: usize) -> u64 {
+    let Some(at) = plan.next_rendered(start) else {
+        return 0;
+    };
+    let line = plan.line(at).map(|line| line.units).unwrap_or(0);
+    line.saturating_add(budget::context_units(nodes, plan, at))
+}
+
+/// The measured size, in tokens, of the smallest page that continues from
+/// `start`. It is the budget a caller has to raise to before the rest of the
+/// tree becomes reachable, so a refusal can name a number that works.
+fn smallest_page_tokens(
+    header: &str,
+    nodes: &[SemanticNode],
+    plan: &LinePlan,
+    start: usize,
+    total_lines: usize,
+) -> usize {
+    match budget::plan_page(nodes, plan, start, smallest_page_units(nodes, plan, start)) {
+        Some(page) => budget::estimate_tokens(
+            &assemble_page(header, plan, &page, nodes, start, total_lines, None).text,
+        ),
+        None => budget::estimate_tokens(header).saturating_add(1),
+    }
 }
 
 /// The compact spelling of a scoped render.
@@ -990,6 +1045,16 @@ fn rung_result(mut rendered: RenderedTree, totals: TreeTotals, rung: BudgetRung)
 const PAGE_FOOTER_UNITS: u64 = 1_600;
 
 /// Rung 3: cut one page, or `None` when not a single line fits.
+///
+/// The page has to fit the ceiling in its measured size, and the plan's
+/// granularity is coarser than the ceiling when it takes a section whole: the
+/// page then overruns its own footer and there is no subtree left to give
+/// back. Giving up there is what made the pager stop mid-walk with
+/// `next_page` pointing at itself. So the cut is retried at a smaller body
+/// budget, which is what makes the plan descend into the section instead of
+/// taking it whole, and the largest budget that fits is found by bisection.
+/// A larger ceiling then always buys at least the lines a smaller one did,
+/// which is the monotonicity a caller paging a tree relies on.
 #[allow(clippy::too_many_arguments)]
 fn render_page_inner(
     title: &str,
@@ -1035,47 +1100,152 @@ fn render_page_inner(
         .saturating_sub(budget::cost_units(&header))
         .saturating_sub(reserve);
 
-    let mut page = budget::plan_page(nodes, &plan, start, body_budget)?;
-    loop {
-        let rendered = assemble_page(&header, &plan, &page, nodes, start, total_lines);
-        if let Some(limit) = budget {
-            if budget::estimate_tokens(&rendered.text) > limit {
-                // The footer was longer than the reserve: give the last
-                // subtree back and measure again. A page that fits nothing is
-                // the outline's job.
-                page.blocks.pop()?;
-                page.body_end = page
-                    .blocks
-                    .last()
-                    .map(|first| plan.subtree_end(*first))
-                    .unwrap_or(page.body_start);
-                if page.body_start >= page.body_end {
-                    return None;
-                }
-                page.next = Some(page.body_end);
-                continue;
-            }
-        }
-        let mut meta = SnapshotMeta {
+    // The most a body can spend: the ceiling less the header. A page whose
+    // next line fits here can be rendered by the call that follows even when
+    // it does not fit the reserved budget this cut starts from.
+    let upper = ceiling
+        .unwrap_or(u64::MAX)
+        .saturating_sub(budget::cost_units(&header));
+
+    if plan.line_number(start) > total_lines {
+        // The cursor is past the last line. Nothing is left to deliver, and
+        // there is no cursor to follow: a payload that printed one here would
+        // send a client round the same page forever.
+        let cursor = options.page.unwrap_or(1);
+        let meta = SnapshotMeta {
             total_nodes: totals.nodes,
             total_chars: totals.chars,
             estimated_tokens: totals.tokens,
-            truncated_by: Some(BudgetRung::Paged),
-            next_page: page.next.map(|next| plan.line_number(next)),
             ..SnapshotMeta::default()
         };
-        meta.omitted_nodes = totals.nodes.saturating_sub(rendered.lines);
-        meta.omitted_text_nodes = totals.text.saturating_sub(rendered.text_lines);
-        meta.omitted_actionable_nodes = totals.actions.saturating_sub(rendered.actions);
-        meta.truncated = meta.omitted_nodes > 0;
-        if geometry.is_some() {
-            meta.geometry_nodes = rendered.actions;
-        }
+        let text = format!(
+            "{header}... paged: page {cursor} is past the last line ({total_lines}); nothing was rendered.\n"
+        );
+        return Some(RenderedTree { text, meta });
+    }
 
-        return Some(RenderedTree {
-            text: rendered.text,
-            meta,
-        });
+    // The cut for one body budget, assembled the way the caller reads it.
+    //
+    // A page whose next line cannot be cut at this ceiling ends the walk for
+    // a reason, and the payload says so instead of leaving `next_page` absent:
+    // absent is how a client reads "the tree is finished". The sentence is
+    // part of the page as measured, so it never pushes a payload over its
+    // ceiling; when even the sentence does not fit, the page keeps its cursor
+    // and the call that follows answers with the refusal that names the
+    // budget the rest of the tree needs.
+    let cut = |units: u64, limit: Option<usize>| -> Option<(budget::PagePlan, AssembledPage)> {
+        let page = budget::plan_page(nodes, &plan, start, units)?;
+        if let Some(next) = page.next {
+            if budget::plan_page(nodes, &plan, next, upper).is_none() {
+                let needed = smallest_page_tokens(&header, nodes, &plan, next, total_lines);
+                let reason = format!(
+                    "no further page fits: the next line needs a budget of at least {needed} tokens"
+                );
+                let mut terminal = page.clone();
+                terminal.next = None;
+                let rendered = assemble_page(
+                    &header,
+                    &plan,
+                    &terminal,
+                    nodes,
+                    start,
+                    total_lines,
+                    Some(&reason),
+                );
+                let fits =
+                    limit.is_none_or(|limit| budget::estimate_tokens(&rendered.text) <= limit);
+                if fits {
+                    return Some((terminal, rendered));
+                }
+            }
+        }
+        let rendered = assemble_page(&header, &plan, &page, nodes, start, total_lines, None);
+        Some((page, rendered))
+    };
+    let Some(limit) = budget else {
+        let (page, rendered) = cut(u64::MAX, None)?;
+        return Some(page_result(
+            &plan,
+            page,
+            rendered,
+            totals,
+            geometry.is_some(),
+        ));
+    };
+    // The largest body budget whose page fits the ceiling. Above the cost of
+    // the first line at this cursor, `cut` always delivers a page and its
+    // coverage only grows with the budget, so a budget that does not fit
+    // bounds the ones above it and bisection finds the best cut in a
+    // logarithmic number of measurements. Below that floor `cut` delivers
+    // nothing, which is why the search starts there instead of at zero.
+    //
+    // The ceiling itself, not the reserved body budget, is the last resort: a
+    // page whose single line is longer than the reserve can still fit, and
+    // refusing it would leave a line reachable at a budget that can pay for
+    // it.
+    let floor_units = smallest_page_units(nodes, &plan, start);
+    let fits = |units: u64| -> Option<(budget::PagePlan, AssembledPage)> {
+        cut(units, Some(limit))
+            .filter(|(_, rendered)| budget::estimate_tokens(&rendered.text) <= limit)
+    };
+    let mut best = (floor_units <= upper)
+        .then(|| fits(body_budget.min(upper).max(floor_units)))
+        .flatten();
+    if best.is_none() && floor_units <= upper {
+        // The smallest page is the one that has to fit when nothing else
+        // does: if it does not, no budget renders a line here.
+        if let Some(smallest) = fits(floor_units) {
+            let mut low = floor_units;
+            let mut high = body_budget.min(upper).max(floor_units);
+            best = Some(smallest);
+            while low.saturating_add(1) < high {
+                let mid = low.saturating_add(high) / 2;
+                match fits(mid) {
+                    Some(candidate) => {
+                        low = mid;
+                        best = Some(candidate);
+                    }
+                    None => high = mid,
+                }
+            }
+        }
+    }
+    let (page, rendered) = best?;
+    Some(page_result(
+        &plan,
+        page,
+        rendered,
+        totals,
+        geometry.is_some(),
+    ))
+}
+
+/// The payload for one assembled page, with what it left out.
+fn page_result(
+    plan: &LinePlan,
+    page: budget::PagePlan,
+    rendered: AssembledPage,
+    totals: &TreeTotals,
+    geometry: bool,
+) -> RenderedTree {
+    let mut meta = SnapshotMeta {
+        total_nodes: totals.nodes,
+        total_chars: totals.chars,
+        estimated_tokens: totals.tokens,
+        truncated_by: Some(BudgetRung::Paged),
+        next_page: page.next.map(|next| plan.line_number(next)),
+        ..SnapshotMeta::default()
+    };
+    meta.omitted_nodes = totals.nodes.saturating_sub(rendered.lines);
+    meta.omitted_text_nodes = totals.text.saturating_sub(rendered.text_lines);
+    meta.omitted_actionable_nodes = totals.actions.saturating_sub(rendered.actions);
+    meta.truncated = meta.omitted_nodes > 0;
+    if geometry {
+        meta.geometry_nodes = rendered.actions;
+    }
+    RenderedTree {
+        text: rendered.text,
+        meta,
     }
 }
 
@@ -1107,6 +1277,7 @@ fn assemble_page(
     nodes: &[SemanticNode],
     start: usize,
     total_lines: usize,
+    stop: Option<&str>,
 ) -> AssembledPage {
     let mut out = String::from(header);
     let mut assembled = AssembledPage {
@@ -1118,6 +1289,12 @@ fn assemble_page(
     for (index, line) in budget::page_lines(plan, page) {
         out.push_str(line);
         out.push('\n');
+        if index < page.body_start {
+            // The containers above the body keep the page readable, but they
+            // belong to an earlier page: counting them as delivered would
+            // make "n of m lines from line f" name a range it did not show.
+            continue;
+        }
         assembled.lines = assembled.lines.saturating_add(1);
         if let Some(node) = nodes.get(index) {
             assembled.text_lines = assembled
@@ -1141,10 +1318,11 @@ fn assemble_page(
         // continuation is named in lines. `--section` still reads a region the
         // outline named; the two mechanisms answer different questions.
         let first_line = plan.line_number(page.body_start);
-        let next = page
-            .next
-            .map(|next| format!("; continue with page={}", plan.line_number(next)))
-            .unwrap_or_default();
+        let next = match (stop, page.next) {
+            (Some(reason), _) => format!("; {reason}"),
+            (None, Some(next)) => format!("; continue with page={}", plan.line_number(next)),
+            (None, None) => String::new(),
+        };
         out.push_str(&format!(
             "... paged: {} of {} lines from line {first_line}{next}.\n",
             assembled.lines, total_lines
@@ -1840,8 +2018,9 @@ mod tests {
         assert_eq!(full.meta.truncated_by, None);
         // One token cannot hold a header, let alone a line of the tree. The
         // answer used to be the outline, which was bigger than the budget;
-        // it is the header and a note now, and `next_page` says the tree is
-        // still there to read.
+        // it is the header now, and since no page was rendered there is no
+        // cursor to follow: a payload that printed one here sent a client
+        // round the same empty answer forever.
         let floor = super::render_nested_with_options(
             "T",
             "u",
@@ -1858,7 +2037,7 @@ mod tests {
             floor.meta.truncated_by,
             Some(crate::tree::snapshot::BudgetRung::Paged)
         );
-        assert_eq!(floor.meta.next_page, Some(1));
+        assert_eq!(floor.meta.next_page, None);
         assert_eq!(floor.meta.omitted_nodes, floor.meta.total_nodes);
         assert_eq!(
             floor.text, "Title: T\nURL: u\n---\n",
@@ -1910,12 +2089,34 @@ mod tests {
         assert_eq!(rung.meta.omitted_nodes, 0);
         assert!(!rung.meta.outline);
         // A budget below the compact tree pages, and names where to continue.
+        // A page carries a header and a footer of its own, so the rung is only
+        // reachable on a tree big enough to pay for them twice: this one is
+        // tiled to get there.
+        let mut big: Vec<crate::tree::node::SemanticNode> = Vec::new();
+        for copy in 0..10u32 {
+            for node in &nodes {
+                let mut node = node.clone();
+                node.action_id = node.action_id.map(|id| id + copy * 10);
+                big.push(node);
+            }
+        }
+        let big_compact = super::render_nested_with_options(
+            "T",
+            "u",
+            &big,
+            &crate::tree::snapshot::SnapshotOptions {
+                format: crate::tree::snapshot::TreeFormat::Compact,
+                ..Default::default()
+            },
+            None,
+        );
+        let big_compact_tokens = crate::tree::budget::estimate_tokens(&big_compact.text);
         let page = super::render_nested_with_options(
             "T",
             "u",
-            &nodes,
+            &big,
             &crate::tree::snapshot::SnapshotOptions {
-                auto_outline_tokens: Some(compact_tokens / 2),
+                auto_outline_tokens: Some(big_compact_tokens / 2),
                 ..Default::default()
             },
             None,

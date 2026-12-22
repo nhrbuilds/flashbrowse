@@ -1,9 +1,10 @@
 # Plans
 
 Two plans exist for where flashbrowse goes next: adaptability and distribution,
-and the launch of v1.12. Both are plans and not commitments. No release beyond
-v1.12.2 has been decided, no date is attached to either plan, and the order below
-is the order the work is expected in rather than a schedule.
+and the launch of v1.12. Both are plans and not commitments; what has shipped
+since is marked in place. v1.13.0 is the current release, no date is attached to
+either plan, and the order below is the order the work is expected in rather
+than a schedule.
 
 The near-term maintenance list for the tool itself is the Roadmap section of the
 [README](../README.md#roadmap), and it stays there.
@@ -17,11 +18,9 @@ user can `cargo add` the parts worth reusing.
 What exists today: one Rust core with three surfaces (the CLI, the library and
 `flashbrowse mcp` over stdio), one wrapper that already proves the cheap pattern
 (`@nhrbuilds/flashbrowse` ships the per-platform binary as a dependency and
-speaks MCP over stdio, so it needed no ABI work), and six crates that are not
-published anywhere. The MCP server tops out at revision `2025-06-18`
-(`crates/flashbrowse-mcp/src/protocol.rs`), and every inter-crate dependency is a
-path dependency with no version requirement, which is what stops a publish
-(`crates/*/Cargo.toml`).
+speaks MCP over stdio, so it needed no ABI work), and six crates that have been
+published on crates.io since v1.13.0. The MCP server tops out at revision
+`2025-06-18` (`crates/flashbrowse-mcp/src/protocol.rs`).
 
 ### Wave 1: protocol currency and an HTTP transport
 
@@ -57,7 +56,7 @@ and a single `pins/native.json`. One pin file means all four always ship the sam
 native release, and one CI gate can check it, which closes by construction the
 handshake gap that a daily drift check closes for JavaScript.
 
-### Wave 3: crates on crates.io, after a public-surface pass
+### Wave 3: crates on crates.io, after a public-surface pass (shipped in v1.13.0)
 
 Publish all six crates, the compressor included. The reason is distribution
 rather than exposure: `cargo install flashbrowse` becomes an install path beside
@@ -77,9 +76,10 @@ The plan proposes 1.13.0 as the first published version, from a tagged release s
 that the crate source and the git tag agree, and publishes in dependency order:
 `flashbrowse-tls`, then the two drivers, then `flashbrowse-core`, then
 `flashbrowse-mcp`, then the CLI package published as `flashbrowse` so that
-`cargo install flashbrowse` is the discoverable command. That release has not
-been decided; the version number is what the plan would need, not an
-announcement.
+`cargo install flashbrowse` is the discoverable command. That release is v1.13.0
+and all six crates are live at it. Two gaps remain: no CI job enforces the
+declared `rust-version = "1.98"`, and the option structs stay literal
+constructible, so adding a field to one is a breaking change.
 
 ## Launch work
 

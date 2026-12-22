@@ -352,6 +352,16 @@ struct Cli {
     #[arg(long, global = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     allow_file: Option<bool>,
 
+    /// Open a link-local or cloud metadata address from the MCP server.
+    ///
+    /// The instance metadata service answers on a link-local address, and its
+    /// answer is the instance's credentials, so it is closed by default: an
+    /// agent that reads a hostile page can be told to open it. This flag is
+    /// the explicit opt-in, and it is the same switch the library reads. Env
+    /// `FLASHBROWSE_ALLOW_LINK_LOCAL=1` does the same.
+    #[arg(long, global = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    allow_link_local: Option<bool>,
+
     /// Enable debug logging to stderr.
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -655,6 +665,12 @@ fn build_session_config(
             // `--allow-file=false` keeps local files closed even when
             // `FLASHBROWSE_ALLOW_FILE=1` is set.
             allow_file: flashbrowse_core::url_norm::file_urls_allowed(cli.allow_file),
+            // The same precedence as `--allow-file`: the flag wins over the
+            // environment variable, so `--allow-link-local=false` keeps the
+            // metadata service closed even when the variable opens it.
+            allow_link_local: flashbrowse_core::url_norm::link_local_urls_allowed(
+                cli.allow_link_local,
+            ),
             ..Default::default()
         },
         firefox_path: cli.firefox_path.clone(),

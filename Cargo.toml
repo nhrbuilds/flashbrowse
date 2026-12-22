@@ -50,6 +50,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 which = "7.0"
+# The digest of a release archive, checked before `flashbrowse update`
+# replaces the running executable. `ring` is already in the graph through
+# rustls, so this adds no crate to the tree.
+ring = "0.17"
 dashmap = "6.1"
 async-trait = "0.1"
 url = "2.5"

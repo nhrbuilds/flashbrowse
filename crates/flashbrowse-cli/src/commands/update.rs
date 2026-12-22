@@ -411,6 +411,114 @@ fn extract_binary(
     }
 }
 
+/// The lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut out = String::with_capacity(digest.as_ref().len().saturating_mul(2));
+    for byte in digest.as_ref() {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// The digest a `SHA256SUMS` file publishes for the asset `name`.
+///
+/// The file is the one `release.yml` writes and `install.sh` reads: one line
+/// per asset, `<hex>  <name>`, with the `*` some `sha256sum` builds put before
+/// a binary name. A name that is not in the file returns `None`, which is how
+/// the caller tells "this release does not cover the archive" from "the
+/// archive is wrong".
+pub fn digest_for_asset(sums: &str, name: &str) -> Option<String> {
+    for line in sums.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let Some(digest) = fields.next() else {
+            continue;
+        };
+        let Some(listed) = fields.next() else {
+            continue;
+        };
+        let listed = listed
+            .strip_prefix('*')
+            .unwrap_or(listed)
+            .trim_start_matches("./");
+        if listed == name && digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Check one downloaded archive against the release's `SHA256SUMS`.
+///
+/// The installer has always refused an archive it cannot verify; an updater
+/// that replaced the running executable on whatever bytes arrived was the
+/// wider hole, because the digest is the one thing that catches a substituted
+/// or truncated download. `Ok` carries the digest it matched.
+pub fn verify_archive(archive: &[u8], sums: &str, name: &str) -> anyhow::Result<String> {
+    let Some(expected) = digest_for_asset(sums, name) else {
+        anyhow::bail!(
+            "SHA256SUMS has no entry for {name}; refusing to install an archive it does not cover"
+        );
+    };
+    let actual = sha256_hex(archive);
+    if actual != expected {
+        anyhow::bail!(
+            "SHA-256 mismatch for {name}: expected {expected}, got {actual}; nothing was installed"
+        );
+    }
+    Ok(expected)
+}
+
+/// Fetch `SHA256SUMS` for the release.
+///
+/// The asset list of the API answer names it; the redirect path does not list
+/// assets, so the URL is built from the tag the same way the archive's is.
+async fn fetch_sums(info: &ReleaseInfo) -> anyhow::Result<String> {
+    let url = info
+        .assets
+        .iter()
+        .find(|asset| asset.name == "SHA256SUMS")
+        .map(|asset| asset.download_url.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "https://github.com/nhrbuilds/flashbrowse/releases/download/{}/SHA256SUMS",
+                info.tag
+            )
+        });
+    let client = build_http_client().map_err(|e| anyhow::anyhow!(e))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .context("failed to download SHA256SUMS")?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        anyhow::bail!(
+            "release {} publishes no SHA256SUMS, so the archive cannot be verified; nothing was installed. Pin a release that publishes one, or set FLASHBROWSE_SKIP_CHECKSUM=1 to install it unverified",
+            info.tag
+        );
+    }
+    resp.error_for_status()
+        .context("SHA256SUMS download returned an error")?
+        .text()
+        .await
+        .context("failed to read SHA256SUMS")
+}
+
+/// Whether the update may install an archive it cannot verify.
+///
+/// The same switch `install.sh` uses, with the same warning: a tag published
+/// before the release workflow wrote checksums can be installed by hand, and
+/// nothing else can.
+fn skip_checksum() -> bool {
+    std::env::var("FLASHBROWSE_SKIP_CHECKSUM")
+        .map(|value| value.trim() == "1")
+        .unwrap_or(false)
+}
+
 /// Atomically replace `target` on disk with `new_bytes`.
 pub fn replace_binary_at(target: &Path, new_bytes: &[u8]) -> anyhow::Result<()> {
     let parent = target
@@ -521,6 +629,19 @@ async fn install_update(info: &ReleaseInfo, current: &str) -> anyhow::Result<()>
         .await
         .context("failed to read release archive")?;
 
+    // The digest comes from the same release over the same TLS connection, so
+    // it catches a truncated or substituted download. It is not a signature:
+    // a compromised release account could publish both files. That is why the
+    // installer and the updater have to agree on requiring it.
+    if skip_checksum() {
+        crate::write_stderr(format_args!(
+            "warning: FLASHBROWSE_SKIP_CHECKSUM=1: installing {archive_name} without verifying it"
+        ));
+    } else {
+        let sums = fetch_sums(info).await?;
+        verify_archive(&archive_bytes, &sums, archive_name)?;
+    }
+
     let binary_bytes = extract_binary(archive_name, &archive_bytes, binary_name)?;
     let exe_path = std::env::current_exe().context("failed to locate current executable")?;
     replace_binary_at(&exe_path, &binary_bytes)?;
@@ -578,7 +699,8 @@ mod tests {
     use std::io::Write;
 
     use super::{
-        extract_from_tar_gz, extract_from_zip, is_newer, platform_asset, replace_binary_at, Channel,
+        digest_for_asset, extract_from_tar_gz, extract_from_zip, is_newer, platform_asset,
+        replace_binary_at, sha256_hex, verify_archive, Channel,
     };
 
     #[test]
@@ -739,5 +861,84 @@ mod tests {
         assert!(is_newer("1.0.2-rc.10", "1.0.2-rc.9"));
         assert!(is_newer("1.0.2-rc.1.1", "1.0.2-rc.1"));
         assert!(is_newer("1.0.2-rc", "1.0.2-beta"));
+    }
+
+    /// The SHA-256 of a known input, so a digest implementation that is wrong
+    /// in a way both sides share still fails here.
+    #[test]
+    fn the_digest_is_the_published_one() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_sums_file_is_read_the_way_the_installer_reads_it() {
+        let sums = "\n# a comment\n\
+                    c634f7026900e95b6fb1ad406de0480750428c9038cf2b0e7a0292309494df32  flashbrowse-linux-x86_64.tar.gz\n\
+                    213d7e9bf5f5c59487222b383dd141b95368df97b21d2440f7b888b79aa324db *flashbrowse-macos-x86_64.tar.gz\n";
+        assert_eq!(
+            digest_for_asset(sums, "flashbrowse-linux-x86_64.tar.gz").unwrap(),
+            "c634f7026900e95b6fb1ad406de0480750428c9038cf2b0e7a0292309494df32"
+        );
+        assert_eq!(
+            digest_for_asset(sums, "flashbrowse-macos-x86_64.tar.gz").unwrap(),
+            "213d7e9bf5f5c59487222b383dd141b95368df97b21d2440f7b888b79aa324db"
+        );
+        assert!(digest_for_asset(sums, "flashbrowse-windows-x86_64.zip").is_none());
+    }
+
+    #[test]
+    fn an_archive_that_matches_its_published_digest_is_accepted() {
+        let archive = b"a release archive";
+        let digest = sha256_hex(archive);
+        let sums = format!("{digest}  flashbrowse-linux-x86_64.tar.gz\n");
+        assert_eq!(
+            verify_archive(archive, &sums, "flashbrowse-linux-x86_64.tar.gz").unwrap(),
+            digest
+        );
+        // The digest is case-insensitive on the published side, because some
+        // tools write it uppercase.
+        let upper = format!(
+            "{}  flashbrowse-linux-x86_64.tar.gz\n",
+            digest.to_uppercase()
+        );
+        assert!(verify_archive(archive, &upper, "flashbrowse-linux-x86_64.tar.gz").is_ok());
+    }
+
+    #[test]
+    fn a_substituted_archive_is_refused_with_both_digests() {
+        let published = sha256_hex(b"the real archive");
+        let sums = format!("{published}  flashbrowse-linux-x86_64.tar.gz\n");
+        let error = verify_archive(b"another archive", &sums, "flashbrowse-linux-x86_64.tar.gz")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("SHA-256 mismatch"), "{error}");
+        assert!(
+            error.contains(&published),
+            "the expected digest is missing: {error}"
+        );
+        assert!(
+            error.contains(&sha256_hex(b"another archive")),
+            "the actual digest is missing: {error}"
+        );
+        assert!(error.contains("nothing was installed"), "{error}");
+    }
+
+    #[test]
+    fn an_archive_a_sums_file_does_not_cover_is_refused() {
+        let sums = format!(
+            "{}  flashbrowse-linux-aarch64.tar.gz\n",
+            sha256_hex(b"another platform")
+        );
+        let error = verify_archive(b"the archive", &sums, "flashbrowse-linux-x86_64.tar.gz")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no entry"), "{error}");
     }
 }

@@ -73,6 +73,12 @@ is public.
 - [ ] Update README benchmark claims only when the supporting per-engine
       reports and host/browser details are retained.
 - [ ] Bump `workspace.package.version` in `Cargo.toml` and `CHANGELOG.md` with date + highlights
+- [ ] Grep the release-facing prose for the previous version, so the README
+      and the release index cannot stay a release behind:
+      `rg -n 'vX.Y.Z' README.md docs/` (and check the npm version it names)
+      must return only the rows and history that really belong there.
+- [ ] Add the new release's row to `docs/releases.md` and update its current
+      release line, once the tag and the crates are public.
 - [ ] Confirm the `## [X.Y.Z]` section of `CHANGELOG.md` is not empty:
       `release.yml` extracts that section as the release body and fails the
       publish job when the body is empty (`test -s RELEASE_BODY.md`).

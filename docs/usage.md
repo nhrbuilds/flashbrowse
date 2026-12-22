@@ -33,7 +33,7 @@ Global flags: `--engine chrome|firefox`, `--chrome-path <p>`,
 `--firefox-path <p>`, `--chrome-variant shell|full`, `--text-only`,
 `--full-render`, `--resource-policy agent-default|text-only|full-render`,
 `--stealth-profile host-native|windows`, `--no-sandbox`, `--allow-file`,
-`--verbose`, `--log-format text|json`.
+`--allow-link-local`, `--verbose`, `--log-format text|json`.
 
 `open` launches a fresh browser on every call, so `--session-id` only keeps that
 browser alive for later `act` calls; it does not make a second `open` reuse it.
@@ -1153,6 +1153,27 @@ flashbrowse: local files are closed by default: 'file:///tmp/page.html' is a fil
 
 The opt-in is per invocation. A session file does not carry it, so a stored
 session that is reopened without `--allow-file` refuses a local file again.
+
+## Link-local and cloud metadata addresses
+
+The instance metadata service of a cloud host answers on a link-local address:
+`169.254.169.254` returns the instance's temporary credentials, and
+`metadata.google.internal`, `[fe80::1]`, `[fd00:ec2::254]` and
+`100.100.100.200` are the same service on other providers. A page can carry
+one of those addresses, so MCP `browser_open` refuses them by default, before a
+browser is launched, on both engines. The policy lives in
+`flashbrowse_core::url_norm::check_link_local_url`, beside the `file://` rule,
+so it is one rule with one switch.
+
+```text
+flashbrowse --allow-link-local mcp
+```
+
+`FLASHBROWSE_ALLOW_LINK_LOCAL=1` does the same for a shell that cannot pass
+flags, and the flag wins over the variable. RFC1918 addresses (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`) and `localhost` stay reachable, and the CLI
+is not affected: a person who types a metadata address means it, while an
+agent reading a hostile page does not.
 
 ## `flashbrowse doctor`
 
