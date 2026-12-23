@@ -468,6 +468,25 @@ fn dispatch_emits_events_without_id() {
     assert_eq!(ev["requestId"], "x");
 }
 
+#[test]
+fn the_depth_limit_is_the_number_the_bidi_transport_uses() {
+    // Both transports accept the same nesting depth, so a frame one engine
+    // accepts is not refused by the other. The matching test lives in
+    // flashbrowse-bidi.
+    let nested = |depth: usize| (0..depth).fold(Value::Null, |v, _| Value::Array(vec![v]));
+    // The scalar at the bottom of the chain counts as the last level, so
+    // MAX_JSON_DEPTH - 1 arrays are the deepest value that passes.
+    assert!(
+        validate_json_depth(&nested(MAX_JSON_DEPTH - 1)).is_ok(),
+        "{} levels are accepted",
+        MAX_JSON_DEPTH - 1
+    );
+    assert!(
+        validate_json_depth(&nested(MAX_JSON_DEPTH)).is_err(),
+        "one level past the limit is refused"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn pipe_rejects_an_oversize_frame_without_a_delimiter() {
