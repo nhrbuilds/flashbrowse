@@ -2,7 +2,7 @@
 
 All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [1.14.0] - 2026-12-23
 
 ### Added
 
@@ -19,7 +19,6 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   the flag winning over the variable. RFC1918 addresses and `localhost` stay
   reachable, and the CLI is unaffected. `SessionConfig::allow_link_local` is
   the new field the switch fills in.
-
 - **An action on a tree that moved is refused instead of landing on a
   neighbour.** `open` prints action ids that a later `act` re-derives from the
   live page in another process, and the numbers are positional: a page that
@@ -47,6 +46,14 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **Two public-surface changes, named plainly.** `SessionConfig` gains
+  `allow_link_local: bool`, false by default. `SessionConfig` is not
+  `#[non_exhaustive]`, so a caller that builds it as a literal without
+  `..Default::default()` must add the field; every caller in this workspace
+  goes through the default. `CoreError` gains `ActionTreeMoved { detail }`,
+  the typed refusal described above. `CoreError` is `#[non_exhaustive]`, so a
+  caller that matches it keeps compiling; one that matches every variant with
+  no wildcard must handle the new one.
 - **The token budget's estimate charges what a long letter run costs.** A run
   of six or more letters that is at least four fifths capitals is charged
   0.625 token per character when it holds a vowel and 0.9375 when it holds
@@ -54,11 +61,11 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   0.45 token per character and a consonant cluster 0.88, so a page of licence
   keys, SKUs or base32 ids was under-counted by 15 to 42 percent and could
   exceed its `auto_outline_tokens` (853 real tokens against a 776 budget, with
-  nothing in the payload saying so). The documented bound changes
-  with it: the published model is never below the real count on every
-  recorded tree under `tests/expected_trees` (`tests/estimator_corpus.rs`, 236
-  trees), and over-counts the dearest of them, a non-Latin script page, by
-  2.25 times. The calibration test's own ceiling is unchanged for prose.
+  nothing in the payload saying so). The documented bound changes with it: the
+  published model is never below the real count on every recorded tree under
+  `tests/expected_trees` (`tests/estimator_corpus.rs`, 236 trees), and
+  over-counts the dearest of them, a non-Latin script page, by 2.25 times. The
+  calibration test's own ceiling is unchanged for prose.
 - **A page that cannot continue says so instead of printing a cursor.** A
   payload with content left reports `next_page: None` only when no page can
   carry the next line, and the footer then names the budget that would; a
@@ -66,6 +73,21 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   follows answers with the refusal. A cursor past the last line ends the walk
   with `next_page: None` rather than naming itself, and the "n of m lines"
   count no longer includes the container lines the page repeats for context.
+- **The declared minimum Rust is enforced, and a release tag is gated on green
+  CI.** `rust-version = "1.98"` was a promise no job checked, and the release
+  workflow published on any `v*` tag whether or not the commit had passed
+  anything. A CI job now reads the number out of `Cargo.toml`, installs
+  exactly that toolchain and runs
+  `cargo check --workspace --all-targets --locked`, and the release workflow
+  gains a gate that refuses a tag whose commit is not on `main` or has no
+  successful CI run, before it builds an asset.
+- **The Windows handle wrapper is pinned and its reason is written down.** The
+  launchers clear the inherit flag on the parent's standard handles so the
+  browser cannot keep the parent's output pipe open, and the one Win32 call
+  that does it is unsafe code that both launcher crates forbid, so the safe
+  wrapper stays rather than being replaced. It is pinned to `=0.1.1` and the
+  manifests say why: the crate declares the workspace minimum, and an exact
+  pin means a later version cannot raise that floor without a deliberate edit.
 
 ### Fixed
 
@@ -91,15 +113,31 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   expected and actual digests and nothing is installed;
   `FLASHBROWSE_SKIP_CHECKSUM=1` installs unverified with a warning, the same
   escape hatch the installer has.
-- **A credentialed URL no longer reaches a navigation error, a log line or the
-  metrics trail.** The stale refusal kept the URL as it was requested, two
-  tracing lines printed it, and the settle evidence and the no-content
-  refusal printed the URL the browser was showing, so
-  `open https://user:secret@host/page` against a server that answers `204`
-  put the password into the model's context and into stderr. All of them go
-  through the tested redaction helper now: the userinfo and a token-shaped
-  query value are removed, the host and the path stay. The stale refusal was
-  also repeating its own opening sentence; it says it once.
+- **A credentialed URL no longer reaches a navigation error or a log line.**
+  The stale refusal kept the URL as it was requested, two tracing lines
+  printed it, and the settle evidence and the no-content refusal printed the
+  URL the browser was showing, so `open https://user:secret@host/page`
+  against a server that answers `204` put the password into the model's
+  context and into stderr. Every one of those goes through the tested
+  redaction helper now: the userinfo and a token-shaped query value are
+  removed, the host and the path stay. The credential-name list also covers
+  the vendor spellings `access_key`, `key_id`, `api_secret` and `sigv4_id`,
+  which were neither redacted nor refused before. The stale refusal was also
+  repeating its own opening sentence; it says it once.
+- **The lock no longer pins two yanked crate versions.** `serde 1.0.229` and
+  `pin-project-lite 0.2.17` had both been withdrawn upstream (2026-07-18 and
+  2026-02-27, and the next `pin-project-lite`, 0.2.18, with it), so every CI
+  leg and every release archive was built against versions a fresh resolution
+  would not pick: serde and serde_core move to 1.0.230 and pin-project-lite to
+  0.2.19, which is what a user installing from crates.io already got.
+- **The README and the release docs say what is actually published.** They
+  claimed the current release was v1.12.2 and that nothing was on crates.io
+  while the release page and all six crates were at 1.13.0,
+  `docs/releases.md` had no v1.13.0 row, and `docs/limitations.md` and
+  `docs/plans.md` repeated the stale claims. All four are corrected, the npm
+  wrapper's lag behind the native release is stated, and `RELEASE.md` gains a
+  checklist step that greps the docs for the previous version so the prose
+  cannot fall behind again.
 - **The CDP launcher steps around a colliding profile directory instead of
   deleting or adopting it.** The candidate name is predictable, so a
   directory or symlink that already sat at that path was removed (deleting
@@ -113,12 +151,9 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   killed. The exit status is reaped first, and a reaped child skips the tree
   kill.
 - **The two transports read JSON frames at the same nesting depth.** CDP used
-  120 and WebDriver BiDi 128, and the check for one engine accepted a frame
-  the other refused. Both use the same named limit.
-- **A credential under a vendor name is redacted.** `access_key`, `key_id`,
-  `api_secret` and `sigv4_id` were neither recognized nor redacted, so a
-  presigned URL under those names kept its value in a refusal or in the
-  metrics trail. The credential-name list covers them.
+  120 and WebDriver BiDi 128, so the check for one engine accepted a frame the
+  other refused. Both use the same named limit, and a test in each crate pins
+  it.
 
 ## [1.13.0] - 2026-12-20
 
