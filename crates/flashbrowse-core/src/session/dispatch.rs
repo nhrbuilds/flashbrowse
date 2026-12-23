@@ -967,6 +967,19 @@ impl EngineSession {
         }
     }
 
+    /// Disarm the stale-id check the next rebuild would run.
+    ///
+    /// An action that names no element (a key press, a scroll at the viewport
+    /// centre) cannot land on the wrong one, so a page that moved under the
+    /// numbers is not a reason to refuse it. Every action that does name an
+    /// id keeps the check.
+    pub fn skip_action_id_check(&mut self) {
+        match &mut self.backend {
+            SessionBackend::Cdp(s) => s.skip_action_id_check(),
+            SessionBackend::Bidi(s) => s.skip_action_id_check(),
+        }
+    }
+
     pub async fn click(&mut self, action_id: u32) -> Result<String, CoreError> {
         self.capture_target_identity();
         let tree = match &mut self.backend {

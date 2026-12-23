@@ -81,6 +81,22 @@ enum ActionRequest {
     Upload(PathBuf),
 }
 
+impl ActionRequest {
+    /// Whether this action resolves an action id.
+    ///
+    /// A key press names no element, and a scroll names one only when it is
+    /// given an id (id 0 scrolls the viewport centre). For those, the ids the
+    /// earlier `open` printed are not what the action acts on, so a page that
+    /// moved under the numbers is not a reason to refuse the action.
+    fn targets_an_element(&self, action_id: u32) -> bool {
+        match self {
+            Self::PressKey(_) => false,
+            Self::Scroll(_) => action_id > 0,
+            _ => true,
+        }
+    }
+}
+
 fn parse_action(action: &str, value: Option<String>) -> anyhow::Result<ActionRequest> {
     match action {
         "click" => Ok(ActionRequest::Click),
@@ -234,6 +250,9 @@ pub async fn run(
         // on the same blocks.
         if let Some(snapshot) = persisted.action_space.clone() {
             session.restore_action_space(snapshot);
+            if !request.targets_an_element(action_id) {
+                session.skip_action_id_check();
+            }
             session.rebuild_tree().await?;
         }
 
@@ -307,6 +326,7 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::{parse_action, resolve_connection_settings, ActOverrides, ActionRequest};
+    use flashbrowse_core::actions::ScrollDirection;
     use std::path::PathBuf;
 
     #[test]
@@ -314,6 +334,18 @@ mod tests {
         assert!(parse_action("unknown", None).is_err());
         assert!(parse_action("fill", None).is_err());
         assert!(parse_action("drag_and_drop", Some("not-an-id".to_string())).is_err());
+    }
+
+    #[test]
+    fn only_an_action_that_names_an_element_carries_the_stale_id_check() {
+        // The check exists because a positional number can come to name
+        // another element. A key press has no number, and a scroll names one
+        // only when it is given an id.
+        assert!(!ActionRequest::PressKey("Enter".to_string()).targets_an_element(0));
+        assert!(!ActionRequest::Scroll(ScrollDirection::Down).targets_an_element(0));
+        assert!(ActionRequest::Scroll(ScrollDirection::Down).targets_an_element(4));
+        assert!(ActionRequest::Click.targets_an_element(4));
+        assert!(ActionRequest::Fill("text".to_string()).targets_an_element(4));
     }
 
     #[test]

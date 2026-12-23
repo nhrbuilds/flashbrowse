@@ -54,6 +54,11 @@ impl CdpSession {
         self.expected_action_ids = (!snapshot.ids.is_empty()).then_some(snapshot.ids);
     }
 
+    /// Disarm the check on the next rebuild.
+    pub(crate) fn skip_action_id_check(&mut self) {
+        self.expected_action_ids = None;
+    }
+
     /// Raw (uncompressed) AX tree nodes, for debugging the compressor.
     pub async fn raw_ax_nodes(
         &self,

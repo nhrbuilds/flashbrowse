@@ -735,3 +735,31 @@ async fn a_204_navigation_is_refused_without_the_credential_in_the_message() {
         other => panic!("expected a NavigationStale refusal, got {other:?}"),
     }
 }
+
+/// An action that names no element is not refused for a moved tree: the CLI
+/// disarms the check for a key press, which cannot land on the wrong element.
+#[tokio::test]
+async fn a_disarmed_check_accepts_a_tree_that_grew() {
+    let (mut printed, _browser) = fake_session_with(
+        Vec::new(),
+        Duration::from_secs(5),
+        link_tree(&["Alpha", "Beta"]),
+        1.0,
+    )
+    .await;
+    printed.rebuild_tree().await.expect("the page reads");
+    let snapshot = printed.action_space_snapshot();
+
+    let (mut live, _browser) = fake_session_with(
+        Vec::new(),
+        Duration::from_secs(5),
+        link_tree(&["Promo", "Alpha", "Beta"]),
+        1.0,
+    )
+    .await;
+    live.restore_action_space(snapshot);
+    live.skip_action_id_check();
+    live.rebuild_tree()
+        .await
+        .expect("a key press must not be refused for a tree that moved");
+}

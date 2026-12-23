@@ -33,7 +33,8 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   Only ids are compared, never page text, so a ticker or a live row that
   changes without moving an id still acts; the check covers the first rebuild
   of the re-attached process, because every later tree is one that process
-  printed itself.
+  printed itself. An action that names no element (a key press, a viewport
+  scroll) is not refused: it cannot land on the wrong one.
 - **An MCP error carries a stable class.** A client had to match message text
   to tell "browser gone" from "timeout" and a refused action from a crashed
   tool. Every `-32603` response now carries `error.data.kind`: a session

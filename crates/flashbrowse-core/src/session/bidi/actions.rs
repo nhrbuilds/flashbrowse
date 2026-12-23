@@ -52,6 +52,11 @@ impl BidiSession {
         self.expected_action_ids = (!snapshot.ids.is_empty()).then_some(snapshot.ids);
     }
 
+    /// Disarm the check on the next rebuild.
+    pub(in crate::session) fn skip_action_id_check(&mut self) {
+        self.expected_action_ids = None;
+    }
+
     pub(in crate::session) async fn raw_ax_nodes(&self) -> Result<Vec<AXNode>, CoreError> {
         self.driver.get_full_ax_tree().await
     }
