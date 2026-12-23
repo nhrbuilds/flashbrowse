@@ -672,8 +672,9 @@ impl CdpSession {
             self.invalidate_tree();
             let requests_since_navigate = self.net.requests().saturating_sub(requests_before);
             let evidence = format!(
-                "{} (committed: {saw_new_document}, observed: {observed_href}, loader: {nav_loader:?}, last_lifecycle: {last_lifecycle:?}, foreign_lifecycle: {foreign_lifecycle} (last: {last_foreign_lifecycle:?}), exit: {exit_reason}, predicate: {}, readyState: {last_ready_state}, ax_complete: {ax_complete}, tree_unchanged: {last_tree_same}, pending_frames: {}, iterations: {iterations}, ax_fetches: {ax_fetches}, poll_errors: {poll_errors}, requests since navigate: {requests_since_navigate}, raw nodes: {raw_ax_nodes}, semantic nodes: {})",
-                self.url,
+                "{} (committed: {saw_new_document}, observed: {}, loader: {nav_loader:?}, last_lifecycle: {last_lifecycle:?}, foreign_lifecycle: {foreign_lifecycle} (last: {last_foreign_lifecycle:?}), exit: {exit_reason}, predicate: {}, readyState: {last_ready_state}, ax_complete: {ax_complete}, tree_unchanged: {last_tree_same}, pending_frames: {}, iterations: {iterations}, ax_fetches: {ax_fetches}, poll_errors: {poll_errors}, requests since navigate: {requests_since_navigate}, raw nodes: {raw_ax_nodes}, semantic nodes: {})",
+                flashbrowse_tls::redact_url(&self.url),
+                flashbrowse_tls::redact_url(&observed_href),
                 settle_predicate(saw_new_document, ax_complete, raw_ax_nodes as u64, last_tree_same),
                 frame_sessions.len(),
                 nodes.len()
@@ -686,7 +687,7 @@ impl CdpSession {
             ) {
                 tracing::warn!(
                     target: "flashbrowse_core::session",
-                    url,
+                    url = %flashbrowse_tls::redact_url(url),
                     loader = ?nav_loader,
                     "the navigation never reached the network or the browser; re-issuing it once"
                 );
@@ -740,7 +741,7 @@ impl CdpSession {
             self.invalidate_tree();
             return Err(CoreError::NavigationFailed(format!(
                 "page produced no accessibility content: {}",
-                self.url
+                flashbrowse_tls::redact_url(&self.url)
             )));
         }
         // Re-read the title and URL now that the page has settled. The
@@ -768,7 +769,7 @@ impl CdpSession {
             // That is not proof that the navigation failed, and it is not
             // proof that it succeeded either, so the navigation continues
             // and the gap is recorded.
-            tracing::warn!(target: "flashbrowse_core::session", url, "the document identity could not be read, so the navigation could not be confirmed");
+            tracing::warn!(target: "flashbrowse_core::session", url = %flashbrowse_tls::redact_url(url), "the document identity could not be read, so the navigation could not be confirmed");
         }
         if outcome.is_stale() {
             self.invalidate_tree();
@@ -794,11 +795,7 @@ impl CdpSession {
                 mutation_quiet_ms,
                 mutation_would_delay_candidate,
             });
-            return Err(CoreError::NavigationStale {
-                requested: url.to_string(),
-                shown: self.url.clone(),
-                reason: outcome.message(url),
-            });
+            return Err(outcome.stale_refusal(url, &self.url));
         }
         // Every document has its own block of action IDs. An ID printed for
         // an earlier document is not in this map any more, so a stale ID

@@ -353,7 +353,10 @@ impl BidiSession {
             });
             self.invalidate_tree();
             return Err(CoreError::NavigationFailed(
-                crate::session::settle_timeout_message(self.timeouts, &self.url),
+                crate::session::settle_timeout_message(
+                    self.timeouts,
+                    &flashbrowse_tls::redact_url(&self.url),
+                ),
             ));
         }
 
@@ -361,7 +364,7 @@ impl BidiSession {
             self.invalidate_tree();
             return Err(CoreError::NavigationFailed(format!(
                 "page produced no accessibility content: {}",
-                self.url
+                flashbrowse_tls::redact_url(&self.url)
             )));
         }
 
@@ -386,15 +389,11 @@ impl BidiSession {
             // That is not proof that the navigation failed, and it is not
             // proof that it succeeded either, so the navigation continues
             // and the gap is recorded.
-            tracing::warn!(target: "flashbrowse_core::session", url, "the document identity could not be read, so the navigation could not be confirmed");
+            tracing::warn!(target: "flashbrowse_core::session", url = %flashbrowse_tls::redact_url(url), "the document identity could not be read, so the navigation could not be confirmed");
         }
         if outcome.is_stale() {
             self.invalidate_tree();
-            return Err(CoreError::NavigationStale {
-                requested: url.to_string(),
-                shown: self.url.clone(),
-                reason: outcome.message(url),
-            });
+            return Err(outcome.stale_refusal(url, &self.url));
         }
         // Every document has its own block of action IDs. An ID printed for
         // an earlier document is not in this map any more, so a stale ID

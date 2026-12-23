@@ -33,6 +33,11 @@ enum Fate {
     /// Answer, announce the request and the lifecycle of that loader, and
     /// switch to the new document.
     Served,
+    /// Answer and announce the request, but commit nothing: the server
+    /// answered `204 No Content`, so the browser stays on the document it
+    /// was showing. The accessibility tree is complete, because nothing is
+    /// loading.
+    NoContent,
     /// Answer and announce the request, but never commit: a server that holds
     /// the request open.
     RequestOnly,
@@ -136,7 +141,7 @@ impl Fake {
             .to_string();
         let result = serde_json::json!({ "frameId": FRAME_ID, "loaderId": loader });
         let mut events = Vec::new();
-        if fate != Fate::Served {
+        if fate != Fate::Served && fate != Fate::NoContent {
             // The browser accepted the navigation, so the document it is
             // replacing is on its way out: nothing can settle until the new
             // one commits, which is exactly what never happens here.
@@ -149,7 +154,7 @@ impl Fake {
         if fate == Fate::Dropped {
             return (result, events);
         }
-        if fate == Fate::Served || fate == Fate::RequestOnly {
+        if fate == Fate::Served || fate == Fate::RequestOnly || fate == Fate::NoContent {
             events.push(event(
                 "Network.requestWillBeSent",
                 serde_json::json!({
@@ -172,6 +177,15 @@ impl Fake {
                     "name": "commit",
                     "timestamp": 1.0,
                 }),
+            ));
+        }
+        if fate == Fate::NoContent {
+            // Nothing is loading and the old document's tree is final, so
+            // the settle can accept it. That is what makes the identity
+            // check the thing that catches this navigation.
+            events.push(event(
+                "Accessibility.loadComplete",
+                serde_json::json!({ "root": { "nodeId": "1" } }),
             ));
         }
         if fate == Fate::Served {
@@ -685,4 +699,39 @@ async fn a_detached_action_space_accepts_the_same_page_and_checks_only_once() {
     live.rebuild_tree()
         .await
         .expect("the check is consumed by the first rebuild");
+}
+
+/// A navigation the server answers with `204 No Content` leaves the browser
+/// on the page it was showing, so it is refused as stale. FLAS-34 finding 5:
+/// the requested URL carried a password and a token, and the refusal reaches
+/// the model, the log and the metrics trail, so neither may survive in it.
+#[tokio::test]
+async fn a_204_navigation_is_refused_without_the_credential_in_the_message() {
+    let (mut session, _browser) =
+        fake_session(vec![Fate::NoContent], Duration::from_secs(10)).await;
+    let error = session
+        .open("https://alice:s3cr3t@b.test/private?token=abc123")
+        .await
+        .expect_err("a 204 leaves the old document in place");
+    let message = error.to_string();
+    for secret in ["s3cr3t", "abc123"] {
+        assert!(
+            !message.contains(secret),
+            "the refusal kept {secret}: {message}"
+        );
+    }
+    assert!(
+        message.contains("b.test"),
+        "the host must stay, or the refusal says nothing: {message}"
+    );
+    match error {
+        CoreError::NavigationStale {
+            requested, reason, ..
+        } => {
+            assert!(requested.contains("b.test"), "{requested}");
+            assert!(!requested.contains("s3cr3t"), "{requested}");
+            assert!(!reason.contains("abc123"), "{reason}");
+        }
+        other => panic!("expected a NavigationStale refusal, got {other:?}"),
+    }
 }

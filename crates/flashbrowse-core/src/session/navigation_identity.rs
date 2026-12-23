@@ -163,17 +163,34 @@ impl NavigationOutcome {
         matches!(self, Self::Stale { .. })
     }
 
-    /// The message the caller reports when the navigation reached no new
-    /// document.
-    pub(crate) fn message(&self, requested: &str) -> String {
+    /// The sentence that completes the refusal: what the browser is showing.
+    ///
+    /// The URL is redacted here because the sentence reaches the model, the
+    /// log and the metrics trail. The host stays, because it is what makes
+    /// the refusal useful.
+    fn stale_detail(&self) -> String {
         match self {
-            Self::Reached => format!("navigation to {requested} reached the requested document"),
+            Self::Reached => "the navigation reached the requested document".to_string(),
             Self::Stale { url } => format!(
-                "navigation to {requested} did not reach a new document: the browser is still showing {url}"
+                "the browser is still showing {}",
+                flashbrowse_tls::redact_url(url)
             ),
-            Self::Unknown => format!(
-                "navigation to {requested} could not be confirmed: the browser did not report which document it is showing"
-            ),
+            Self::Unknown => "the browser did not report which document it is showing".to_string(),
+        }
+    }
+
+    /// The typed refusal for a navigation that reached no new document.
+    ///
+    /// Every URL in the refusal is redacted in one place rather than at each
+    /// call site, so a variant cannot be built with a credential in it by
+    /// accident. `reason` is the tail only: the variant's own message already
+    /// names the requested URL and says the navigation reached no new
+    /// document, so repeating that sentence here doubled it.
+    pub(crate) fn stale_refusal(&self, requested: &str, shown: &str) -> crate::session::CoreError {
+        crate::session::CoreError::NavigationStale {
+            requested: flashbrowse_tls::redact_url(requested),
+            shown: flashbrowse_tls::redact_url(shown),
+            reason: self.stale_detail(),
         }
     }
 }
@@ -334,6 +351,69 @@ mod tests {
                 "https://b.test/"
             ),
             NavigationOutcome::Unknown
+        );
+    }
+
+    #[test]
+    fn the_stale_refusal_carries_no_credential() {
+        // FLAS-34 finding 5: the requested URL, the URL the browser shows and
+        // the reason sentence all reach the model and the metrics trail, so
+        // none of them may keep a password or a signed query value.
+        let shown = "https://bob:hunter2@a.test/page?token=abc123";
+        let outcome = NavigationOutcome::Stale {
+            url: shown.to_string(),
+        };
+        let error = outcome.stale_refusal(
+            "https://alice:s3cr3t@b.test/private?X-Amz-Signature=deadbeef",
+            shown,
+        );
+        let message = error.to_string();
+        for secret in ["s3cr3t", "hunter2", "abc123", "deadbeef"] {
+            assert!(
+                !message.contains(secret),
+                "the refusal kept {secret}: {message}"
+            );
+        }
+        assert!(
+            message.contains("b.test") && message.contains("a.test"),
+            "the hosts must stay so the refusal is useful: {message}"
+        );
+        assert!(
+            message.contains("token=***") && message.contains("X-Amz-Signature=***"),
+            "a token-shaped query value must be redacted: {message}"
+        );
+        assert_eq!(
+            message.matches("did not reach a new document").count(),
+            1,
+            "the refusal must say it once: {message}"
+        );
+        match error {
+            crate::session::CoreError::NavigationStale {
+                requested,
+                shown,
+                reason,
+            } => {
+                for field in [&requested, &shown, &reason] {
+                    for secret in ["s3cr3t", "hunter2", "abc123", "deadbeef"] {
+                        assert!(
+                            !field.contains(secret),
+                            "a typed field kept {secret}: {field}"
+                        );
+                    }
+                }
+            }
+            other => panic!("expected a NavigationStale refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stale_refusal_without_credentials_reads_as_one_sentence() {
+        let outcome = NavigationOutcome::Stale {
+            url: "https://a.test/".to_string(),
+        };
+        assert_eq!(
+            outcome.stale_refusal("https://b.test/", "https://a.test/").to_string(),
+            "navigation to https://b.test/ did not reach a new document: the browser is still showing https://a.test/"
         );
     }
 
