@@ -289,6 +289,18 @@ jobs:
           # assertion into a skip and the step would stay green.
           FLASHBROWSE_REQUIRE_FULL_CHROME: "1"
 
+      # Test-environment workaround only: in run 51433019635 job 158930761845,
+      # Firefox's sandbox broker failed to launch its tab subprocesses on the
+      # hosted Windows Server 2025 image (`Failed to launch tab subprocess
+      # @SB::LA::SpawnTarget`), leaving the page on about:blank. It is written
+      # to GITHUB_ENV from a Windows-only step because Firefox checks PR_GetEnv
+      # presence, so an empty env expression on Linux or macOS would disable
+      # their content sandbox too.
+      - name: Disable Firefox content sandbox for Windows tests
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: echo "MOZ_DISABLE_CONTENT_SANDBOX=1" >> "$GITHUB_ENV"
+
       # Diagnostic only: measures where a cross-site iframe navigation
       # breaks (loader, lifecycle, request, commit) across targets and
       # engines, and prints the proxy configuration that could influence it.
@@ -468,6 +480,18 @@ jobs:
           FIREFOX_INSTALLED_VERSION: ${{ steps.firefox.outputs.firefox-version }}
 
       - run: cargo build --release --bin flashbrowse
+
+      # Test-environment workaround only: in run 51433019635 job 158930761845,
+      # Firefox's sandbox broker failed to launch its tab subprocesses on the
+      # hosted Windows Server 2025 image (`Failed to launch tab subprocess
+      # @SB::LA::SpawnTarget`), leaving the page on about:blank. It is written
+      # to GITHUB_ENV from a Windows-only step because Firefox checks PR_GetEnv
+      # presence, so an empty env expression on Linux or macOS would disable
+      # their content sandbox too.
+      - name: Disable Firefox content sandbox for Windows tests
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: echo "MOZ_DISABLE_CONTENT_SANDBOX=1" >> "$GITHUB_ENV"
 
       # FIREFOX_PATH so the preflight actually checks the Firefox the Firefox
       # soak will launch, rather than reporting "not found" and passing.
