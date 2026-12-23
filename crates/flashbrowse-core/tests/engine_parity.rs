@@ -16,7 +16,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -138,22 +138,13 @@ fn start_fixture_server() -> (String, Arc<AtomicBool>) {
     listener.set_nonblocking(true).expect("set nonblocking");
     let port = listener.local_addr().unwrap().port();
     let stop = Arc::new(AtomicBool::new(false));
-    let flag = stop.clone();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    std::thread::spawn(move || {
-        while !flag.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let root = root.clone();
-                    std::thread::spawn(move || serve_fixture(stream, &root));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    flashbrowse_bidi::test_support::spawn_fixture_server(
+        listener,
+        stop.clone(),
+        "engine parity",
+        move |stream| serve_fixture(stream, &root),
+    );
     (format!("http://127.0.0.1:{port}"), stop)
 }
 

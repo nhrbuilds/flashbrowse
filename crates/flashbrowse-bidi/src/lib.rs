@@ -33,6 +33,8 @@ pub mod launcher;
 #[doc(hidden)]
 pub mod protocol;
 pub mod runtime;
+#[doc(hidden)]
+pub mod test_support;
 pub mod transport;
 
 pub use error::{BidiError, FirefoxNotAvailable};

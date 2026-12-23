@@ -59,84 +59,78 @@ fn start_server_accepting(accepted: &'static str) -> (String, Arc<Seen>, Arc<Ato
     let seen = Arc::new(Seen::default());
     let stop = Arc::new(AtomicBool::new(false));
     let seen_flag = seen.clone();
-    let stop_flag = stop.clone();
-    std::thread::spawn(move || {
-        while !stop_flag.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut buf = [0u8; 4096];
-                    let mut seen_bytes = 0usize;
-                    while seen_bytes < buf.len() {
-                        match stream.read(&mut buf[seen_bytes..]) {
-                            Ok(0) => break,
-                            Ok(n) => {
-                                seen_bytes += n;
-                                if buf[..seen_bytes].windows(4).any(|w| w == b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                            Err(_) => break,
+    flashbrowse_bidi::test_support::spawn_fixture_server(
+        listener,
+        stop.clone(),
+        "core http_auth",
+        move |mut stream| {
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 4096];
+            let mut seen_bytes = 0usize;
+            while seen_bytes < buf.len() {
+                match stream.read(&mut buf[seen_bytes..]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        seen_bytes += n;
+                        if buf[..seen_bytes].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
                         }
                     }
-                    if seen_bytes == 0 {
-                        continue;
-                    }
-                    let request = String::from_utf8_lossy(&buf[..seen_bytes]).to_string();
-                    let authorization = request
-                        .lines()
-                        .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
-                        .map(|line| {
-                            line.split_once(':')
-                                .map(|(_, value)| value.trim().to_string())
-                        })
-                        .unwrap_or_default();
-                    let (status, headers, body) = if authorization.is_none() {
-                        seen_flag.challenged.fetch_add(1, Ordering::SeqCst);
-                        (
-                            "401 Unauthorized",
-                            "WWW-Authenticate: Basic realm=\"flashbrowse\"\r\n",
-                            DENIED,
-                        )
-                    } else if authorization
-                        .as_deref()
-                        .is_some_and(|value| value == accepted)
-                    {
-                        seen_flag
-                            .headers
-                            .lock()
-                            .expect("headers lock")
-                            .push(authorization.clone().unwrap_or_default());
-                        seen_flag.authorized.fetch_add(1, Ordering::SeqCst);
-                        ("200 OK", "", PAGE)
-                    } else {
-                        seen_flag
-                            .headers
-                            .lock()
-                            .expect("headers lock")
-                            .push(authorization.clone().unwrap_or_default());
-                        seen_flag.refused.fetch_add(1, Ordering::SeqCst);
-                        (
-                            "401 Unauthorized",
-                            "WWW-Authenticate: Basic realm=\"flashbrowse\"\r\n",
-                            DENIED,
-                        )
-                    };
-                    let head = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(head.as_bytes());
-                    let _ = stream.write_all(body.as_bytes());
+                    Err(_) => break,
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
             }
-        }
-    });
+            if seen_bytes == 0 {
+                return;
+            }
+            let request = String::from_utf8_lossy(&buf[..seen_bytes]).to_string();
+            let authorization = request
+                .lines()
+                .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+                .map(|line| {
+                    line.split_once(':')
+                        .map(|(_, value)| value.trim().to_string())
+                })
+                .unwrap_or_default();
+            let (status, headers, body) = if authorization.is_none() {
+                seen_flag.challenged.fetch_add(1, Ordering::SeqCst);
+                (
+                    "401 Unauthorized",
+                    "WWW-Authenticate: Basic realm=\"flashbrowse\"\r\n",
+                    DENIED,
+                )
+            } else if authorization
+                .as_deref()
+                .is_some_and(|value| value == accepted)
+            {
+                seen_flag
+                    .headers
+                    .lock()
+                    .expect("headers lock")
+                    .push(authorization.clone().unwrap_or_default());
+                seen_flag.authorized.fetch_add(1, Ordering::SeqCst);
+                ("200 OK", "", PAGE)
+            } else {
+                seen_flag
+                    .headers
+                    .lock()
+                    .expect("headers lock")
+                    .push(authorization.clone().unwrap_or_default());
+                seen_flag.refused.fetch_add(1, Ordering::SeqCst);
+                (
+                    "401 Unauthorized",
+                    "WWW-Authenticate: Basic realm=\"flashbrowse\"\r\n",
+                    DENIED,
+                )
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        },
+    );
     (format!("http://127.0.0.1:{port}/"), seen, stop)
 }
 

@@ -11,7 +11,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,20 +35,12 @@ fn start_server() -> (String, Arc<AtomicBool>) {
     listener.set_nonblocking(true).expect("nonblocking");
     let port = listener.local_addr().expect("addr").port();
     let stop = Arc::new(AtomicBool::new(false));
-    let stop_flag = stop.clone();
-    std::thread::spawn(move || {
-        while !stop_flag.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    std::thread::spawn(move || serve(stream));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    flashbrowse_bidi::test_support::spawn_fixture_server(
+        listener,
+        stop.clone(),
+        "mcp target_scope",
+        serve,
+    );
     (format!("http://127.0.0.1:{port}/"), stop)
 }
 

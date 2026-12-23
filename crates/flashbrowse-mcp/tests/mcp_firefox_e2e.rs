@@ -32,26 +32,16 @@ fn start_page_server() -> (String, Arc<AtomicBool>) {
     listener.set_nonblocking(true).expect("nonblocking");
     let port = listener.local_addr().unwrap().port();
     let stop = Arc::new(AtomicBool::new(false));
-    let flag = stop.clone();
-
-    std::thread::spawn(move || {
-        while !flag.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    // One worker per connection, and the accepted socket is
-                    // put back into blocking mode: on macOS accept()
-                    // inherits O_NONBLOCK from the listening socket, so a
-                    // read there would return WouldBlock before the browser
-                    // sent its request.
-                    std::thread::spawn(move || serve_page(stream));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    // One worker per connection, and the accepted socket is put back into
+    // blocking mode: on macOS accept() inherits O_NONBLOCK from the listening
+    // socket, so a read there would return WouldBlock before the browser sent
+    // its request.
+    flashbrowse_bidi::test_support::spawn_fixture_server(
+        listener,
+        stop.clone(),
+        "mcp firefox e2e",
+        serve_page,
+    );
     (format!("http://127.0.0.1:{port}"), stop)
 }
 /// Answer one request with the fixture page.
