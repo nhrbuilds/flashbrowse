@@ -8,7 +8,50 @@ permissions:
   contents: write
 
 jobs:
+  gate:
+    # A tag is the release button, and nothing used to guard it. A tag pushed
+    # from a side branch, or while the CI run for that commit was red or still
+    # running, published the archives within minutes, and a published release
+    # cannot be taken back. Both refusals live here, before a build spends a
+    # runner.
+    name: tag gate
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Refuse a tag whose commit is not on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # compare base...head answers ahead when head contains base, so
+          # ahead or identical means the tagged commit is in main.
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)"
+          if [ "$status" != "ahead" ] && [ "$status" != "identical" ]; then
+            echo "::error::$GITHUB_REF_NAME tags $GITHUB_SHA, which is not on main (compare status: $status). Merge it first and tag the merge commit."
+            exit 1
+          fi
+          echo "the tagged commit is on main"
+      - name: Refuse a tag whose commit has no green CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The list is filtered by this exact commit, so a green run of an
+          # earlier commit cannot stand in for this one.
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=30")"
+          green="$(printf '%s' "$runs" | jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
+          if [ "$green" -eq 0 ]; then
+            printf '%s' "$runs" | jq -r '.workflow_runs[] | "  CI run \(.run_number) \(.created_at): \(.status)/\(.conclusion // "in progress")"'
+            echo "::error::$GITHUB_REF_NAME tags a commit with no successful CI run. Let CI finish green on main, then tag; a release publishes in minutes and cannot be taken back."
+            exit 1
+          fi
+          echo "the commit has a successful CI run"
+
   build:
+    needs: gate
     timeout-minutes: 45
     strategy:
       fail-fast: false

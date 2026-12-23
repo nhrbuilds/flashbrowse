@@ -50,6 +50,45 @@ jobs:
       - run: cargo fmt --check
       - run: node --test scripts/gates.test.mjs
 
+  msrv:
+    # `rust-version` in `Cargo.toml` promises a minimum, and until this job
+    # existed nothing checked it: every other job tracks `stable`, so the
+    # promise was never tested, and a dependency can move the floor (the
+    # pinned Windows wrapper declares it today) without a red build anywhere.
+    # The number is read from the manifest so this job cannot drift from it.
+    # One leg, no matrix, no browser: `cargo check` compiles what the promise
+    # covers (the tests and dev-dependencies too).
+    if: github.event_name != 'schedule'
+    needs: fmt
+    name: msrv (rust-version)
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the declared minimum
+        id: rust-version
+        run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          if [ -z "$version" ]; then
+            echo "Cargo.toml declares no rust-version" >&2
+            exit 1
+          fi
+          # A two-part version is what the manifest declares and what cargo
+          # reads as x.y.0; rustup wants the patch component.
+          case "$version" in
+            *.*.*) ;;
+            *) version="$version.0" ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "the workspace declares rust-version $version"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo check --workspace --all-targets --locked
+
   build-test:
     name: build + test (${{ matrix.os }})
     # A scheduled run is the advisory check only; see the `audit` job.
