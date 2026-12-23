@@ -20,6 +20,30 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   reachable, and the CLI is unaffected. `SessionConfig::allow_link_local` is
   the new field the switch fills in.
 
+- **An action on a tree that moved is refused instead of landing on a
+  neighbour.** `open` prints action ids that a later `act` re-derives from the
+  live page in another process, and the numbers are positional: a page that
+  gained or lost an actionable element between the two calls hands every
+  number below the change to a different element, and the action used to be
+  performed with no error. The action-space snapshot now carries the ordered
+  ids of the tree it was taken with, and the rebuild the next process runs
+  before acting compares the list it derives against it. A mismatch is an
+  `action_tree_moved` refusal that says how many ids the page carried then and
+  now, or which position names another id, and asks for a fresh `open`.
+  Only ids are compared, never page text, so a ticker or a live row that
+  changes without moving an id still acts; the check covers the first rebuild
+  of the re-attached process, because every later tree is one that process
+  printed itself.
+- **An MCP error carries a stable class.** A client had to match message text
+  to tell "browser gone" from "timeout" and a refused action from a crashed
+  tool. Every `-32603` response now carries `error.data.kind`: a session
+  failure keeps its own class (`browser`, `browser_unreachable`, `timeout`,
+  `action_not_found`, `action_tree_moved`, `navigation_stale`,
+  `target_not_found`, `request_too_large`) and a timeout, a panic, a
+  cancellation and an input/output failure name themselves. `invalid_params`
+  is still `-32602`. The message is unchanged for people; the class is the
+  part a program branches on.
+
 ### Changed
 
 - **The token budget's estimate charges what a long letter run costs.** A run
@@ -66,6 +90,34 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
   expected and actual digests and nothing is installed;
   `FLASHBROWSE_SKIP_CHECKSUM=1` installs unverified with a warning, the same
   escape hatch the installer has.
+- **A credentialed URL no longer reaches a navigation error, a log line or the
+  metrics trail.** The stale refusal kept the URL as it was requested, two
+  tracing lines printed it, and the settle evidence and the no-content
+  refusal printed the URL the browser was showing, so
+  `open https://user:secret@host/page` against a server that answers `204`
+  put the password into the model's context and into stderr. All of them go
+  through the tested redaction helper now: the userinfo and a token-shaped
+  query value are removed, the host and the path stay. The stale refusal was
+  also repeating its own opening sentence; it says it once.
+- **The CDP launcher steps around a colliding profile directory instead of
+  deleting or adopting it.** The candidate name is predictable, so a
+  directory or symlink that already sat at that path was removed (deleting
+  something this process did not create) or adopted by the fallback. The
+  launcher now keeps the policy the Firefox launcher already documents: a
+  non-recursive create, anything present is a collision to step around, and
+  the error names the path when every candidate collides.
+- **A kill no longer follows a reused process id.** Both launchers signalled
+  the recorded process group before checking the child, so a browser that had
+  already exited and whose pid had been reused got an unrelated process group
+  killed. The exit status is reaped first, and a reaped child skips the tree
+  kill.
+- **The two transports read JSON frames at the same nesting depth.** CDP used
+  120 and WebDriver BiDi 128, and the check for one engine accepted a frame
+  the other refused. Both use the same named limit.
+- **A credential under a vendor name is redacted.** `access_key`, `key_id`,
+  `api_secret` and `sigv4_id` were neither recognized nor redacted, so a
+  presigned URL under those names kept its value in a refusal or in the
+  metrics trail. The credential-name list covers them.
 
 ## [1.13.0] - 2026-12-20
 
