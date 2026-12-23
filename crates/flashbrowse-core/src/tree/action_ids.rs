@@ -418,6 +418,99 @@ pub fn highest_local_id(nodes: &[crate::tree::SemanticNode]) -> u32 {
         .unwrap_or(0)
 }
 
+/// Every action ID a tree hands out, in document order.
+///
+/// A node that is rendered on its own contributes its own ID; a cell that is
+/// folded into a row line contributes the `[N]` reference in that line. Both
+/// are IDs an agent can act on, so both belong in the order.
+pub fn ordered_action_ids(nodes: &[crate::tree::SemanticNode]) -> Vec<u32> {
+    let mut ids = Vec::new();
+    for node in nodes {
+        if let Some(id) = node.action_id {
+            ids.push(id);
+        }
+        ids.extend(node.inline_refs.iter().map(|reference| reference.id));
+    }
+    ids
+}
+
+/// How the action IDs of a live page differ from the ones a tree printed.
+///
+/// The numbers are positional, so a page that gained or lost an actionable
+/// element hands the same numbers to different elements: every ID below the
+/// change now names its neighbour. The two shapes below are the two ways a
+/// printed list can stop describing the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionOrderChange {
+    /// The page has a different number of action IDs.
+    Count {
+        /// How many the printed tree carried.
+        printed: usize,
+        /// How many the live page carries.
+        live: usize,
+    },
+    /// One position in the list names a different action ID.
+    Order {
+        /// The position (1 based) where the two lists disagree.
+        position: usize,
+        /// The action ID the printed tree had there.
+        printed: u32,
+        /// The action ID the live page has there.
+        live: u32,
+    },
+}
+
+impl ActionOrderChange {
+    /// The sentence that tells a caller what moved.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Count { printed, live } => format!(
+                "the page carried {printed} action id(s) when the tree was printed and carries {live} now"
+            ),
+            Self::Order {
+                position,
+                printed,
+                live,
+            } => format!(
+                "position {position} of the tree held action id [{printed}] and holds [{live}] now, so the numbers name other elements"
+            ),
+        }
+    }
+}
+
+/// Compare the IDs a printed tree handed out with the IDs of the live page.
+///
+/// `printed` is [`ordered_action_ids`] of the tree the caller saw; `live` is
+/// the same list rebuilt from the page just before an action. The order is
+/// what makes the comparison mean something: an insertion above an element
+/// moves that element's number, so the two lists disagree even when the
+/// element itself is unchanged.
+///
+/// Only the IDs are compared, never page text: a ticker or a live feed row
+/// changes text constantly without moving a single ID, and a check that
+/// refused those would refuse legitimate actions. An insertion and a removal
+/// that cancel each other out (same count, same positions) is the one change
+/// this cannot see; an engine gives no cheaper evidence for it, and the
+/// alternative, hashing the text, would refuse the legitimate case instead.
+pub fn check_action_id_order(printed: &[u32], live: &[u32]) -> Result<(), ActionOrderChange> {
+    if printed.len() != live.len() {
+        return Err(ActionOrderChange::Count {
+            printed: printed.len(),
+            live: live.len(),
+        });
+    }
+    for (position, (printed_id, live_id)) in printed.iter().zip(live).enumerate() {
+        if printed_id != live_id {
+            return Err(ActionOrderChange::Order {
+                position: position.saturating_add(1),
+                printed: *printed_id,
+                live: *live_id,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The state of the document keyer, as a caller has to remember it.
 ///
 /// The keyer keeps the last origin it could read, so a page that cannot be
@@ -444,6 +537,17 @@ pub struct ActionSpaceSnapshot {
     pub space: ActionIdSpaceState,
     /// The identity of the document the session is on.
     pub keyer: DocumentKeyerState,
+    /// The action IDs of the tree this snapshot was taken with, in document
+    /// order.
+    ///
+    /// A later process rebuilds the tree before it acts, and compares the IDs
+    /// it derives against this list. The cloned browser keeps the same
+    /// document, so the same list means every printed ID still names the
+    /// element it named; a different list means the page moved under the
+    /// numbers and the action is refused. A record written before the field
+    /// existed carries none, and then no comparison is made.
+    #[serde(default)]
+    pub ids: Vec<u32>,
 }
 
 /// The identity of the document a tree was taken from.
@@ -785,5 +889,113 @@ mod tests {
         let fallback = keyer.key(None, "https://example.com/other");
         assert!(!is_fallback(origin));
         assert!(is_fallback(fallback));
+    }
+
+    #[test]
+    fn the_ordered_ids_are_the_ids_the_tree_hands_out() {
+        let nodes = vec![
+            node(Some(1), &[]),
+            node(None, &[]),
+            node(Some(2), &[(3, 3)]),
+        ];
+        assert_eq!(ordered_action_ids(&nodes), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn the_same_ordered_ids_pass() {
+        assert_eq!(check_action_id_order(&[1, 2, 3], &[1, 2, 3]), Ok(()));
+        assert_eq!(check_action_id_order(&[], &[]), Ok(()));
+    }
+
+    #[test]
+    fn an_id_that_was_added_is_a_count_change() {
+        // FLAS-37 F3: a promo link in a rotating banner appeared above the
+        // element, so the published number now names its neighbour.
+        let change = check_action_id_order(&[1, 2, 3], &[1, 2, 3, 4]).expect_err("the tree grew");
+        assert_eq!(
+            change,
+            ActionOrderChange::Count {
+                printed: 3,
+                live: 4
+            }
+        );
+        let detail = change.detail();
+        assert!(detail.contains('3') && detail.contains('4'), "{detail}");
+        let refusal = crate::session::CoreError::ActionTreeMoved { detail };
+        let message = refusal.to_string();
+        assert!(
+            message.contains("moved") && message.contains("open"),
+            "the refusal must say the tree moved and name the way out: {message}"
+        );
+    }
+
+    #[test]
+    fn an_id_that_was_removed_is_a_count_change() {
+        let change = check_action_id_order(&[1, 2, 3], &[1, 2]).expect_err("the tree shrank");
+        assert_eq!(
+            change,
+            ActionOrderChange::Count {
+                printed: 3,
+                live: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_position_that_names_another_id_is_an_order_change() {
+        // The same count, a different document block: every number moved.
+        let change = check_action_id_order(&[1, 2], &[3, 4]).expect_err("the block moved");
+        assert_eq!(
+            change,
+            ActionOrderChange::Order {
+                position: 1,
+                printed: 1,
+                live: 3
+            }
+        );
+        assert!(
+            change.detail().contains("[1]") && change.detail().contains("[3]"),
+            "{}",
+            change.detail()
+        );
+    }
+
+    #[test]
+    fn the_snapshot_carries_the_ordered_ids_across_the_wire() {
+        let snapshot = ActionSpaceSnapshot {
+            space: ActionIdSpaceState::default(),
+            keyer: DocumentKeyerState::default(),
+            ids: vec![1, 2, 3],
+        };
+        let json = serde_json::to_string(&snapshot).expect("serialize");
+        let restored: ActionSpaceSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored, snapshot);
+        assert_eq!(restored.ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_snapshot_written_without_ids_restores_with_none() {
+        let json = r#"{"space":{"document":null,"base":0,"next_base":0},"keyer":{"last_origin":null,"last_url":""}}"#;
+        let restored: ActionSpaceSnapshot = serde_json::from_str(json).expect("deserialize");
+        assert!(restored.ids.is_empty());
+    }
+
+    fn node(action_id: Option<u32>, refs: &[(u32, usize)]) -> crate::tree::SemanticNode {
+        crate::tree::SemanticNode {
+            action_id,
+            inline_refs: refs
+                .iter()
+                .map(|(id, offset)| crate::tree::InlineActionRef {
+                    id: *id,
+                    offset: *offset,
+                })
+                .collect(),
+            role: "link".to_string(),
+            name: String::new(),
+            extras: Vec::new(),
+            level: None,
+            node_id: String::new(),
+            depth: 0,
+        }
     }
 }

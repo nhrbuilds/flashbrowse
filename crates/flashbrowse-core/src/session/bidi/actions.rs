@@ -1,5 +1,6 @@
 use super::*;
 use crate::session::{document_block, shift_tree_into_block};
+use crate::tree::ActionSpaceSnapshot;
 
 /// The chord that selects the text of a field.
 ///
@@ -29,6 +30,28 @@ pub(in crate::session) fn depth_note(omitted: (usize, usize)) -> String {
 }
 
 impl BidiSession {
+    /// The action ID state a detached process has to remember.
+    ///
+    /// The blocks and the document key keep the printed IDs resolving; the
+    /// ordered ID list is what the next process compares its rebuild against.
+    pub(in crate::session) fn action_space_snapshot(&self) -> ActionSpaceSnapshot {
+        ActionSpaceSnapshot {
+            space: self.action_space.state(),
+            keyer: self.document_keyer.state(),
+            ids: crate::tree::action_ids::ordered_action_ids(&self.last_nodes),
+        }
+    }
+
+    /// Restore that state and arm the check on the next rebuild.
+    ///
+    /// A record written before the ordered list existed carries none, and a
+    /// tree with no action id gives nothing to compare: both mean no check.
+    pub(in crate::session) fn restore_action_space(&mut self, snapshot: ActionSpaceSnapshot) {
+        self.action_space = ActionIdSpace::from_state(snapshot.space);
+        self.document_keyer = DocumentKeyer::from_state(snapshot.keyer);
+        self.expected_action_ids = (!snapshot.ids.is_empty()).then_some(snapshot.ids);
+    }
+
     pub(in crate::session) async fn raw_ax_nodes(&self) -> Result<Vec<AXNode>, CoreError> {
         self.driver.get_full_ax_tree().await
     }
@@ -88,6 +111,21 @@ impl BidiSession {
         ) {
             self.invalidate_tree();
             return Err(error);
+        }
+        // A tree a detached `open` printed is about to be used by an action
+        // in this process. The page is shared with the process that printed
+        // it, so the same IDs must sit in the same order; if they do not, the
+        // numbers name elements the caller never saw.
+        if let Some(printed) = self.expected_action_ids.take() {
+            if let Err(change) = crate::tree::action_ids::check_action_id_order(
+                &printed,
+                &crate::tree::action_ids::ordered_action_ids(&nodes),
+            ) {
+                self.invalidate_tree();
+                return Err(CoreError::ActionTreeMoved {
+                    detail: change.detail(),
+                });
+            }
         }
         let rendered = render_nested(&self.title, &self.url, &nodes);
         self.action_labels = build_action_labels(&nodes);

@@ -471,6 +471,7 @@ impl BidiSession {
             activate_before_first_navigation,
             action_map: ActionMap::new(),
             action_space: ActionIdSpace::new(),
+            expected_action_ids: None,
             document_keyer: DocumentKeyer::new(),
             action_labels: ActionLabels::new(),
             title: String::new(),

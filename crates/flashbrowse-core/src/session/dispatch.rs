@@ -949,31 +949,21 @@ impl EngineSession {
     /// have to be remembered.
     pub fn action_space_snapshot(&self) -> ActionSpaceSnapshot {
         match &self.backend {
-            SessionBackend::Cdp(s) => ActionSpaceSnapshot {
-                space: s.action_space.state(),
-                keyer: s.document_keyer.state(),
-            },
-            SessionBackend::Bidi(s) => ActionSpaceSnapshot {
-                space: s.action_space.state(),
-                keyer: s.document_keyer.state(),
-            },
+            SessionBackend::Cdp(s) => s.action_space_snapshot(),
+            SessionBackend::Bidi(s) => s.action_space_snapshot(),
         }
     }
 
     /// Restore the action ID space of a session that was detached earlier.
     ///
     /// The tree has to be rebuilt afterwards, so the printed IDs match the
-    /// block the earlier process used.
+    /// block the earlier process used, and that rebuild compares its IDs
+    /// against the list the snapshot carries: a page that changed under the
+    /// numbers is refused instead of acted on.
     pub fn restore_action_space(&mut self, snapshot: ActionSpaceSnapshot) {
         match &mut self.backend {
-            SessionBackend::Cdp(s) => {
-                s.action_space = ActionIdSpace::from_state(snapshot.space);
-                s.document_keyer = DocumentKeyer::from_state(snapshot.keyer);
-            }
-            SessionBackend::Bidi(s) => {
-                s.action_space = ActionIdSpace::from_state(snapshot.space);
-                s.document_keyer = DocumentKeyer::from_state(snapshot.keyer);
-            }
+            SessionBackend::Cdp(s) => s.restore_action_space(snapshot),
+            SessionBackend::Bidi(s) => s.restore_action_space(snapshot),
         }
     }
 

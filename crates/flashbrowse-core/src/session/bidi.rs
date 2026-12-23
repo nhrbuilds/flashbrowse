@@ -351,6 +351,14 @@ pub(super) struct BidiSession {
     /// Every document gets its own block of IDs, so an ID from an earlier
     /// document never resolves to an element of a later one.
     pub(super) action_space: ActionIdSpace,
+    /// The action IDs a detached read printed, in document order.
+    ///
+    /// Armed by [`EngineSession::restore_action_space`] from a session file
+    /// and consumed by the first rebuild: when the rebuilt list differs, the
+    /// page moved under the numbers and the action must not be performed.
+    /// It stays disarmed afterwards, because every later tree in this process
+    /// is one this process printed itself.
+    pub(super) expected_action_ids: Option<Vec<u32>>,
     /// The identity of the document the current tree belongs to.
     pub(super) document_keyer: DocumentKeyer,
     /// Role and accessible name per action ID, captured with the action map.

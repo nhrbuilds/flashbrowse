@@ -32,6 +32,28 @@ pub(super) fn frame_note(frames: &crate::driver::FrameWalk) -> String {
 }
 
 impl CdpSession {
+    /// The action ID state a detached process has to remember.
+    ///
+    /// The blocks and the document key keep the printed IDs resolving; the
+    /// ordered ID list is what the next process compares its rebuild against.
+    pub(crate) fn action_space_snapshot(&self) -> ActionSpaceSnapshot {
+        ActionSpaceSnapshot {
+            space: self.action_space.state(),
+            keyer: self.document_keyer.state(),
+            ids: crate::tree::action_ids::ordered_action_ids(&self.last_nodes),
+        }
+    }
+
+    /// Restore that state and arm the check on the next rebuild.
+    ///
+    /// A record written before the ordered list existed carries none, and a
+    /// tree with no action id gives nothing to compare: both mean no check.
+    pub(crate) fn restore_action_space(&mut self, snapshot: ActionSpaceSnapshot) {
+        self.action_space = ActionIdSpace::from_state(snapshot.space);
+        self.document_keyer = DocumentKeyer::from_state(snapshot.keyer);
+        self.expected_action_ids = (!snapshot.ids.is_empty()).then_some(snapshot.ids);
+    }
+
     /// Raw (uncompressed) AX tree nodes, for debugging the compressor.
     pub async fn raw_ax_nodes(
         &self,
@@ -97,6 +119,19 @@ impl CdpSession {
             &mut map,
             &mut action_sessions,
         )?;
+        // A tree a detached `open` printed is about to be used by an action
+        // in this process. The page is shared with the process that printed
+        // it, so the same IDs must sit in the same order; if they do not, the
+        // numbers name elements the caller never saw.
+        if let Some(printed) = self.expected_action_ids.take() {
+            crate::tree::action_ids::check_action_id_order(
+                &printed,
+                &crate::tree::action_ids::ordered_action_ids(&nodes),
+            )
+            .map_err(|change| CoreError::ActionTreeMoved {
+                detail: change.detail(),
+            })?;
+        }
         let mut rendered = render_nested(&self.title, &self.url, &nodes);
         rendered.push_str(&frame_note(&frames));
         self.action_sessions = action_sessions;

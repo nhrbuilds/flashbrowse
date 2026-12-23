@@ -236,6 +236,20 @@ pub enum CoreError {
     Json(#[from] serde_json::Error),
     #[error("action id [{0}] not in current action map")]
     ActionNotFound(u32),
+    /// The action IDs no longer name the elements they named when the tree
+    /// was printed.
+    ///
+    /// `open` detaches the browser and a later `act` rebuilds the tree from
+    /// the live page. The numbers are positional, so a page that gained or
+    /// lost an actionable element between the two calls hands the same
+    /// numbers to different elements. Acting on one of those would write
+    /// into an element the caller never saw, so it is refused and the caller
+    /// is told to print a fresh tree.
+    #[error("the action tree moved since it was printed: {detail}. Run open again to print a fresh tree")]
+    ActionTreeMoved {
+        /// What changed between the printed tree and the live page.
+        detail: String,
+    },
     /// The session ran out of action IDs.
     ///
     /// Explicit and fatal on purpose: reusing an ID would point an action at
@@ -1447,6 +1461,14 @@ pub struct CdpSession {
     /// Every document gets its own block of IDs, so an ID from an earlier
     /// document never resolves to an element of a later one.
     action_space: ActionIdSpace,
+    /// The action IDs a detached read printed, in document order.
+    ///
+    /// Armed by [`EngineSession::restore_action_space`] from a session file
+    /// and consumed by the first rebuild: when the rebuilt list differs, the
+    /// page moved under the numbers and the action must not be performed.
+    /// It stays disarmed afterwards, because every later tree in this process
+    /// is one this process printed itself.
+    expected_action_ids: Option<Vec<u32>>,
     /// The identity of the document the current tree belongs to.
     document_keyer: DocumentKeyer,
     action_sessions: HashMap<u32, FrameSession>,

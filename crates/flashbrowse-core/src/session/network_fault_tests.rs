@@ -54,6 +54,9 @@ struct Fake {
     fates: Vec<Fate>,
     navigations: AtomicUsize,
     document: Mutex<Document>,
+    /// The accessibility tree this browser serves, so a test can model a
+    /// page that changed between two processes.
+    tree: Mutex<Value>,
 }
 
 impl Fake {
@@ -86,7 +89,7 @@ impl Fake {
             ),
             "Page.navigate" => self.navigate(params),
             "Runtime.evaluate" => (self.evaluate(params), Vec::new()),
-            "Accessibility.getFullAXTree" => (ax_tree(), Vec::new()),
+            "Accessibility.getFullAXTree" => (self.tree(), Vec::new()),
             "Page.getFrameTree" => (
                 serde_json::json!({
                     "frameTree": {
@@ -98,6 +101,21 @@ impl Fake {
             ),
             _ => (serde_json::json!({}), Vec::new()),
         }
+    }
+
+    fn tree(&self) -> Value {
+        self.tree
+            .lock()
+            .map(|tree| tree.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
+    fn set_tree(&self, tree: Value) {
+        let mut current = self
+            .tree
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *current = tree;
     }
 
     fn document_url(&self) -> String {
@@ -347,6 +365,18 @@ async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
 
 /// A session attached to the scripted browser, and the browser's own state.
 async fn fake_session(fates: Vec<Fate>, open_deadline: Duration) -> (CdpSession, Arc<Fake>) {
+    fake_session_with(fates, open_deadline, ax_tree(), 1.0).await
+}
+
+/// The same, with the tree the browser serves and the document origin
+/// scripted. Two calls with the same origin are two processes looking at one
+/// document; a different origin is a different document.
+async fn fake_session_with(
+    fates: Vec<Fate>,
+    open_deadline: Duration,
+    tree: Value,
+    origin: f64,
+) -> (CdpSession, Arc<Fake>) {
     let (client_write, peer_read) = tokio::io::duplex(64 * 1024);
     let (peer_write, client_read) = tokio::io::duplex(64 * 1024);
     let client = Arc::new(
@@ -359,9 +389,10 @@ async fn fake_session(fates: Vec<Fate>, open_deadline: Duration) -> (CdpSession,
         navigations: AtomicUsize::new(0),
         document: Mutex::new(Document {
             url: "about:blank".to_string(),
-            origin: 1.0,
+            origin,
             loading: false,
         }),
+        tree: Mutex::new(tree),
     });
     let worker = Arc::clone(&state);
     flashbrowse_cdp::runtime::spawn(async move {
@@ -491,4 +522,167 @@ async fn a_dropped_navigation_is_reissued_at_most_once() {
         message.contains("requests since navigate: 0"),
         "the evidence must say no request was ever observed: {message}"
     );
+}
+
+/// A page with one actionable link per name, in the order given.
+///
+/// The compressor numbers actionable elements in document order, so the
+/// links are action ids 1..N of the document's block.
+fn link_tree(names: &[&str]) -> Value {
+    let child_ids: Vec<String> = (2..=names.len() + 1).map(|id| id.to_string()).collect();
+    let mut nodes = vec![serde_json::json!({
+        "nodeId": "1",
+        "role": { "type": "role", "value": "RootWebArea" },
+        "name": { "type": "computedString", "value": "Fake page" },
+        "backendDOMNodeId": 1,
+        "childIds": child_ids,
+    })];
+    for (index, name) in names.iter().enumerate() {
+        let id = index + 2;
+        nodes.push(serde_json::json!({
+            "nodeId": id.to_string(),
+            "role": { "type": "role", "value": "link" },
+            "name": { "type": "computedString", "value": name },
+            "backendDOMNodeId": id,
+            "childIds": [],
+        }));
+    }
+    serde_json::json!({ "nodes": nodes })
+}
+
+/// The first tree a detached `open` printed, and a second process attached to
+/// the same page after it gained a link above the others.
+///
+/// FLAS-37 F3: the numbers are positional, so the link that was `[2]` is now
+/// `[3]`. Rebuilding from the restored action space used to re-derive every
+/// number and let the action land on the neighbour.
+#[tokio::test]
+async fn a_detached_action_space_refuses_a_page_that_gained_an_element() {
+    let (mut printed, _browser) = fake_session_with(
+        Vec::new(),
+        Duration::from_secs(5),
+        link_tree(&["Alpha", "Beta"]),
+        1.0,
+    )
+    .await;
+    let tree = printed.rebuild_tree().await.expect("the page reads");
+    assert!(tree.contains("[1]") && tree.contains("[2]"), "{tree}");
+    let snapshot = printed.action_space_snapshot();
+    assert_eq!(
+        snapshot.ids,
+        vec![1, 2],
+        "the printed tree handed out 1 and 2"
+    );
+
+    // The next process attaches to the same browser, where a promo link has
+    // appeared above the two the caller saw.
+    let (mut live, _browser) = fake_session_with(
+        Vec::new(),
+        Duration::from_secs(5),
+        link_tree(&["Promo", "Alpha", "Beta"]),
+        1.0,
+    )
+    .await;
+    live.restore_action_space(snapshot);
+    let error = live
+        .rebuild_tree()
+        .await
+        .expect_err("a tree that grew cannot be acted on");
+    let message = error.to_string();
+    match &error {
+        CoreError::ActionTreeMoved { detail } => {
+            assert!(detail.contains('2'), "{detail}");
+            assert!(detail.contains('3'), "{detail}");
+        }
+        other => panic!("expected an ActionTreeMoved refusal, got {other:?}"),
+    }
+    assert!(
+        message.contains("Run open again"),
+        "the refusal must name the way out: {message}"
+    );
+    // The rebuild could not vouch for the tree, so the map is empty and an
+    // action fails immediately instead of reaching an element.
+    assert!(
+        matches!(
+            live.click(2).await.expect_err("no id can resolve"),
+            CoreError::ActionNotFound(2)
+        ),
+        "the tree that could not be vouched for must leave no id to act on"
+    );
+}
+
+/// The same count in a different document is still a different mapping: every
+/// number moved to the next block, so the action is refused the same way.
+#[tokio::test]
+async fn a_detached_action_space_refuses_a_tree_whose_numbers_moved() {
+    let (mut printed, _browser) = fake_session_with(
+        Vec::new(),
+        Duration::from_secs(5),
+        link_tree(&["Alpha", "Beta"]),
+        1.0,
+    )
+    .await;
+    printed.rebuild_tree().await.expect("the page reads");
+    let snapshot = printed.action_space_snapshot();
+
+    // A different document reports a new timeOrigin, so the ids move to a
+    // fresh block: 3 and 4 instead of 1 and 2.
+    let (mut live, _browser) = fake_session_with(
+        Vec::new(),
+        Duration::from_secs(5),
+        link_tree(&["Other", "Page"]),
+        2.0,
+    )
+    .await;
+    live.restore_action_space(snapshot);
+    match live
+        .rebuild_tree()
+        .await
+        .expect_err("a moved block cannot be acted on")
+    {
+        CoreError::ActionTreeMoved { detail } => {
+            assert!(
+                detail.contains("position 1") && detail.contains("[1]") && detail.contains("[3]"),
+                "{detail}"
+            );
+        }
+        other => panic!("expected an ActionTreeMoved refusal, got {other:?}"),
+    }
+}
+
+/// The check is about the page, not about the call: the same page passes, and
+/// once the tree has been checked the rest of this process rebuilds freely
+/// (the post-action tree of an `act` is legitimately a new tree).
+#[tokio::test]
+async fn a_detached_action_space_accepts_the_same_page_and_checks_only_once() {
+    let (mut printed, _browser) = fake_session_with(
+        Vec::new(),
+        Duration::from_secs(5),
+        link_tree(&["Alpha", "Beta"]),
+        1.0,
+    )
+    .await;
+    printed.rebuild_tree().await.expect("the page reads");
+    let snapshot = printed.action_space_snapshot();
+
+    let (mut live, browser) = fake_session_with(
+        Vec::new(),
+        Duration::from_secs(5),
+        link_tree(&["Alpha", "Beta"]),
+        1.0,
+    )
+    .await;
+    live.restore_action_space(snapshot);
+    live.rebuild_tree()
+        .await
+        .expect("the same page in the same order must pass");
+    assert_eq!(live.action_map().get(&2), Some(&3));
+
+    // The one check covers the tree the earlier process printed. A later
+    // rebuild in this process is the session's own tree, so a page that
+    // changed after the check must not refuse it.
+    browser.set_tree(link_tree(&["Promo", "Alpha", "Beta"]));
+    live.rebuild_tree()
+        .await
+        .expect("the check is consumed by the first rebuild");
 }
