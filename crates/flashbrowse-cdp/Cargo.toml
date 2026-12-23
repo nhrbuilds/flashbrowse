@@ -30,7 +30,13 @@ reqwest = { workspace = true }
 rustix = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-win-handles-sys = "0.1.1"
+# Clears the inherit flag on the parent's stdio handles so the browser does
+# not keep the parent's output pipe open. The call is one Win32 function, but
+# it is a call in unsafe code and this crate forbids unsafe, so the wrapper
+# crate is what makes it possible. Pinned exactly: it declares the workspace
+# MSRV, and a later version that raised it would otherwise raise the floor
+# silently.
+win-handles-sys = "=0.1.1"
 
 [dev-dependencies]
 anyhow = { workspace = true }

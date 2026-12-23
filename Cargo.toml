@@ -67,8 +67,12 @@ edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/nhrbuilds/flashbrowse"
 homepage = "https://github.com/nhrbuilds/flashbrowse"
-# The Windows dependency `win-handles-sys` declares 1.98, and the manifests
-# promise one minimum version that is true on every supported target.
+# The Windows release path calls one Win32 function through `win-handles-sys`,
+# the small crate that wraps it in safe code; both launcher crates forbid
+# unsafe code, so the call cannot be inlined, and that crate declares 1.98.
+# The dependency is pinned exactly (see the two manifests) so a later version
+# cannot raise this floor silently, and the `msrv` CI job proves the declared
+# number builds the workspace.
 rust-version = "1.98"
 
 [workspace.lints.clippy]
