@@ -100,6 +100,16 @@ impl JsonRpcError {
             data: None,
         }
     }
+
+    /// Attach the stable class of the failure as `data.kind`.
+    ///
+    /// A client that has to react to an error (snapshot again, raise a
+    /// budget, wait longer) branches on this name instead of matching the
+    /// message, which is prose.
+    pub fn with_kind(mut self, kind: &'static str) -> Self {
+        self.data = Some(serde_json::json!({ "kind": kind }));
+        self
+    }
 }
 
 /// Tool result payload (`{content, isError?}`). Content items are JSON:
@@ -166,13 +176,71 @@ pub enum McpError {
     Io(#[from] std::io::Error),
     #[error("invalid params: {0}")]
     InvalidParams(String),
+    /// A failure whose class a client can branch on.
+    ///
+    /// The class travels with the error to the JSON-RPC response as
+    /// `error.data.kind`. Names are part of the protocol surface: adding one
+    /// is additive, renaming one is a breaking change.
+    #[error("{message}")]
+    Tool {
+        /// The stable class, e.g. `timeout` or `browser`.
+        kind: &'static str,
+        /// The message a person reads.
+        message: String,
+    },
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+impl McpError {
+    /// The stable class of this failure.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Parse(_) => "parse",
+            Self::Io(_) => "io",
+            Self::InvalidParams(_) => "invalid_params",
+            Self::Tool { kind, .. } => kind,
+            Self::Internal(_) => "internal",
+        }
+    }
+}
+
+impl From<flashbrowse_core::CoreError> for McpError {
+    fn from(error: flashbrowse_core::CoreError) -> Self {
+        // The session's own class travels through unchanged, so a client sees
+        // the same name from the MCP server as from the library.
+        Self::Tool {
+            kind: error.kind(),
+            message: error.to_string(),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::negotiate;
+
+    #[test]
+    fn a_session_error_keeps_its_class() {
+        use super::McpError;
+        let not_found = McpError::from(flashbrowse_core::CoreError::ActionNotFound(7));
+        assert_eq!(not_found.kind(), "action_not_found");
+        assert_eq!(
+            not_found.to_string(),
+            "action id [7] not in current action map",
+            "the class travels with the message, it does not replace it"
+        );
+        let timed_out = McpError::from(flashbrowse_core::CoreError::WaitTimeout {
+            timeout_ms: 5,
+            condition: "a condition".to_string(),
+        });
+        assert_eq!(timed_out.kind(), "timeout");
+        assert_eq!(
+            McpError::InvalidParams("bad".to_string()).kind(),
+            "invalid_params"
+        );
+        assert_eq!(McpError::Internal("oops".to_string()).kind(), "internal");
+    }
 
     #[test]
     fn negotiates_highest_mutual() {

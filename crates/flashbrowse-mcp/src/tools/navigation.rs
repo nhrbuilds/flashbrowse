@@ -128,8 +128,7 @@ pub(super) async fn call_console(
         "list" => {
             let entries = session.console_entries(level.as_deref());
             let dropped = session.console_dropped();
-            let json =
-                serde_json::to_string(&entries).map_err(|e| McpError::Internal(e.to_string()))?;
+            let json = serde_json::to_string(&entries).map_err(McpError::from)?;
             // The console log keeps the last entries, so a caller that reads
             // a full log has to be told that earlier entries were left out.
             // The notice is a second content block, so the JSON stays
@@ -166,8 +165,7 @@ pub(super) async fn call_network(
         "list" => {
             let failed_only = arg_bool(arguments, "failed_only")?;
             let entries = session.network_entries(failed_only);
-            let json =
-                serde_json::to_string(&entries).map_err(|e| McpError::Internal(e.to_string()))?;
+            let json = serde_json::to_string(&entries).map_err(McpError::from)?;
             Ok(ToolResult::text(json))
         }
         "body" => {
@@ -283,8 +281,7 @@ pub(super) async fn call_route(
         }
         "list" => {
             let rules = session.list_routes();
-            let json =
-                serde_json::to_string(&rules).map_err(|e| McpError::Internal(e.to_string()))?;
+            let json = serde_json::to_string(&rules).map_err(McpError::from)?;
             Ok(ToolResult::text(json))
         }
         "clear" => match session.clear_routes().await {
@@ -319,8 +316,7 @@ pub(super) async fn call_contexts(
                 })
                 .collect();
             items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-            let json =
-                serde_json::to_string(&items).map_err(|e| McpError::Internal(e.to_string()))?;
+            let json = serde_json::to_string(&items).map_err(McpError::from)?;
             Ok(ToolResult::text(json))
         }
         "create" => {
@@ -339,7 +335,7 @@ pub(super) async fn call_contexts(
             if !guard.sessions.contains_key("default") {
                 let fresh = EngineSession::launch(default_config.clone())
                     .await
-                    .map_err(|e| McpError::Internal(e.to_string()))?;
+                    .map_err(McpError::from)?;
                 guard.sessions.insert("default".to_string(), fresh);
             }
             let Some(default_sess) = guard.sessions.get("default") else {
@@ -350,7 +346,7 @@ pub(super) async fn call_contexts(
             let sess = default_sess
                 .create_isolated_context(default_config)
                 .await
-                .map_err(|e| McpError::Internal(e.to_string()))?;
+                .map_err(McpError::from)?;
             guard.sessions.insert(name.clone(), sess);
             guard.active = name.clone();
             Ok(ToolResult::text(format!(
@@ -1024,14 +1020,11 @@ pub(super) async fn call_tabs(
     session
         .recover_closed_active_tab(&config)
         .await
-        .map_err(|error| McpError::Internal(error.to_string()))?;
+        .map_err(McpError::from)?;
     match action.as_str() {
         "list" => {
             let active = session.target_id().to_string();
-            let tabs = session
-                .list_tabs()
-                .await
-                .map_err(|e| McpError::Internal(e.to_string()))?;
+            let tabs = session.list_tabs().await.map_err(McpError::from)?;
             let rows: Vec<Value> = tabs
                 .into_iter()
                 .map(|t| {

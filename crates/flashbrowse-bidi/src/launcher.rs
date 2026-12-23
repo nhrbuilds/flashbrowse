@@ -96,6 +96,17 @@ impl FirefoxProcess {
     }
 
     async fn kill_tree(&mut self) {
+        // A browser that already exited can have its process id reused before
+        // this runs, and the tree kill would then land on an unrelated
+        // process (`killpg` on Unix, `taskkill /T` on Windows). Reap the exit
+        // status first: a reaped child needs no signal, and the recorded id
+        // belongs to someone else by then.
+        if let Some(child) = self.child.as_mut() {
+            if child.try_wait().ok().flatten().is_some() {
+                self.child.take();
+                return;
+            }
+        }
         if let Some(group_id) = self.process_group_id {
             if let Err(err) = kill_firefox_process_tree(group_id) {
                 tracing::debug!(target: "flashbrowse_bidi::launcher", %err, group_id, "could not signal Firefox process group");

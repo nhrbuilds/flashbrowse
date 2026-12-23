@@ -125,26 +125,34 @@ where
                 RecoveryScope::ResetSessions
             };
             let recovery = recover_interrupted_call(scope, handle, "tool timeout").await;
-            Err(McpError::Internal(format!(
-                "tools/call timed out ({recovery})"
-            )))
+            Err(McpError::Tool {
+                kind: "timeout",
+                message: format!("tools/call timed out ({recovery})"),
+            })
         }
         Ok(Err(join_err)) if join_err.is_panic() => {
             tracing::error!(target: "flashbrowse_mcp::server", tool = tool_name, "tools/call panicked");
             flashbrowse_core::async_runtime::discard_panic_payload(join_err.into_panic());
             let recovery = recover_interrupted_call(scope, handle, "tool panic").await;
-            Err(McpError::Internal(format!("tool panicked ({recovery})")))
+            Err(McpError::Tool {
+                kind: "panic",
+                message: format!("tool panicked ({recovery})"),
+            })
         }
         Ok(Err(_)) => {
             let recovery = recover_interrupted_call(scope, handle, "tool cancellation").await;
-            Err(McpError::Internal(format!(
-                "tools/call cancelled ({recovery})"
-            )))
+            Err(McpError::Tool {
+                kind: "cancelled",
+                message: format!("tools/call cancelled ({recovery})"),
+            })
         }
         Ok(Ok((_, true))) => {
             tracing::error!(target: "flashbrowse_mcp::server", tool = tool_name, "tools/call contained an internal panic");
             let recovery = recover_interrupted_call(scope, handle, "tool panic").await;
-            Err(McpError::Internal(format!("tool panicked ({recovery})")))
+            Err(McpError::Tool {
+                kind: "panic",
+                message: format!("tool panicked ({recovery})"),
+            })
         }
         Ok(Ok((res, false))) => res,
     }

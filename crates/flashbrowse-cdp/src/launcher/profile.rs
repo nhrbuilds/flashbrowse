@@ -48,6 +48,20 @@ pub(super) fn hardened_args(
 
 static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// A directory builder that creates the profile readable by its owner only.
+#[cfg(unix)]
+fn profile_dir_builder() -> std::fs::DirBuilder {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder
+}
+
+#[cfg(not(unix))]
+fn profile_dir_builder() -> std::fs::DirBuilder {
+    std::fs::DirBuilder::new()
+}
+
 pub(super) fn fresh_user_data_dir() -> std::io::Result<PathBuf> {
     // Secure temp dir: 0700, exclusive-create, symlink-rejecting (H3 fix).
     // Falls back to hash naming only for the integer suffix; creation is
@@ -63,29 +77,28 @@ pub(super) fn fresh_user_data_dir() -> std::io::Result<PathBuf> {
     seq.hash(&mut hasher);
     let hash = hasher.finish();
     let base = env::temp_dir().join(format!("flashbrowse-{}-{:x}", std::process::id(), hash));
-    // Try base, then base-N suffixes on collision/symlink.
+    // Try base, then base-N suffixes on collision.
     for attempt in 0..10u32 {
         let dir = if attempt == 0 {
             base.clone()
         } else {
             env::temp_dir().join(format!("{}-{}", base.display(), attempt))
         };
-        // Reject pre-existing symlinks (TOCTOU mitigation).
-        if let Ok(md) = std::fs::symlink_metadata(&dir) {
-            if md.file_type().is_symlink() || md.is_dir() {
-                let _ = std::fs::remove_dir_all(&dir);
-                // If it was a real dir from another run, keep probing suffixes.
-                continue;
-            }
+        // The candidate name is predictable, so anything already sitting
+        // there is a collision to step around, never something to delete.
+        // The Firefox launcher keeps the same rule for the same problem, and
+        // two launch paths that disagree about adopting a path is how one of
+        // them ends up deleting a directory it did not create.
+        if std::fs::symlink_metadata(&dir).is_ok() {
+            continue;
         }
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&dir) {
+        // `create`, never `create_dir_all`: the parent temp dir always
+        // exists, and a non-recursive create fails with `AlreadyExists` when
+        // anything appeared at this path since the check above. A directory
+        // or symlink planted in that window is therefore stepped around
+        // instead of adopted, and the `set_permissions` below only ever
+        // touches a directory this process created.
+        match profile_dir_builder().create(&dir) {
             Ok(()) => {
                 #[cfg(unix)]
                 {
@@ -98,8 +111,15 @@ pub(super) fn fresh_user_data_dir() -> std::io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
-    // Last resort: create_dir_all (better than failing the launch).
-    create_dir_all(&base)?;
+    // Every candidate collided. Create the base name without adopting a path
+    // this process did not make: `create` (not `create_dir_all`) fails when
+    // it already exists, and the error names the profile directory.
+    profile_dir_builder().create(&base).map_err(|error| {
+        std::io::Error::other(format!(
+            "could not create a Chromium profile directory at {}: {error}",
+            base.display()
+        ))
+    })?;
     Ok(base)
 }
 

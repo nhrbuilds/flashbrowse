@@ -43,6 +43,16 @@ impl ChromeProcess {
     }
 
     async fn kill_tree(&mut self) {
+        // A browser that already exited can have its process id reused before
+        // this runs, and the signal would then land on the group of an
+        // unrelated process. Reap the exit status first: a reaped child needs
+        // no signal, and the recorded group belongs to someone else by then.
+        if let Some(child) = self.child.as_mut() {
+            if child.try_wait().ok().flatten().is_some() {
+                self.child.take();
+                return;
+            }
+        }
         #[cfg(unix)]
         if let Some(pid) = self.pid() {
             // Signal the whole process group so zygote and GPU children die.
@@ -69,6 +79,13 @@ impl ChromeProcess {
     pub fn detach(mut self) -> Option<(Child, PathBuf)> {
         let child = self.child.take()?;
         let dir = std::mem::take(&mut self.user_data_dir);
+        // The pipe descriptors a `--remote-debugging-pipe` launch holds are
+        // the only file descriptors this struct owns besides the child. The
+        // persistent path detaches before it ever uses them, but `forget`
+        // would still leak them for the life of the process, so close them
+        // explicitly instead. Everything else here is plain data.
+        #[cfg(unix)]
+        drop(self.pipe_handles.take());
         std::mem::forget(self);
         Some((child, dir))
     }

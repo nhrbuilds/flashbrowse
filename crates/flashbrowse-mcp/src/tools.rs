@@ -1258,13 +1258,11 @@ async fn ensure_session<'a>(
         session
             .set_resource_policy(want_policy)
             .await
-            .map_err(|e| McpError::Internal(e.to_string()))?;
+            .map_err(McpError::from)?;
     } else if guard.active == "default" {
         let mut cfg = default_config.clone();
         cfg.resource_policy = want_policy;
-        let fresh = EngineSession::launch(cfg)
-            .await
-            .map_err(|e| McpError::Internal(e.to_string()))?;
+        let fresh = EngineSession::launch(cfg).await.map_err(McpError::from)?;
         guard.sessions.insert("default".to_string(), fresh);
     } else {
         return Err(McpError::Internal(format!(

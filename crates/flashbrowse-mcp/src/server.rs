@@ -113,7 +113,8 @@ where
         let response = JsonRpcErrorResponse {
             jsonrpc: "2.0".to_string(),
             id: Value::Null,
-            error: JsonRpcError::new(-32603, "MCP input or output failed".to_string()),
+            error: JsonRpcError::new(-32603, "MCP input or output failed".to_string())
+                .with_kind("io"),
         };
         let response_result = std::panic::AssertUnwindSafe(write_frame_tracked(
             &mut writer,

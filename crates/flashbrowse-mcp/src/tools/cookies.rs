@@ -139,7 +139,7 @@ pub(super) async fn call_cookies(
         }
     };
     Ok(ToolResult::text(
-        serde_json::to_string(&json).map_err(|e| McpError::Internal(e.to_string()))?,
+        serde_json::to_string(&json).map_err(McpError::from)?,
     ))
 }
 
@@ -224,6 +224,6 @@ pub(super) async fn call_web_storage(
         }
     };
     Ok(ToolResult::text(
-        serde_json::to_string(&json).map_err(|e| McpError::Internal(e.to_string()))?,
+        serde_json::to_string(&json).map_err(McpError::from)?,
     ))
 }

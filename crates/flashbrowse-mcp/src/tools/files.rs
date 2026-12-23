@@ -208,13 +208,11 @@ pub(super) fn storage_state_path(
         .storage_state_root
         .clone()
         .unwrap_or_else(|| flashbrowse_core::paths::cache_dir().join("storage-state"));
-    std::fs::create_dir_all(&root).map_err(|error| McpError::Internal(error.to_string()))?;
-    let root =
-        std::fs::canonicalize(&root).map_err(|error| McpError::Internal(error.to_string()))?;
+    std::fs::create_dir_all(&root).map_err(McpError::from)?;
+    let root = std::fs::canonicalize(&root).map_err(McpError::from)?;
     let path = root.join(format!("{name}.json"));
     if path.exists() {
-        let canonical =
-            std::fs::canonicalize(&path).map_err(|error| McpError::Internal(error.to_string()))?;
+        let canonical = std::fs::canonicalize(&path).map_err(McpError::from)?;
         if !canonical.starts_with(&root) {
             return Err(McpError::InvalidParams(
                 "storage-state file resolves outside the configured root".into(),
@@ -300,8 +298,8 @@ pub(super) fn mcp_file_root(
         .mcp_file_root
         .clone()
         .unwrap_or_else(|| flashbrowse_core::paths::cache_dir().join("files"));
-    std::fs::create_dir_all(&root).map_err(|error| McpError::Internal(error.to_string()))?;
-    std::fs::canonicalize(root).map_err(|error| McpError::Internal(error.to_string()))
+    std::fs::create_dir_all(&root).map_err(McpError::from)?;
+    std::fs::canonicalize(root).map_err(McpError::from)
 }
 
 pub(super) fn resolve_upload_files(
@@ -400,9 +398,8 @@ pub(super) async fn call_storage_state(
             let state = session
                 .export_storage_state()
                 .await
-                .map_err(|error| McpError::Internal(error.to_string()))?;
-            let encoded = serde_json::to_vec_pretty(&state)
-                .map_err(|error| McpError::Internal(error.to_string()))?;
+                .map_err(McpError::from)?;
+            let encoded = serde_json::to_vec_pretty(&state).map_err(McpError::from)?;
             // The file carries plaintext cookies, so it is created 0600
             // from birth: there must be no window in which another user on the
             // machine can read it. The write goes to a temporary file in the
@@ -427,7 +424,7 @@ pub(super) async fn call_storage_state(
                 Err(flashbrowse_core::CoreError::StorageState(message)) => {
                     Err(McpError::InvalidParams(message))
                 }
-                Err(error) => Err(McpError::Internal(error.to_string())),
+                Err(error) => Err(McpError::from(error)),
             }
         }
         _ => Err(McpError::InvalidParams(

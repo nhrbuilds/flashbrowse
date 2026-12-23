@@ -34,7 +34,7 @@ pub(super) async fn call_locator(
         "match_count": locator.match_count,
     });
     Ok(ToolResult::text(
-        serde_json::to_string(&json).map_err(|e| McpError::Internal(e.to_string()))?,
+        serde_json::to_string(&json).map_err(McpError::from)?,
     ))
 }
 
@@ -79,6 +79,6 @@ pub(super) async fn call_find(
         "truncated": results.truncated,
     });
     Ok(ToolResult::text(
-        serde_json::to_string(&json).map_err(|e| McpError::Internal(e.to_string()))?,
+        serde_json::to_string(&json).map_err(McpError::from)?,
     ))
 }

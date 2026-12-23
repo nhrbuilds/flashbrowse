@@ -423,6 +423,97 @@ pub enum CoreError {
     },
 }
 
+impl CoreError {
+    /// A stable name for the class of this failure.
+    ///
+    /// A client that has to decide what to do next (snapshot again, raise the
+    /// budget, wait longer) should branch on this name rather than on the
+    /// message text, which is prose and changes. The set is part of the
+    /// surface a client sees: adding a name is additive, renaming one is a
+    /// breaking change, and a class that gains a variant keeps its name.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Cdp(_) | Self::Bidi(_) => "browser",
+            Self::Json(_) => "serialization",
+            Self::ActionNotFound(_) => "action_not_found",
+            Self::ActionTreeMoved { .. } => "action_tree_moved",
+            Self::ActionIdSpaceExhausted => "action_id_exhausted",
+            Self::NoBackendId(_) | Self::NoBoxModel(_) => "action_unavailable",
+            Self::InvalidScrollDirection(_)
+            | Self::UnsupportedKey(_)
+            | Self::NotACombobox { .. }
+            | Self::InvalidSelector { .. }
+            | Self::InvalidPattern { .. }
+            | Self::LocatorNotUnique { .. } => "invalid_params",
+            Self::NavigationFailed(_) => "navigation_failed",
+            Self::NavigationStale { .. } => "navigation_stale",
+            Self::Url(_) => "url_refused",
+            Self::HttpAuthRefused { .. } => "http_auth_refused",
+            Self::EvaluationFailed(_) => "evaluation_failed",
+            Self::AttachUnreachable(_) => "browser_unreachable",
+            Self::StorageState(_) => "storage_state_refused",
+            Self::CookieRefused(_) => "cookie_refused",
+            Self::WaitTimeout { .. } => "timeout",
+            Self::UnsupportedEngine(_) => "unsupported_engine",
+            Self::UnsupportedOnEngine { .. } => "unsupported_on_engine",
+            Self::MarksFailed(_) => "screenshot_marks_failed",
+            Self::TargetNotFound { .. } => "target_not_found",
+            Self::AmbiguousTarget { .. } => "target_ambiguous",
+            Self::TargetNotActionable { .. } => "target_not_actionable",
+            Self::SelectNoMatch { .. } | Self::SelectFailed(_) => "select_failed",
+            Self::ContextNotDisposed(_) => "context_not_disposed",
+            Self::ActionRefused { .. } => "action_refused",
+            Self::RequestTooLarge { .. } => "request_too_large",
+        }
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::CoreError;
+
+    #[test]
+    fn a_class_is_a_name_and_not_the_message() {
+        // The MCP server sends these names to a client, which branches on
+        // them, so a change here is a change to the protocol surface.
+        assert_eq!(
+            CoreError::WaitTimeout {
+                timeout_ms: 5,
+                condition: "a condition".to_string(),
+            }
+            .kind(),
+            "timeout"
+        );
+        assert_eq!(CoreError::ActionNotFound(7).kind(), "action_not_found");
+        assert_eq!(
+            CoreError::ActionTreeMoved {
+                detail: "the tree moved".to_string()
+            }
+            .kind(),
+            "action_tree_moved"
+        );
+        assert_eq!(
+            CoreError::NavigationStale {
+                requested: "https://a.test/".to_string(),
+                shown: "https://b.test/".to_string(),
+                reason: "a reason".to_string(),
+            }
+            .kind(),
+            "navigation_stale"
+        );
+        assert_eq!(
+            CoreError::RequestTooLarge {
+                kind: "evaluate expression".to_string(),
+                size: 2,
+                limit: 1,
+            }
+            .kind(),
+            "request_too_large",
+            "the field named kind is not the class"
+        );
+    }
+}
+
 /// The identity of a settled document, as a session file stores it.
 ///
 /// `time_origin` is `performance.timeOrigin` of the document and `url` the

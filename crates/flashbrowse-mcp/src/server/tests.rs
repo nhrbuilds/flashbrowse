@@ -236,6 +236,7 @@ async fn reader_poll_panic_returns_a_transport_error_frame() {
     assert_eq!(response["id"], Value::Null);
     assert_eq!(response["error"]["code"], -32603);
     assert_eq!(response["error"]["message"], "MCP input or output failed");
+    assert_eq!(response["error"]["data"]["kind"], "io");
 }
 
 #[test]
@@ -301,13 +302,17 @@ async fn isolated_tool_call_catches_panic_and_resets_session_manager() {
         },
     )
     .await
-    .expect_err("panic must map to McpError::Internal");
+    .expect_err("a contained panic must become an error frame");
 
     match err {
-        McpError::Internal(msg) => {
-            assert!(msg.contains("session reset"), "unexpected message: {msg}");
+        McpError::Tool { kind, message } => {
+            assert_eq!(kind, "panic", "a client branches on the class");
+            assert!(
+                message.contains("session reset"),
+                "unexpected message: {message}"
+            );
         }
-        other => panic!("expected Internal error, got {other:?}"),
+        other => panic!("expected a panicked tool error, got {other:?}"),
     }
     let guard = handle.lock().await;
     assert_eq!(guard.active_name(), "default");
@@ -360,14 +365,17 @@ async fn isolated_tool_call_aborts_task_on_timeout() {
         },
     )
     .await
-    .expect_err("timeout must return McpError::Internal");
+    .expect_err("a timeout must become an error frame");
 
     assert!(!Arc::ptr_eq(&old_handle, &handle));
     drop(old_guard);
 
     match err {
-        McpError::Internal(msg) => assert!(msg.contains("timed out"), "{msg}"),
-        other => panic!("expected timeout Internal error, got {other:?}"),
+        McpError::Tool { kind, message } => {
+            assert_eq!(kind, "timeout", "a client branches on the class");
+            assert!(message.contains("timed out"), "{message}");
+        }
+        other => panic!("expected a timed-out tool error, got {other:?}"),
     }
     tokio::time::timeout(Duration::from_secs(1), async {
         while !dropped.load(Ordering::SeqCst) {
@@ -765,6 +773,10 @@ async fn a_hanging_tool_call_hits_the_outer_deadline_and_the_connection_survives
     assert_eq!(
         timed_out["error"]["code"], -32603,
         "a timed-out call must be an internal error: {timed_out}"
+    );
+    assert_eq!(
+        timed_out["error"]["data"]["kind"], "timeout",
+        "a client must see the class without matching the message: {timed_out}"
     );
     let message = timed_out["error"]["message"]
         .as_str()

@@ -432,6 +432,11 @@ mutually exclusive. The full `ActionMap` and compressed nodes
 stay in the session during an outline, so an action id from the full tree,
 `browser_find`, or a later section snapshot works without re-navigation.
 
+A page cursor counts lines in the plan of the call that printed it, so a
+cursor from a `--section` call names a different line on a later call that
+drops the section. Page through one scope, or start the whole tree again from
+line 1.
+
 The MCP snapshot report includes `total_nodes`, `total_chars`,
 `estimated_tokens`, `omitted_actionable_nodes`, `outline`, `truncated_by`,
 `next_page`, `omitted_optional` and `target_missing` alongside the existing

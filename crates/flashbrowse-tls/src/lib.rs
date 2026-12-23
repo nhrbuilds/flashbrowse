@@ -168,13 +168,20 @@ fn is_secret_key(key: &str) -> bool {
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase();
-    const FRAGMENTS: [&str; 6] = [
+    const FRAGMENTS: [&str; 10] = [
         "token",
         "secret",
         "password",
         "signature",
         "credential",
         "apikey",
+        // Vendor spellings of the same thing: an access key, a key id and a
+        // secret pair. A name that carries one of these is a credential even
+        // when the value itself is short.
+        "accesskey",
+        "keyid",
+        "apisecret",
+        "sigv4",
     ];
     FRAGMENTS
         .iter()
@@ -517,7 +524,12 @@ mod tests {
             "X-Amz-Credential",
             "X-Goog-Signature",
             "sigv4",
+            "sigv4_id",
             "csrf_token",
+            "access_key",
+            "access_key_id",
+            "key_id",
+            "api_secret",
         ] {
             let url = format!("wss://example.com/session?{key}=value");
             assert!(

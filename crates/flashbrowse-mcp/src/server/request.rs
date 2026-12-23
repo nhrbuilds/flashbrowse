@@ -339,7 +339,8 @@ where
                             let resp = JsonRpcErrorResponse {
                                 jsonrpc: "2.0".to_string(),
                                 id,
-                                error: JsonRpcError::new(-32603, e.to_string()),
+                                error: JsonRpcError::new(-32603, e.to_string())
+                                    .with_kind(e.kind()),
                             };
                             write_frame_tracked(&mut writer, &resp, output_started).await?;
                         }
@@ -392,7 +393,8 @@ where
                 let response = JsonRpcErrorResponse {
                     jsonrpc: "2.0".to_string(),
                     id,
-                    error: JsonRpcError::new(-32603, format!("internal failure ({recovery})")),
+                    error: JsonRpcError::new(-32603, format!("internal failure ({recovery})"))
+                        .with_kind("internal"),
                 };
                 write_frame_tracked(&mut writer, &response, output_started).await?;
             }
@@ -414,7 +416,8 @@ where
                     let response = JsonRpcErrorResponse {
                         jsonrpc: "2.0".to_string(),
                         id: request_id.unwrap_or(Value::Null),
-                        error: JsonRpcError::new(-32603, format!("internal failure ({recovery})")),
+                        error: JsonRpcError::new(-32603, format!("internal failure ({recovery})"))
+                            .with_kind("internal"),
                     };
                     write_frame_tracked(&mut writer, &response, output_started).await?;
                 }
@@ -433,7 +436,8 @@ where
                     let response = JsonRpcErrorResponse {
                         jsonrpc: "2.0".to_string(),
                         id: request_id.unwrap_or(Value::Null),
-                        error: JsonRpcError::new(-32603, format!("internal failure ({recovery})")),
+                        error: JsonRpcError::new(-32603, format!("internal failure ({recovery})"))
+                            .with_kind("internal"),
                     };
                     write_frame_tracked(&mut writer, &response, output_started).await?;
                 }

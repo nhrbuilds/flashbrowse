@@ -93,12 +93,17 @@ pub(crate) fn require_runtime() -> Result<(), CdpError> {
         })
 }
 
+/// The JSON nesting depth both transports accept.
+///
+/// The WebDriver BiDi transport reads its frames with the same number, so a
+/// message one engine accepts is not refused by the other.
+const MAX_JSON_DEPTH: usize = 120;
+
 /// Validate library values before recursive JSON operations.
 pub fn validate_json_depth(value: &Value) -> Result<(), CdpError> {
-    const MAX_DEPTH: usize = 120;
     let mut pending = vec![(value, 0usize)];
     while let Some((value, depth)) = pending.pop() {
-        if depth >= MAX_DEPTH {
+        if depth >= MAX_JSON_DEPTH {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "JSON nesting exceeds the CDP depth limit",
@@ -150,7 +155,7 @@ impl std::io::Write for BoundedJsonWriter {
                     b'"' => self.in_string = true,
                     b'{' | b'[' => {
                         self.depth = self.depth.saturating_add(1);
-                        if self.depth >= 120 {
+                        if self.depth >= MAX_JSON_DEPTH {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
                                 "JSON nesting exceeds the CDP depth limit",

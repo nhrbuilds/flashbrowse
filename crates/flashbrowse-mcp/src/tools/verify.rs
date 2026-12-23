@@ -131,6 +131,6 @@ pub(super) async fn call_verify(
         "checks": outcomes,
     });
     Ok(ToolResult::text(
-        serde_json::to_string(&json).map_err(|e| McpError::Internal(e.to_string()))?,
+        serde_json::to_string(&json).map_err(McpError::from)?,
     ))
 }

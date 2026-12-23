@@ -29,7 +29,11 @@ pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// WebSocket connect budget.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_JSON_DEPTH: usize = 128;
+/// The JSON nesting depth both transports accept.
+///
+/// The CDP transport reads its frames with the same number, so a message one
+/// engine accepts is not refused by the other.
+const MAX_JSON_DEPTH: usize = 120;
 
 type PendingMap = DashMap<u64, (String, oneshot::Sender<Result<Value, BidiError>>)>;
 
