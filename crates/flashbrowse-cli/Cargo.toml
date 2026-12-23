@@ -16,10 +16,10 @@ name = "flashbrowse"
 path = "src/main.rs"
 
 [dependencies]
-flashbrowse-bidi = { version = "1.13.0", path = "../flashbrowse-bidi" }
-flashbrowse-cdp = { version = "1.13.0", path = "../flashbrowse-cdp" }
-flashbrowse-core = { version = "1.13.0", path = "../flashbrowse-core" }
-flashbrowse-mcp = { version = "1.13.0", path = "../flashbrowse-mcp" }
+flashbrowse-bidi = { version = "1.14.0", path = "../flashbrowse-bidi" }
+flashbrowse-cdp = { version = "1.14.0", path = "../flashbrowse-cdp" }
+flashbrowse-core = { version = "1.14.0", path = "../flashbrowse-core" }
+flashbrowse-mcp = { version = "1.14.0", path = "../flashbrowse-mcp" }
 tokio = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
@@ -36,7 +36,7 @@ ring = { workspace = true }
 
 [dev-dependencies]
 # CI must fail if browser-backed CLI tests silently skip for missing Chrome.
-flashbrowse-cdp = { version = "1.13.0", path = "../flashbrowse-cdp" }
+flashbrowse-cdp = { version = "1.14.0", path = "../flashbrowse-cdp" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
