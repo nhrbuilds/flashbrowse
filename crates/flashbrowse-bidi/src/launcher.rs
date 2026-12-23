@@ -58,12 +58,24 @@ pub struct FirefoxProcess {
     firefox_path: PathBuf,
     user_data_dir: PathBuf,
     owned_dir: bool,
+    stderr_tail: Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 impl FirefoxProcess {
     /// WebDriver BiDi session WebSocket URL (`ws://127.0.0.1:<port>/session`).
     pub fn ws_url(&self) -> &str {
         &self.ws_url
+    }
+
+    /// The last 8 KiB Firefox wrote to stderr, trimmed.
+    ///
+    /// Empty when Firefox wrote nothing. A timeout can quote this tail to show
+    /// what the browser itself reported while it was running.
+    pub fn stderr_tail(&self) -> String {
+        let Ok(buf) = self.stderr_tail.lock() else {
+            return String::new();
+        };
+        String::from_utf8_lossy(&buf).trim_end().to_string()
     }
 
     /// Resolved Firefox binary path.
@@ -271,9 +283,53 @@ user_pref("browser.tabs.warnOnClose", false);
 user_pref("dom.disable_open_during_load", false);
 "#;
 
+/// RemoteAgent log level names accepted by `remote.log.level`, which Firefox
+/// compares case-sensitively.
+const REMOTE_LOG_LEVELS: &[&str] = &["Trace", "Debug", "Config", "Info", "Warn", "Error", "Fatal"];
+
+/// Environment variable that asks an owned temporary profile for RemoteAgent
+/// protocol logging. The value is a `remote.log.level` name; unset or invalid
+/// values leave the profile at Firefox's default.
+const FIREFOX_LOG_ENV: &str = "FLASHBROWSE_FIREFOX_LOG";
+
+fn known_remote_log_level(value: &str) -> Option<&'static str> {
+    REMOTE_LOG_LEVELS
+        .iter()
+        .copied()
+        .find(|level| *level == value)
+}
+
+fn configured_remote_log_level() -> Option<&'static str> {
+    let raw = env::var(FIREFOX_LOG_ENV).ok()?;
+    let value = raw.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match known_remote_log_level(value) {
+        Some(level) => Some(level),
+        None => {
+            tracing::warn!(
+                target: "flashbrowse_bidi::launcher",
+                value,
+                "FLASHBROWSE_FIREFOX_LOG is not a remote.log.level name; ignoring"
+            );
+            None
+        }
+    }
+}
+
+fn temp_profile_prefs(remote_log_level: Option<&str>) -> String {
+    let mut prefs = TEMP_PROFILE_PREFS.to_string();
+    if let Some(level) = remote_log_level {
+        prefs.push_str(&format!("user_pref(\"remote.log.level\", \"{level}\");\n"));
+    }
+    prefs
+}
+
 fn prepare_profile_prefs(profile_dir: &Path, owned: bool) -> std::io::Result<()> {
     if owned {
-        std::fs::write(profile_dir.join("user.js"), TEMP_PROFILE_PREFS)?;
+        let prefs = temp_profile_prefs(configured_remote_log_level());
+        std::fs::write(profile_dir.join("user.js"), prefs)?;
     }
     Ok(())
 }
@@ -375,11 +431,16 @@ async fn launch_firefox_inner(opts: FirefoxLaunchOptions) -> Result<FirefoxProce
         firefox_path,
         user_data_dir,
         owned_dir,
+        stderr_tail: Arc::new(std::sync::Mutex::new(Vec::new())),
     };
 
-    let ws_url = match await_bidi_ws_url(process.child.as_mut().ok_or_else(|| {
-        BidiError::Io(std::io::Error::other("Firefox process was already stopped"))
-    })?)
+    let stderr_tail = Arc::clone(&process.stderr_tail);
+    let ws_url = match await_bidi_ws_url(
+        process.child.as_mut().ok_or_else(|| {
+            BidiError::Io(std::io::Error::other("Firefox process was already stopped"))
+        })?,
+        stderr_tail,
+    )
     .await
     {
         Ok(url) => url,
@@ -400,7 +461,13 @@ async fn launch_firefox_inner(opts: FirefoxLaunchOptions) -> Result<FirefoxProce
     Ok(process)
 }
 
-async fn await_bidi_ws_url(child: &mut Child) -> Result<String, BidiError> {
+/// Cap on the bytes kept from Firefox stderr over the life of a process.
+const MAX_STDERR_TAIL: usize = 8 * 1024;
+
+async fn await_bidi_ws_url(
+    child: &mut Child,
+    tail: Arc<std::sync::Mutex<Vec<u8>>>,
+) -> Result<String, BidiError> {
     let stderr = child.stderr.take().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::BrokenPipe,
@@ -408,7 +475,6 @@ async fn await_bidi_ws_url(child: &mut Child) -> Result<String, BidiError> {
         )
     })?;
     let (tx, rx) = oneshot::channel::<String>();
-    let tail = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let tail_task = Arc::clone(&tail);
 
     // The reader keeps draining for as long as this process lives. Closing the
@@ -420,7 +486,6 @@ async fn await_bidi_ws_url(child: &mut Child) -> Result<String, BidiError> {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
         const MAX_LINE: usize = 64 * 1024;
-        const MAX_TAIL: usize = 8 * 1024;
         let mut line = Vec::new();
         let mut discard = false;
         let mut sent = false;
@@ -445,8 +510,8 @@ async fn await_bidi_ws_url(child: &mut Child) -> Result<String, BidiError> {
                 if !discard && !line.is_empty() {
                     if let Ok(mut buf) = tail_task.lock() {
                         buf.extend_from_slice(&line);
-                        if buf.len() > MAX_TAIL {
-                            let excess = buf.len().saturating_sub(MAX_TAIL);
+                        if buf.len() > MAX_STDERR_TAIL {
+                            let excess = buf.len().saturating_sub(MAX_STDERR_TAIL);
                             buf.drain(..excess);
                         }
                     }
@@ -478,8 +543,8 @@ async fn await_bidi_ws_url(child: &mut Child) -> Result<String, BidiError> {
                     if let Ok(mut buf) = tail_task.lock() {
                         buf.extend_from_slice(&line);
                         buf.push(b'\n');
-                        if buf.len() > MAX_TAIL {
-                            let excess = buf.len().saturating_sub(MAX_TAIL);
+                        if buf.len() > MAX_STDERR_TAIL {
+                            let excess = buf.len().saturating_sub(MAX_STDERR_TAIL);
                             buf.drain(..excess);
                         }
                     }
@@ -802,6 +867,29 @@ mod tests {
         assert!(prefs.contains("browser.startup.homepage"));
         assert!(!prefs.contains("remote.active-protocols"));
         let _ = std::fs::remove_dir_all(profile);
+    }
+
+    #[test]
+    fn remote_log_level_is_written_only_when_requested() {
+        let plain = super::temp_profile_prefs(None);
+        assert!(!plain.contains("remote.log.level"));
+
+        let trace = super::temp_profile_prefs(Some("Trace"));
+        assert!(trace.contains("user_pref(\"remote.log.level\", \"Trace\");"));
+        assert!(trace.starts_with(super::TEMP_PROFILE_PREFS));
+    }
+
+    #[test]
+    fn remote_log_level_accepts_only_known_names() {
+        for level in super::REMOTE_LOG_LEVELS {
+            assert_eq!(super::known_remote_log_level(level), Some(*level));
+        }
+        assert_eq!(super::known_remote_log_level("trace"), None);
+        assert_eq!(super::known_remote_log_level("verbose"), None);
+        assert_eq!(
+            super::known_remote_log_level("Trace\"); user_pref(\"x"),
+            None
+        );
     }
 
     #[cfg(unix)]

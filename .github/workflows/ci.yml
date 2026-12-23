@@ -335,6 +335,11 @@ jobs:
           # genuinely cannot hold; their full-Chrome coverage is the dedicated
           # step above, which sets the same variable.
           FLASHBROWSE_REQUIRE_FULL_CHROME: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+          # Windows is where the intermittent first-navigation stall shows up.
+          # RemoteAgent's own protocol log is appended to a navigate timeout
+          # so the next occurrence names what Firefox waited on. Other legs
+          # keep Firefox's default logging level.
+          FLASHBROWSE_FIREFOX_LOG: ${{ matrix.os == 'windows-latest' && 'Trace' || '' }}
 
       - run: cargo test --release --workspace --test mcp_malformed_smoke
 

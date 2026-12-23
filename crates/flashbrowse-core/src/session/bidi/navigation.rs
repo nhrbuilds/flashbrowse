@@ -5,13 +5,15 @@ use crate::session::navigation_identity::{
 use crate::session::{document_block, shift_tree_into_block};
 
 /// Append what the browser reported since the navigation was sent to a
-/// navigate timeout.
+/// navigate timeout, plus what Firefox wrote to stderr while the navigation
+/// was waiting.
 ///
 /// Only a timeout carries a detail of its own; every other error is reported
 /// exactly as the browser or the transport produced it.
 fn with_request_evidence(
     error: flashbrowse_bidi::BidiError,
     requests: usize,
+    firefox_stderr: Option<&str>,
 ) -> flashbrowse_bidi::BidiError {
     match error {
         flashbrowse_bidi::BidiError::Timeout { method, detail } => {
@@ -19,14 +21,18 @@ fn with_request_evidence(
                 "the browser reported {requests} request{} since the navigation was sent",
                 if requests == 1 { "" } else { "s" }
             );
-            flashbrowse_bidi::BidiError::Timeout {
-                method,
-                detail: if detail.is_empty() {
-                    evidence
-                } else {
-                    format!("{detail}; {evidence}")
-                },
+            let mut detail = if detail.is_empty() {
+                evidence
+            } else {
+                format!("{detail}; {evidence}")
+            };
+            if let Some(tail) = firefox_stderr {
+                let trimmed = tail.trim_end();
+                if !trimmed.is_empty() {
+                    detail.push_str(&format!("\nFirefox stderr tail:\n{trimmed}"));
+                }
             }
+            flashbrowse_bidi::BidiError::Timeout { method, detail }
         }
         other => other,
     }
@@ -156,7 +162,15 @@ impl BidiSession {
                 // a timeout, because zero means the browser never sent it and
                 // more means nothing answered it.
                 let requests = self.net.requests_since_reset();
-                return Err(CoreError::Bidi(with_request_evidence(err, requests)));
+                let firefox_stderr = self
+                    .firefox
+                    .as_ref()
+                    .map(flashbrowse_bidi::FirefoxProcess::stderr_tail);
+                return Err(CoreError::Bidi(with_request_evidence(
+                    err,
+                    requests,
+                    firefox_stderr.as_deref(),
+                )));
             }
         };
         let nav_ms = t_nav.elapsed().as_millis() as u64;
@@ -635,6 +649,50 @@ impl BidiSession {
                 });
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_request_evidence;
+    use flashbrowse_bidi::BidiError;
+
+    fn timeout_detail(error: BidiError) -> String {
+        match error {
+            BidiError::Timeout { detail, .. } => detail,
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn navigate_timeout_quotes_firefox_stderr_when_present() {
+        let error = BidiError::Timeout {
+            method: "browsingContext.navigate".to_string(),
+            detail: "no load event within 30s".to_string(),
+        };
+        let detail = timeout_detail(with_request_evidence(
+            error,
+            2,
+            Some("RemoteAgent TRACE Received: network.beforeRequestSent\n\n"),
+        ));
+        assert_eq!(
+            detail,
+            "no load event within 30s; the browser reported 2 requests since the navigation was sent\nFirefox stderr tail:\nRemoteAgent TRACE Received: network.beforeRequestSent"
+        );
+    }
+
+    #[test]
+    fn navigate_timeout_without_stderr_adds_no_tail_heading() {
+        for stderr in [None, Some(""), Some(" \n")] {
+            let error = BidiError::Timeout {
+                method: "browsingContext.navigate".to_string(),
+                detail: String::new(),
+            };
+            assert_eq!(
+                timeout_detail(with_request_evidence(error, 1, stderr)),
+                "the browser reported 1 request since the navigation was sent"
+            );
         }
     }
 }
