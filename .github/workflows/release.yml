@@ -40,15 +40,24 @@ jobs:
         run: |
           set -euo pipefail
           # The list is filtered by this exact commit, so a green run of an
-          # earlier commit cannot stand in for this one.
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=30")"
-          green="$(printf '%s' "$runs" | jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
-          if [ "$green" -eq 0 ]; then
-            printf '%s' "$runs" | jq -r '.workflow_runs[] | "  CI run \(.run_number) \(.created_at): \(.status)/\(.conclusion // "in progress")"'
-            echo "::error::$GITHUB_REF_NAME tags a commit with no successful CI run. Let CI finish green on main, then tag; a release publishes in minutes and cannot be taken back."
+          # earlier commit cannot stand in for this one. Only a push run counts:
+          # the scheduled run audits and skips every other job, so a green
+          # audit-only run is not evidence that the suite ran.
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=30")"
+          printf '%s' "$runs" | jq -r '.workflow_runs[] | select(.event == "push") | "  CI run \(.run_number) \(.created_at): \(.status)/\(.conclusion // "in progress")"'
+          run_id="$(printf '%s' "$runs" | jq -r '[.workflow_runs[] | select(.event == "push" and .conclusion == "success")][0].id // empty')"
+          if [ -z "$run_id" ]; then
+            echo "::error::$GITHUB_REF_NAME tags a commit with no successful push CI run. Let CI finish green on main, then tag; a release publishes in minutes and cannot be taken back."
             exit 1
           fi
-          echo "the commit has a successful CI run"
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100")"
+          skipped="$(printf '%s' "$jobs" | jq '[.jobs[] | select(.conclusion == "skipped")] | length')"
+          if [ "$skipped" -ne 0 ]; then
+            printf '%s' "$jobs" | jq -r '.jobs[] | select(.conclusion == "skipped") | "  skipped: \(.name)"'
+            echo "::error::CI run $run_id is green but skipped $skipped job(s), so it did not run the suite. Let a run where every job executed finish green, then tag."
+            exit 1
+          fi
+          echo "the commit has a successful push CI run that executed every job (run $run_id)"
 
   build:
     needs: gate
