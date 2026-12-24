@@ -22,12 +22,14 @@ A patch release for Firefox on Windows and for the test and CI harness around it
 
 ### Changed
 
-- **CI matrices run one job at a time.** `max-parallel: 1` on the build + test,
-  soak and release build matrices in `ci.yml` and the build matrix in
-  `release.yml`: GitHub's hosted macOS arm64 runners cancelled queued jobs
-  after 15 minutes, so each of those matrices is serialized. The cost is wall
-  time on the slower matrix, where the Windows build + test leg now starts
-  after the other two finish.
+- **Every macOS leg of a CI run queues behind the others in one concurrency
+  group.** GitHub's hosted macOS arm64 runners cancelled queued jobs after 15
+  minutes, so the macOS legs of the build + test, soak and release build jobs
+  in `ci.yml` and of the build job in `release.yml` share one job-level
+  concurrency group (with `queue: max`, so each waits its turn instead of
+  replacing a pending job), while the ubuntu and windows legs run in parallel
+  as before. Serializing the whole matrix with `max-parallel: 1` had pushed
+  the build + test wall time to over two hours.
 
 ### Fixed
 
