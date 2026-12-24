@@ -101,6 +101,13 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      # GitHub's annotation on cancelled macOS jobs: "The job was not acquired
+      # by Runner of type hosted even after multiple attempts. Due to capacity
+      # constraints, jobs targeting macOS arm64 runners may experience longer
+      # queue times." (runs 51475180832 and 51458982409). max-parallel applies
+      # to the whole matrix, one leg at a time; a scheduling change, not a fix
+      # for the pool's capacity.
+      max-parallel: 1
       matrix:
         os: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -362,6 +369,13 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # GitHub's annotation on cancelled macOS jobs: "The job was not acquired
+      # by Runner of type hosted even after multiple attempts. Due to capacity
+      # constraints, jobs targeting macOS arm64 runners may experience longer
+      # queue times." (runs 51475180832 and 51458982409). max-parallel applies
+      # to the whole matrix, one leg at a time; a scheduling change, not a fix
+      # for the pool's capacity.
+      max-parallel: 1
       matrix:
         os: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -734,6 +748,13 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # GitHub's annotation on cancelled macOS jobs: "The job was not acquired
+      # by Runner of type hosted even after multiple attempts. Due to capacity
+      # constraints, jobs targeting macOS arm64 runners may experience longer
+      # queue times." (runs 51475180832 and 51458982409). max-parallel applies
+      # to the whole matrix, one leg at a time; a scheduling change, not a fix
+      # for the pool's capacity.
+      max-parallel: 1
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
