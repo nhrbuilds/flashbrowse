@@ -7,14 +7,15 @@ release's numbers are only worth anything with the binary that produced them.
 
 Each entry below is a tag on `main`, annotated except for v1.8.1, which is a
 lightweight tag. v1.0.0 predates the first tag (v1.0.1) and is listed because
-the changelog records it. The current release is v1.14.0,
-published 2026-12-23 with five platform archives, `SHA256SUMS` and
+the changelog records it. The current release is v1.14.1,
+published 2026-12-24 with five platform archives, `SHA256SUMS` and
 `release-manifest.json`:
-<https://github.com/nhrbuilds/flashbrowse/releases/tag/v1.14.0>.
+<https://github.com/nhrbuilds/flashbrowse/releases/tag/v1.14.1>.
 v1.13.0 was the first release whose six crates are published on crates.io.
 
 | Tag | Date | Headline | Notes | Soak reports from that release's binary |
 |---|---|---|---|---|
+| v1.14.1 | 2026-12-24 | Firefox on Windows gets a drained stdout pipe, and the test and CI harness around it | [changelog](../CHANGELOG.md#1141---2026-12-24) | none retained; see the note below |
 | v1.14.0 | 2026-12-23 | The pager that cannot stall, the estimator that cannot under-count, and the closed metadata range | [changelog](../CHANGELOG.md#1140---2026-12-23) | none retained; see the note below |
 | v1.13.0 | 2026-12-20 | A token budget that spends the ceiling instead of falling off a cliff | [changelog](../CHANGELOG.md#1130---2026-12-20) | none retained; see the note below |
 | v1.12.2 | 2026-12-19 | The marked capture's omission count | [changelog](../CHANGELOG.md#1122---2026-12-19) | none retained; see the note below |
@@ -45,14 +46,14 @@ v1.13.0 was the first release whose six crates are published on crates.io.
 
 Two of these need saying plainly rather than as a blank cell:
 
-- **v1.12.1, v1.12.2, v1.13.0 and v1.14.0 have no retained soak pair.** v1.12.1
-  and v1.12.2 were covered by the five-minute soaks in their CI runs (13 of 13
-  jobs green on each release head) and by 30-minute runs on the same source
-  line, but the 30-minute reports of those runs were not committed. v1.13.0 was
-  cut from the same CI chain, and v1.14.0 from a run whose soak jobs passed on
-  all three platforms (the v18 suites on Chrome and Firefox and the default
-  Chrome suite); neither has a committed 30-minute pair. `RELEASE.md` asks for
-  the pair, and the next release should commit it.
+- **v1.12.1, v1.12.2, v1.13.0, v1.14.0 and v1.14.1 have no retained soak
+  pair.** v1.12.1 and v1.12.2 were covered by the five-minute soaks in their CI
+  runs (13 of 13 jobs green on each release head) and by 30-minute runs on the
+  same source line, but the 30-minute reports of those runs were not committed.
+  v1.13.0 was cut from the same CI chain, and v1.14.0 and v1.14.1 from runs
+  whose soak jobs passed on all three platforms (the v18 suites on Chrome and
+  Firefox and the default Chrome suite); none of them has a committed 30-minute
+  pair. `RELEASE.md` asks for the pair, and the next release should commit it.
 - **The v1.6.0 and v1.5.0 reports predate the version field.** They are named for
   the release and were run against its binary, but the report files themselves
   record no binary version or digest, so they cannot be checked the way a later
