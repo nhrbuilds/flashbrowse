@@ -393,10 +393,8 @@ async fn launch_firefox_inner(opts: FirefoxLaunchOptions) -> Result<FirefoxProce
         .arg(&port_str)
         .args(&opts.extra_args)
         .arg("about:blank")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
         .kill_on_drop(true);
+    configure_firefox_stdio(&mut command);
     #[cfg(unix)]
     configure_process_group(&mut command);
     #[cfg(windows)]
@@ -461,8 +459,50 @@ async fn launch_firefox_inner(opts: FirefoxLaunchOptions) -> Result<FirefoxProce
     Ok(process)
 }
 
+/// Give Firefox real pipes for stdout and stderr, and no stdin.
+///
+/// A NUL stdout is a character device, and Firefox's Windows launcher only
+/// passes file and pipe handles to the browser: the browser then started with
+/// a stale `STD_OUTPUT_HANDLE` number that its own child launch put into a
+/// `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` once another handle reused the number,
+/// failing `CreateProcess` with ERROR_INVALID_PARAMETER (Windows run
+/// 51458982409 job 159019350055). A pipe is inherited with the inheritable
+/// flag set, so both standard streams stay valid in the browser and in the
+/// child processes it launches.
+fn configure_firefox_stdio(command: &mut Command) {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+}
+
 /// Cap on the bytes kept from Firefox stderr over the life of a process.
 const MAX_STDERR_TAIL: usize = 8 * 1024;
+
+/// Drain a readable stream until EOF so the writer can never block on a full
+/// pipe. Reads use one fixed buffer, so memory does not grow with the output.
+fn spawn_stdout_drain<R>(mut stdout: R) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut buffer = [0u8; 8 * 1024];
+        loop {
+            match stdout.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(
+                        target: "flashbrowse_bidi::launcher",
+                        %error,
+                        "Firefox stdout read failed"
+                    );
+                    break;
+                }
+            }
+        }
+    })
+}
 
 async fn await_bidi_ws_url(
     child: &mut Child,
@@ -474,6 +514,13 @@ async fn await_bidi_ws_url(
             "Firefox stderr pipe unavailable",
         )
     })?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "Firefox stdout pipe unavailable",
+        )
+    })?;
+    drop(spawn_stdout_drain(stdout));
     let (tx, rx) = oneshot::channel::<String>();
     let tail_task = Arc::clone(&tail);
 
@@ -999,6 +1046,112 @@ mod tests {
             version.is_none(),
             "a hanging binary has no version: {version:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const FAKE_STDOUT_CHILD_ENV: &str = "FLASHBROWSE_TEST_FAKE_STDOUT_CHILD";
+
+    /// When the test binary is re-run with `FAKE_STDOUT_CHILD_ENV` set, this
+    /// test acts as a child that writes far more than a pipe buffer to
+    /// stdout. In the normal suite run it returns immediately.
+    #[test]
+    fn fake_firefox_stdout_writer() {
+        if std::env::var(FAKE_STDOUT_CHILD_ENV).as_deref() != Ok("1") {
+            return;
+        }
+        use std::io::Write;
+
+        let mut stdout = std::io::stdout().lock();
+        let chunk = [b'x'; 64 * 1024];
+        for _ in 0..64 {
+            stdout.write_all(&chunk).expect("write to stdout");
+        }
+        stdout.flush().expect("flush stdout");
+    }
+
+    /// A real child process that writes 4 MiB to stdout must not block: the
+    /// launcher's stdio wiring gives it a pipe and the drain task consumes it
+    /// while the test waits. Four MiB is far past any pipe buffer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_writing_more_than_a_pipe_buffer_to_stdout_does_not_block() {
+        let exe = std::env::current_exe().expect("current test executable");
+        let mut command = tokio::process::Command::new(exe);
+        command
+            .arg("--exact")
+            .arg("launcher::tests::fake_firefox_stdout_writer")
+            .arg("--nocapture")
+            .env(FAKE_STDOUT_CHILD_ENV, "1");
+        super::configure_firefox_stdio(&mut command);
+
+        let mut child = command.spawn().expect("spawn the stdout-writing child");
+        let stdout = child
+            .stdout
+            .take()
+            .expect("configure_firefox_stdio must give the child a stdout pipe");
+        let drain = super::spawn_stdout_drain(stdout);
+        let stderr_drain = child.stderr.take().map(super::spawn_stdout_drain);
+
+        let status = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
+            .await
+            .expect("the child must not block writing to stdout")
+            .expect("wait for the child");
+        assert!(status.success(), "fake stdout child failed: {status:?}");
+        tokio::time::timeout(std::time::Duration::from_secs(5), drain)
+            .await
+            .expect("the stdout drain must finish at EOF")
+            .expect("join the stdout drain");
+        if let Some(stderr_drain) = stderr_drain {
+            tokio::time::timeout(std::time::Duration::from_secs(5), stderr_drain)
+                .await
+                .expect("the stderr drain must finish at EOF")
+                .expect("join the stderr drain");
+        }
+    }
+
+    /// Launching through the real path must drain a child that fills stdout
+    /// before it prints its WebDriver BiDi endpoint. The child first verifies
+    /// that stdout is a pipe on Linux, which catches a regression back to
+    /// `Stdio::null()`.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn launch_firefox_drains_a_child_that_fills_stdout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = test_dir("stdout-drain");
+        let script = dir.join("fake-firefox");
+        let body = r#"#!/bin/sh
+if [ -r /proc/self/fd/1 ]; then
+  case "$(readlink /proc/self/fd/1)" in
+    pipe:*) ;;
+    *) echo "stdout is not a pipe" >&2; exit 3 ;;
+  esac
+fi
+dd if=/dev/zero bs=1024 count=2048 2>/dev/null
+echo "WebDriver BiDi listening on ws://127.0.0.1:41234" >&2
+sleep 30
+"#;
+        std::fs::write(&script, body).expect("write fake Firefox");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake Firefox executable");
+
+        let launched = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            super::launch_firefox(FirefoxLaunchOptions {
+                firefox_path: Some(script),
+                ..FirefoxLaunchOptions::default()
+            }),
+        )
+        .await
+        .expect("the launch must not wait on a full stdout pipe");
+        let mut process = launched.expect("the launch must succeed with a drained stdout");
+        assert!(
+            process
+                .stderr_tail()
+                .contains("WebDriver BiDi listening on ws://127.0.0.1:41234"),
+            "the endpoint line must be in the stderr tail: {}",
+            process.stderr_tail()
+        );
+        process.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
 }
