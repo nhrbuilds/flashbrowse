@@ -2,6 +2,56 @@
 
 All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.14.1] - 2026-12-24
+
+A patch release for Firefox on Windows and for the test and CI harness around it.
+
+### Added
+
+- **A navigate timeout quotes Firefox's own stderr.** A navigation that times
+  out inside `browsingContext.navigate` now appends the last 8 KiB the browser
+  wrote to stderr, so a stalled load says what Firefox itself reported while
+  waiting. `FLASHBROWSE_FIREFOX_LOG` selects a `remote.log.level` for the
+  temporary profiles flashbrowse owns; only Firefox's case-sensitive level
+  names are accepted and a caller's own profile is never modified. The Windows
+  workspace tests set it to `Trace`.
+- **A release tag must point at a green push CI run that executed every job.**
+  The tag gate used to accept any successful `ci.yml` run for the commit,
+  including the nightly audit, which runs no tests. It now requires the push
+  run on the tagged commit with no skipped job, and names the run it accepted.
+
+### Changed
+
+- **CI matrices run one job at a time.** `max-parallel: 1` on the build + test,
+  soak and release build matrices in `ci.yml` and the build matrix in
+  `release.yml`: GitHub's hosted macOS arm64 runners cancelled queued jobs
+  after 15 minutes, so each of those matrices is serialized. The cost is wall
+  time on the slower matrix, where the Windows build + test leg now starts
+  after the other two finish.
+
+### Fixed
+
+- **Firefox gets a real stdout pipe instead of `NUL`, which fixes the Windows
+  content processes.** 1.14.0 launched Firefox with `NUL` for stdout; on
+  Windows that is a character handle, and Firefox's launcher process only
+  passes file and pipe handles to the browser, which then held a stale stdout
+  handle number. Once the number was reused by a non-inheritable handle,
+  Firefox's own `CreateProcess` for a tab subprocess failed with
+  `ERROR_INVALID_PARAMETER`, the tab had no content process, and `open` waited
+  out its timeout of 60 seconds on two attempts on `about:blank`. The launcher
+  now gives Firefox a piped stdout on every platform and drains it for the
+  life of the process with a fixed 8 KiB buffer, so the browser's standard
+  output stays valid and its children start.
+- **The tests' loopback fixture servers keep accepting after an aborted
+  connection.** Each fixture server used to end its accept loop on the first
+  error that was not `WouldBlock`; Windows reports an aborted pending
+  connection as an error, so one abandoned Firefox preconnect stopped the
+  server and the navigation that followed waited for a response that never
+  came. The accept policy now lives in one `flashbrowse_bidi::test_support`
+  helper that retries every such error, reports the first one to stderr and
+  serves each connection on its own thread, and 21 test servers in
+  `flashbrowse-core` and `flashbrowse-mcp` use it.
+
 ## [1.14.0] - 2026-12-23
 
 ### Added
