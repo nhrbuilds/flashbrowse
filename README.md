@@ -188,6 +188,11 @@ development setup for this repository.
   the result is in [docs/blood-browser.md](docs/blood-browser.md). It is a
   pre-alpha browser, it is not an officially supported browser, and neither it
   nor that comparison is provisioned in CI.
+- **Ladybird (experimental):** `--engine ladybird` drives Ladybird 2026.52.0 over
+  WebDriver BiDi through its own WebDriver service. `flashbrowse setup --browser ladybird`
+  installs the managed build; `--ladybird-path` / `LADYBIRD_PATH` overrides it with a
+  `ladybird-driver` of your own. It is not covered by CI, and the features Ladybird does
+  not implement are refused with a typed error; see [docs/ladybird.md](docs/ladybird.md).
 
 The Linux binaries are dynamically linked to glibc. They are not fully static
 binaries.
