@@ -772,3 +772,35 @@ screenshots include capture readiness, compositing and transport. The CLI row
 uses the persisted document identity and action-id blocks from its earlier
 `open`. These are final absolute measurements, not before-and-after ratios for
 the Firefox DOM walk or batched geometry projections.
+
+## Blood Browser compatibility run
+
+This is a compatibility result, not a benchmark entry, and it is kept out of
+every table above on purpose. It does not use this page's harness
+(`eval/bench-arms.mjs`), its fixture set or its machine, so its numbers are not
+comparable with the rows above and are not merged into them.
+
+What it is: flashbrowse 1.14.1 (release binary for linux x86_64, sha256
+`8ab6111b336a7c1456d8e3adbafc80b924065a69345b113df4d1d0e697e1912e`) against
+pre-alpha Blood Browser 0.1.1 over CDP, with Google Chrome 159.0.8154.58 as the
+baseline, measured 2026-12-26 from 00:58 to 01:24 UTC on Ubuntu 24.04.4 LTS,
+Linux 6.1.158+ x86_64, 4 CPUs, 16,017 MB RAM, AVX2, glibc 2.39. Nine scripted
+sessions per browser, 387 tool calls each, all 25 MCP tools, against ten local
+fixture pages on `127.0.0.1:8765`. Warm session, same machine, sequential, two
+runs per browser.
+
+| Call | Blood Browser 0.1.1 (p50) | Google Chrome 159.0.8154.58 (p50) |
+|---|---:|---:|
+| Open the 30-row table (30 calls) | 377 ms | 416 ms |
+| Open the 15,006-node page (20 calls) | 1.9 s | 4.2 s |
+| `browser_screenshot` (10 calls) | 49 ms | 98 ms |
+
+The pairing is the conservative one: Blood Browser's slower run against
+Chrome's faster run. All 387 calls returned the same outcome on both browsers
+and the compressed trees were identical line for line.
+
+Blood Browser is not an officially supported browser. Neither it nor this
+comparison is provisioned in CI, and the run was made outside CI on one
+machine. The full result, including every measured call, the differences
+between the two browsers and what was not tested, is in
+[`docs/blood-browser.md`](blood-browser.md).

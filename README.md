@@ -98,6 +98,16 @@ flashbrowse open https://example.com
 flashbrowse mcp
 ```
 
+`flashbrowse setup` installs managed Chrome. `--browser` selects which browsers
+are installed; it accepts `chrome`, `firefox`, `blood` and `ladybird`, it may be
+repeated or given a comma-separated list, and without it the command installs
+Chrome and nothing else:
+
+```sh
+flashbrowse setup --browser firefox
+flashbrowse setup --browser chrome,firefox,blood
+```
+
 Both installers and `flashbrowse update` check the archive they downloaded
 against the release's `SHA256SUMS` and refuse a mismatch before anything is
 installed on disk, and `curl |
@@ -114,10 +124,24 @@ flashbrowse setup --chrome full
 FLASHBROWSE_CHROME_VARIANT=full flashbrowse open https://example.com
 ```
 
-Firefox is not installed by `flashbrowse setup`. Install Firefox separately,
-then select it for a command with `--engine firefox` or set
-`FLASHBROWSE_ENGINE=firefox` for an MCP server. Pass `--firefox-path` or
-`FIREFOX_PATH` when it is not discoverable on `PATH`.
+Firefox is not installed by `flashbrowse setup` on its own: ask for it with
+`flashbrowse setup --browser firefox`, which on Linux downloads a Firefox
+build from Mozilla's release archive, checks it against that release's
+`SHA256SUMS`, and installs it where Firefox discovery finds it. On macOS and
+Windows it refuses and names Mozilla's own installer. Select Firefox for a command
+with `--engine firefox` or set `FLASHBROWSE_ENGINE=firefox` for an MCP server.
+Pass `--firefox-path` or `FIREFOX_PATH` to use a Firefox that is installed
+elsewhere.
+
+`flashbrowse setup --browser blood` installs Blood Browser the same way, from
+its own release assets. Blood Browser is pre-alpha and is not an officially
+supported browser; it speaks CDP, so flashbrowse attaches to it with
+`--cdp-url` rather than launching it. The measured compatibility result is in
+[docs/blood-browser.md](docs/blood-browser.md).
+
+`flashbrowse setup --browser ladybird` installs the pinned Ladybird AppImage
+named by Ladybird's own release manifest, checks it against the digest that
+manifest publishes, and extracts it under the managed cache.
 
 On Linux, `flashbrowse setup` downloads a browser binary but installs no system
 packages. Chrome needs its own shared libraries, and the section below lists
@@ -152,11 +176,18 @@ development setup for this repository.
   macOS x86_64 and arm64, and Windows x86_64. The glibc requirement applies only
   to Linux.
 - **Browser:** Chrome or Chromium (default, or managed Chrome for Testing from
-  `flashbrowse setup`), or Firefox with `--engine firefox` (WebDriver BiDi).
+  `flashbrowse setup`), or Firefox with `--engine firefox` (WebDriver BiDi);
+  `flashbrowse setup --browser firefox` installs a managed Firefox build on
+  Linux.
   CI provisions Firefox 161.0 for integration coverage and Chrome from the
   runner image. The benchmarks and soaks recorded here span Chrome 147.0.7727.116
   to 159.0.8154.58 and Firefox 161.0 to 162.0; each report and each row in
   [docs/benchmarks.md](docs/benchmarks.md) names the browser version it used.
+- **Blood Browser (compatibility only):** Blood Browser 0.1.1 was measured
+  against flashbrowse 1.14.1 with Google Chrome 159.0.8154.58 as the baseline;
+  the result is in [docs/blood-browser.md](docs/blood-browser.md). It is a
+  pre-alpha browser, it is not an officially supported browser, and neither it
+  nor that comparison is provisioned in CI.
 
 The Linux binaries are dynamically linked to glibc. They are not fully static
 binaries.
@@ -496,6 +527,19 @@ These are reliability and compression observations under the conditions each
 section of [docs/benchmarks.md](docs/benchmarks.md) states. They are not a
 matched comparison between every pair of releases, and none of them is a
 live-site accuracy benchmark.
+
+**Blood Browser compatibility, measured 2026-12-26.** A separate comparison,
+not part of the table above and not merged into it, because it does not use
+that harness, those fixtures or that machine: flashbrowse 1.14.1 against
+pre-alpha Blood Browser 0.1.1 over CDP, with Google Chrome 159.0.8154.58 as the
+baseline, on one Ubuntu 24.04.4 x86_64 host. All 25 MCP tools and 387 calls
+returned the same outcome on both browsers, and the compressed trees were
+identical. Conservative pairing (Blood Browser's slower run against Chrome's
+faster run), p50: opening the 30-row table 377 ms against 416 ms, opening the
+15,006-node page 1.9 s against 4.2 s, and `browser_screenshot` 49 ms against
+98 ms. Blood Browser is not an officially supported browser and is not in CI.
+The full run, its conditions, its differences and what was not tested are in
+[docs/blood-browser.md](docs/blood-browser.md).
 
 ## Contributing
 

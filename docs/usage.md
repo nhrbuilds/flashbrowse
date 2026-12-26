@@ -10,6 +10,9 @@ provided by its MCP server. For repository structure, see
 ```text
 flashbrowse setup                    # download managed Chrome-for-Testing headless shell (~100-126 MB)
 flashbrowse setup --chrome full      # download the full Chrome for Testing build (~200 MB)
+flashbrowse setup --browser firefox  # download a managed Firefox build
+flashbrowse setup --browser blood    # download Blood Browser (compatibility, pre-alpha)
+flashbrowse setup --browser ladybird # download the pinned Ladybird AppImage (Linux x86_64)
 flashbrowse open <url>               # compressed action tree (ephemeral browser)
 flashbrowse open <url> --session-id s1   # ...and keep the browser alive
 flashbrowse open <url> --engine firefox  # use an installed Firefox via WebDriver BiDi
@@ -48,7 +51,8 @@ a new URL.
 
 Set `FLASHBROWSE_ENGINE=firefox` to select Firefox for MCP or other CLI
 commands. `flashbrowse setup` installs managed Chrome only; install Firefox
-separately or set `--firefox-path`/`FIREFOX_PATH` to its executable. A remote
+with `flashbrowse setup --browser firefox`, or set `--firefox-path`/
+`FIREFOX_PATH` to an executable that is installed elsewhere. A remote
 Firefox WebDriver BiDi endpoint can be selected with `--bidi-url` when using
 `--engine firefox`. It takes a plain `ws://` endpoint or an encrypted
 `wss://` endpoint. Chrome CDP remains
@@ -98,6 +102,71 @@ shell is never used for it, because it cannot do what the full build does.
 An explicit `--chrome-path` or `CHROME_PATH` always wins over the
 preference. `flashbrowse doctor` reports which build is in use and measures
 whether it separates a cross-site frame.
+
+## Installing browsers with setup
+
+`flashbrowse setup [--force] [--chrome shell|full] [--browser ...]` downloads
+the browsers flashbrowse drives. `--browser` accepts `chrome`, `firefox`,
+`blood` and `ladybird`; it may be repeated, it accepts a comma-separated
+list, and a browser named twice is installed once. Every named browser is installed in the order it
+was named, and the first failure stops the run. Without `--browser` the command
+installs managed Chrome and nothing else, which is what it has always done.
+`--chrome shell|full` still picks the Chrome build, and only applies when
+Chrome is one of the installed browsers. `--force` re-downloads a browser that
+is already installed.
+
+| `--browser` | Source | Installed into | Checked against |
+| --- | --- | --- | --- |
+| `chrome` (default) | Chrome for Testing | `~/.cache/flashbrowse/chrome/` or `chrome-full/` | nothing: Chrome for Testing publishes no checksum file |
+| `firefox` (Linux only) | Mozilla's release archive, current release or `FLASHBROWSE_FIREFOX_VERSION` | `~/.cache/flashbrowse/firefox/` | that release's `SHA256SUMS` |
+| `blood` | Blood Browser's own release assets | `~/.cache/flashbrowse/blood/` | that release's `SHA256SUMS` |
+| `ladybird` | Ladybird's release manifest, pinned release 2026.52.0 | `~/.cache/flashbrowse/ladybird/` | the `sha256` of that manifest entry |
+
+A Firefox, Blood Browser or Ladybird asset whose SHA-256 is not the one the
+release publishes is never unpacked, moved into place or run, and a release
+whose `SHA256SUMS` (or manifest entry) does not cover the asset is refused the
+same way. The digest is computed while the bytes stream in, so nothing is held
+in memory and nothing touches the install directory before the check passes.
+
+**Firefox.** Linux x86_64 and aarch64 take the `.tar.xz` build. On macOS and
+Windows the command refuses and names Mozilla's own installer and
+`--firefox-path`, because the installer is the supported way to install
+Firefox there. The managed install is the last candidate in Firefox discovery:
+an explicit `--firefox-path`, then `FIREFOX_PATH`, then Firefox on `PATH`,
+then the macOS application bundle, then `~/.cache/flashbrowse/firefox/`. A
+system Firefox therefore still wins over the managed one.
+
+**Blood Browser.** The published builds are Linux x86_64 (which needs AVX2 and
+glibc 2.28 or newer, both checked before anything is downloaded), Linux arm64,
+and macOS on Apple silicon. Every other platform, including macOS on Intel and
+Windows, is refused with a message that says so. Blood Browser is pre-alpha
+and is not an officially supported browser; the measured compatibility result
+is in [Blood Browser](blood-browser.md). It speaks CDP, so flashbrowse
+attaches to it instead of launching it, and only `open` and `mcp` accept
+`--cdp-url`:
+
+```text
+flashbrowse setup --browser blood
+~/.cache/flashbrowse/blood/blood-browser serve --cdp --port 9222
+flashbrowse open --cdp-url http://127.0.0.1:9222 http://127.0.0.1:8765/table.html
+```
+
+**Ladybird.** The pinned release 2026.52.0 is installed from Ladybird's own
+manifest (https://download.ladybird.org/releases.json): the Linux x86_64
+AppImage entry of that release, checked against the `sha256` the manifest
+publishes for it. Every other platform is refused with a message that says so,
+because this build installs that one AppImage. The AppImage is extracted with
+`--appimage-extract`, so no FUSE is needed, and the extracted tree lands at
+`~/.cache/flashbrowse/ladybird/squashfs-root/`, with the driver at
+`~/.cache/flashbrowse/ladybird/squashfs-root/usr/bin/ladybird-driver`. The
+AppImage does not bundle `libOpenGL.so.0` or `libEGL.so.1`: setup checks for
+them with `ldconfig -p` and names the packages that provide them (`libopengl0`
+and `libegl1` on Debian and Ubuntu) instead of installing them. After a
+successful install it prints how to use the browser:
+
+```text
+flashbrowse open <url> --engine ladybird
+```
 
 ## Existing browser profiles and file transfer
 
