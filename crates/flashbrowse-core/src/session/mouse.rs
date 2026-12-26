@@ -69,6 +69,63 @@ const TARGET_HAS_SCROLL_SURFACE: &str = "function() {\
   return h > window.innerHeight + 1;\
 }";
 
+/// How far the surface `this` sits in can move, per axis: the distance from
+/// its origin to each limit. It reads the same surface as
+/// `SCROLL_OFFSET_ON_TARGET`, so the offsets and the room describe one thing.
+const SCROLL_ROOM_ON_TARGET: &str = "function() {\
+  let node = this;\
+  while (node) {\
+    const s = window.getComputedStyle(node);\
+    const oy = s.overflowY;\
+    if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 1) {\
+      return {\
+        max_x: Math.max(0, node.scrollWidth - node.clientWidth),\
+        max_y: Math.max(0, node.scrollHeight - node.clientHeight)\
+      };\
+    }\
+    node = node.parentElement;\
+  }\
+  const el = document.documentElement;\
+  const w = Math.max(el.scrollWidth, document.body ? document.body.scrollWidth : 0);\
+  const h = Math.max(el.scrollHeight, document.body ? document.body.scrollHeight : 0);\
+  return {\
+    max_x: Math.max(0, w - window.innerWidth),\
+    max_y: Math.max(0, h - window.innerHeight)\
+  };\
+}";
+
+/// The same room reading for the viewport.
+const VIEWPORT_SCROLL_ROOM: &str = "(() => {\
+  const el = document.documentElement;\
+  const w = Math.max(el.scrollWidth, document.body ? document.body.scrollWidth : 0);\
+  const h = Math.max(el.scrollHeight, document.body ? document.body.scrollHeight : 0);\
+  return {\
+    max_x: Math.max(0, w - window.innerWidth),\
+    max_y: Math.max(0, h - window.innerHeight)\
+  };\
+})()";
+
+/// Whether a scroll has nowhere left to go: every axis the deltas ask for is
+/// already at its limit, within one pixel.
+///
+/// A surface at its limit is not a surface that refused to scroll. The two
+/// cases look the same to a "did the offset move" check, and only the room
+/// reading tells them apart.
+fn scroll_is_at_limit(before: (f64, f64), room: (f64, f64), delta_x: f64, delta_y: f64) -> bool {
+    let mut requested = false;
+    for (offset, max, delta) in [(before.0, room.0, delta_x), (before.1, room.1, delta_y)] {
+        if delta.abs() < 0.5 {
+            continue;
+        }
+        requested = true;
+        let left = if delta > 0.0 { max - offset } else { offset };
+        if left > 1.0 {
+            return false;
+        }
+    }
+    requested
+}
+
 impl CdpSession {
     /// Run one mouse command at viewport coordinates and return the refreshed
     /// semantic tree.
@@ -295,6 +352,11 @@ impl CdpSession {
     /// Chrome on macOS can hang on `mouseWheel` without a preceding `mouseMoved`;
     /// when wheel or gesture calls stall, the helper falls back to `window.scrollBy`.
     /// If the document is scrollable and nothing moved, the call fails.
+    ///
+    /// A surface with no room left in the requested direction is a no-op, like
+    /// a page that cannot scroll: the scroll into view that precedes an
+    /// element-targeted scroll can consume the last of the room, and a scroll
+    /// with nowhere to go has nothing to prove.
     pub(super) async fn wheel_scroll_at(
         &self,
         dom_sid: &str,
@@ -314,6 +376,14 @@ impl CdpSession {
         let before = self
             .scroll_offset_for_target(dom_sid, element_backend)
             .await;
+
+        let at_limit = match self.scroll_room_for_target(dom_sid, element_backend).await {
+            Some(room) => scroll_is_at_limit(before, room, delta_x, delta_y),
+            None => false,
+        };
+        if at_limit {
+            return Ok(false);
+        }
 
         self.mouse_move(x, y, None, None).await?;
 
@@ -467,6 +537,26 @@ impl CdpSession {
         )
     }
 
+    /// How far the scroll surface can still move on each axis, or `None` when
+    /// the page cannot answer.
+    async fn scroll_room_for_target(
+        &self,
+        dom_sid: &str,
+        element_backend: Option<i64>,
+    ) -> Option<(f64, f64)> {
+        let value = match element_backend {
+            Some(backend) => self
+                .call_on_backend(dom_sid, backend, SCROLL_ROOM_ON_TARGET, Vec::new())
+                .await
+                .ok()?,
+            None => self.evaluate(VIEWPORT_SCROLL_ROOM).await.ok()?,
+        };
+        Some((
+            value.get("max_x").and_then(Value::as_f64)?,
+            value.get("max_y").and_then(Value::as_f64)?,
+        ))
+    }
+
     /// True when the scroll offset moved in the requested direction.
     async fn scroll_moved(
         &self,
@@ -582,5 +672,67 @@ impl CdpSession {
         };
         input::dispatch_mouse_event(&self.client, &self.session_id, &params).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod scroll_limit_tests {
+    use super::scroll_is_at_limit;
+
+    #[test]
+    fn a_surface_at_its_bottom_has_no_room_to_scroll_down() {
+        assert!(scroll_is_at_limit((0.0, 108.0), (0.0, 108.0), 0.0, 120.0));
+    }
+
+    #[test]
+    fn a_surface_at_its_top_has_no_room_to_scroll_up() {
+        assert!(scroll_is_at_limit((0.0, 0.0), (0.0, 900.0), 0.0, -120.0));
+    }
+
+    #[test]
+    fn one_pixel_of_room_is_still_the_limit() {
+        assert!(scroll_is_at_limit((0.0, 107.0), (0.0, 108.0), 0.0, 120.0));
+        assert!(scroll_is_at_limit((1.0, 0.0), (300.0, 900.0), -120.0, 0.0));
+    }
+
+    #[test]
+    fn room_in_the_requested_direction_is_not_the_limit() {
+        assert!(!scroll_is_at_limit((0.0, 0.0), (0.0, 900.0), 0.0, 120.0));
+        assert!(!scroll_is_at_limit((0.0, 108.0), (0.0, 108.0), 0.0, -120.0));
+        assert!(!scroll_is_at_limit((0.0, 106.0), (0.0, 108.0), 0.0, 120.0));
+    }
+
+    #[test]
+    fn each_axis_is_read_on_its_own() {
+        assert!(scroll_is_at_limit((300.0, 0.0), (300.0, 900.0), 120.0, 0.0));
+        assert!(!scroll_is_at_limit((0.0, 0.0), (300.0, 900.0), 120.0, 0.0));
+        assert!(scroll_is_at_limit((0.0, 0.0), (300.0, 900.0), -120.0, 0.0));
+        assert!(!scroll_is_at_limit(
+            (300.0, 0.0),
+            (300.0, 900.0),
+            -120.0,
+            0.0
+        ));
+    }
+
+    #[test]
+    fn one_axis_with_room_keeps_the_scroll_alive() {
+        assert!(!scroll_is_at_limit(
+            (0.0, 108.0),
+            (300.0, 108.0),
+            120.0,
+            120.0
+        ));
+        assert!(!scroll_is_at_limit(
+            (300.0, 0.0),
+            (300.0, 900.0),
+            120.0,
+            120.0
+        ));
+    }
+
+    #[test]
+    fn a_scroll_that_asks_for_nothing_is_not_at_a_limit() {
+        assert!(!scroll_is_at_limit((0.0, 0.0), (0.0, 0.0), 0.0, 0.0));
     }
 }
