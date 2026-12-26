@@ -2,7 +2,7 @@
 
 All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [1.15.0] - 2026-12-25
+## [1.15.0] - 2026-12-27
 
 A minor release for Chrome scroll reliability, Firefox intercept and settle parity, stale-tree MCP scope, navigation identity fail-closed behavior, and installing the browsers flashbrowse drives.
 
