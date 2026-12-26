@@ -29,6 +29,14 @@ pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// WebSocket connect budget.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the I/O tasks are given to finish the closing handshake before
+/// they are aborted.
+///
+/// A peer that allows one client per session frees that slot only when the
+/// closing handshake starts or completes, so a socket dropped without a close
+/// frame can leave the session unreachable for the next client. The grace is
+/// what lets the close frame leave and the peer's answer arrive.
+const CLOSE_GRACE: Duration = Duration::from_millis(250);
 /// The JSON nesting depth both transports accept.
 ///
 /// The CDP transport reads its frames with the same number, so a message one
@@ -180,6 +188,9 @@ pub struct BidiClient {
     events: Arc<BidiEventEmitter>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     connected: Arc<AtomicBool>,
+    /// Asks the I/O tasks to stop. The writer answers with a WebSocket close
+    /// frame, so a peer that allows one client per session frees the slot.
+    stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl BidiClient {
@@ -279,6 +290,7 @@ impl BidiClient {
         let mut tasks = Vec::new();
         let connected = Arc::new(AtomicBool::new(true));
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let client_stop = stop_tx.clone();
 
         let writer = TransportTask {
             connected: connected.clone(),
@@ -292,10 +304,17 @@ impl BidiClient {
             loop {
                 let text = tokio::select! {
                     biased;
-                    _ = writer_stop.changed() => break,
+                    _ = writer_stop.changed() => {
+                        // The close frame is what tells a peer the client is
+                        // gone; without it a session that allows one client
+                        // stays taken.
+                        let _ = write.send(Message::Close(None)).await;
+                        break;
+                    }
                     text = out_rx.recv() => text,
                 };
                 let Some(text) = text else {
+                    let _ = write.send(Message::Close(None)).await;
                     break;
                 };
                 let result = tokio::select! {
@@ -363,6 +382,7 @@ impl BidiClient {
             events,
             tasks: Mutex::new(tasks),
             connected,
+            stop: client_stop,
         })
     }
 
@@ -374,24 +394,71 @@ impl BidiClient {
         self.connected.load(Ordering::SeqCst)
     }
 
-    /// Fail all pending calls, drop sender, and abort I/O tasks.
+    /// Fail all pending calls, drop sender, and stop the I/O tasks.
+    ///
+    /// The writer sends a WebSocket close frame before it leaves, and the
+    /// tasks are aborted only after [`CLOSE_GRACE`], so a peer that allows one
+    /// client per session sees the closing handshake and frees the slot.
     pub fn shutdown(&self) {
         self.connected.store(false, Ordering::SeqCst);
-        let mut slot = match self.sender.lock() {
-            Ok(slot) => slot,
-            Err(poisoned) => poisoned.into_inner(),
+        let handles = self.take_io_state();
+        let _ = self.stop.send_replace(true);
+        if handles.is_empty() {
+            tracing::debug!("BidiClient shutdown: pending calls drained");
+            return;
+        }
+        let abort_later = async move {
+            tokio::time::sleep(CLOSE_GRACE).await;
+            for handle in handles {
+                handle.abort();
+            }
         };
-        let _ = slot.take();
-        drop(slot);
+        if let Err(error) = crate::runtime::spawn(abort_later) {
+            tracing::debug!(%error, "BidiClient shutdown could not schedule the close grace");
+        }
+        tracing::debug!("BidiClient shutdown: pending calls drained, closing handshake requested");
+    }
+
+    /// Close the connection with a WebSocket closing handshake.
+    ///
+    /// Waits for the I/O tasks to finish on their own, up to [`CLOSE_GRACE`],
+    /// and aborts whatever is left. A caller that wants the peer to see a
+    /// clean close (an attach probe, an adopted session it does not own) uses
+    /// this instead of [`BidiClient::shutdown`].
+    pub async fn close(&self) {
+        self.connected.store(false, Ordering::SeqCst);
+        let handles = self.take_io_state();
+        let _ = self.stop.send_replace(true);
+        let now = tokio::time::Instant::now();
+        let deadline = now.checked_add(CLOSE_GRACE).unwrap_or(now);
+        for mut handle in handles {
+            if tokio::time::timeout_at(deadline, &mut handle)
+                .await
+                .is_err()
+            {
+                handle.abort();
+            }
+        }
+    }
+
+    /// Drop the sender, fail every pending call and take the I/O task handles.
+    ///
+    /// The locks are released inside this call, so no guard is alive across
+    /// the awaits of [`BidiClient::close`].
+    fn take_io_state(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        {
+            let mut slot = match self.sender.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let _ = slot.take();
+        }
         fail_pending_disconnected(&self.pending);
         let mut tasks = match self.tasks.lock() {
             Ok(tasks) => tasks,
             Err(poisoned) => poisoned.into_inner(),
         };
-        for h in tasks.drain(..) {
-            h.abort();
-        }
-        tracing::debug!("BidiClient shutdown: pending calls drained");
+        tasks.drain(..).collect()
     }
 
     fn shutdown_during_unwind(&mut self) {

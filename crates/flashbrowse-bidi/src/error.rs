@@ -11,12 +11,40 @@ pub struct FirefoxNotAvailable {
     pub searched: Vec<String>,
 }
 
+/// The Ladybird WebDriver service is not installed or not on PATH.
+#[derive(Debug, Error)]
+#[error("no Ladybird WebDriver service found (searched: {searched:?})")]
+pub struct LadybirdNotAvailable {
+    pub searched: Vec<String>,
+}
+
 /// Errors surfaced by the Firefox WebDriver BiDi launcher, transport, or protocol layer.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum BidiError {
     #[error(transparent)]
     FirefoxNotAvailable(#[from] FirefoxNotAvailable),
+
+    #[error(transparent)]
+    LadybirdNotAvailable(#[from] LadybirdNotAvailable),
+
+    #[error("failed to spawn the Ladybird WebDriver service at {path}: {source}")]
+    LadybirdSpawnFailed {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("the Ladybird WebDriver service on port {port} did not start listening within {seconds}s{stderr}")]
+    LadybirdLaunchTimeout {
+        port: u16,
+        seconds: u64,
+        /// Preformatted stderr tail (`""` when nothing was captured).
+        stderr: String,
+    },
+
+    #[error("Ladybird WebDriver service error: {0}")]
+    LadybirdService(String),
 
     #[error("failed to spawn Firefox at {path}: {source}")]
     SpawnFailed {
