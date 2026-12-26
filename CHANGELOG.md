@@ -4,7 +4,7 @@ All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ## [1.15.0] - 2026-12-25
 
-A minor release for Chrome scroll reliability, Firefox intercept and settle parity, stale-tree MCP scope, and navigation identity fail-closed behavior.
+A minor release for Chrome scroll reliability, Firefox intercept and settle parity, stale-tree MCP scope, navigation identity fail-closed behavior, and installing the browsers flashbrowse drives.
 
 ### Fixed
 
@@ -16,24 +16,24 @@ A minor release for Chrome scroll reliability, Firefox intercept and settle pari
 - **Ambiguous unbracketed IPv6 authorities such as `::1:8080` are refused** at normalization time; bracketed forms remain supported.
 - **Compressor fallback trees are labelled informational** when parent links are invalid, so they cannot be mistaken for a normal actionable tree.
 - **Screenshot prepare logs when the 200-image re-request cap is hit.**
+- **Viewport scroll skips work on non-scrollable pages** and tries `window.scrollBy` before the CDP wheel path, which keeps MCP stress throughput on short documents within budget on loaded macOS Chrome hosts.
+- **Firefox frame walks count skipped, pending, empty and walked frames** with the same pending window Chrome uses, so settle does not wait on hidden or finished frames.
 
 ### Changed
 
 - **`FLASHBROWSE_NO_DEDUPE` warns once on stderr** when duplicate removal is turned off for the process.
 - **CDP and BiDi transport errors map to stable MCP kinds** (`protocol_timeout`, `protocol_error`, `browser_unreachable`) instead of a generic `browser` class.
 
-### Fixed (continued)
-
-- **Viewport scroll skips work on non-scrollable pages** and tries `window.scrollBy` before the CDP wheel path, which keeps MCP stress throughput on short documents within budget on loaded macOS Chrome hosts.
-- **Firefox frame walks count skipped, pending, empty and walked frames** with the same pending window Chrome uses, so settle does not wait on hidden or finished frames.
-
 ### Added
 
-- **`bidi-closed-shadow.html` fixture** with per-engine expected trees, a named engine-parity difference, and interaction coverage for Firefox closed shadow text versus Chromium.
+- **`bidi-closed-shadow.html` fixture** with per-engine expected trees that render identically on both engines, and interaction coverage for Firefox closed shadow text versus Chromium.
 - **`interaction_surfaces.rs`** focused tests for shadow clicks, modal dialog save, open-shadow combobox, native dialog triggers, and the closed-shadow BiDi baseline.
 - **`eval/urls/real-public-exclusions.json` and `REAL-PUBLIC-POLICY.md`** so dedupe sweeps name excluded hosts instead of treating them as unstable rotations.
 - **Soak JSON `summary` block** (`label`, `gates_pass`, `gates_failed`, drift and error-rate headline fields) for quicker report scanning.
 - **`eval/package-lock.json` and Playwright install notes** in `eval/README.md` for reproducible harness setup.
+- **`flashbrowse setup --browser chrome|firefox|blood|ladybird`** installs the browsers flashbrowse drives. Without the flag setup installs managed Chrome and nothing else; the flag may be repeated or given a comma-separated list. Firefox comes from Mozilla's release archive and Blood Browser from its own release assets, each checked against that release's `SHA256SUMS`; Ladybird's pinned 2026.52.0 AppImage is checked against the digest its release manifest publishes and extracted without FUSE. Nothing is unpacked, moved into place or run before its digest matches.
+- **Ladybird engine (`--engine ladybird`, experimental).** Drives Ladybird 2026.52.0 over WebDriver BiDi through its own WebDriver service, with `--ladybird-path`/`LADYBIRD_PATH` and `--ladybird-no-sandbox`. The features Ladybird does not implement are refused with a typed error, and nothing here runs in CI; see `docs/ladybird.md`.
+- **`docs/blood-browser.md`** records one compatibility run of flashbrowse 1.14.1 against pre-alpha Blood Browser 0.1.1 with Google Chrome 159.0.8154.58 as the baseline: all 25 MCP tools and 387 calls returned the same outcome on both browsers, and the compressed trees were identical. Blood Browser is not an officially supported browser and is not in CI.
 
 ## [1.14.1] - 2026-12-24
 
