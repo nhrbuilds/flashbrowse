@@ -89,8 +89,11 @@ pub async fn run(
             match session_id {
                 Some(id) => {
                     let metadata = session.detached_metadata();
-                    let target_url = (metadata.engine == BrowserEngine::Firefox)
-                        .then(|| session.current_url().to_string());
+                    let target_url = matches!(
+                        metadata.engine,
+                        BrowserEngine::Firefox | BrowserEngine::Ladybird
+                    )
+                    .then(|| session.current_url().to_string());
                     // The document this run settled is what a later `act`
                     // compares against: the same identity skips the popup
                     // settle wait on re-attach, anything new waits in full.

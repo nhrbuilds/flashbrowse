@@ -279,8 +279,9 @@ fn env_wss_insecure() -> bool {
 #[derive(Debug, Parser)]
 #[command(name = "flashbrowse", version, about)]
 struct Cli {
-    /// Browser engine: `chrome` (default, CDP) or `firefox` (WebDriver BiDi).
-    #[arg(long, global = true, env = "FLASHBROWSE_ENGINE", default_value = "chrome", value_parser = ["chrome", "chromium", "firefox"])]
+    /// Browser engine: `chrome` (default, CDP), `firefox` (WebDriver BiDi) or
+    /// `ladybird` (WebDriver BiDi, gated: see docs/ladybird.md).
+    #[arg(long, global = true, env = "FLASHBROWSE_ENGINE", default_value = "chrome", value_parser = ["chrome", "chromium", "firefox", "ladybird"])]
     engine: String,
 
     /// Explicit Chromium path (overrides `CHROME_PATH`/`CHROME_BINARY`).
@@ -290,6 +291,17 @@ struct Cli {
     /// Explicit Firefox path (overrides `FIREFOX_PATH`).
     #[arg(long, global = true, env = "FIREFOX_PATH")]
     firefox_path: Option<PathBuf>,
+
+    /// Explicit Ladybird WebDriver service path (overrides `LADYBIRD_PATH`).
+    /// Without it the managed install under the cache directory and then
+    /// `PATH` are tried.
+    #[arg(long, global = true, env = "LADYBIRD_PATH")]
+    ladybird_path: Option<PathBuf>,
+
+    /// Start the Ladybird WebDriver service with `--disable-sandbox`.
+    /// The sandbox stays on unless a container needs it off.
+    #[arg(long, global = true)]
+    ladybird_no_sandbox: bool,
 
     /// Which Chromium build to prefer: `shell` (the small headless shell)
     /// or `full` (the full Chrome for Testing build, which separates a
@@ -681,6 +693,8 @@ fn build_session_config(
             ..Default::default()
         },
         firefox_path: cli.firefox_path.clone(),
+        ladybird_path: cli.ladybird_path.clone(),
+        ladybird_no_sandbox: cli.ladybird_no_sandbox,
         ..Default::default()
     }
 }
@@ -691,6 +705,7 @@ async fn run_cli() -> anyhow::Result<()> {
     let engine_explicit = flag_was_explicit(&matches, "engine");
     let chrome_path_explicit = flag_was_explicit(&matches, "chrome_path");
     let firefox_path_explicit = flag_was_explicit(&matches, "firefox_path");
+    let ladybird_path_explicit = flag_was_explicit(&matches, "ladybird_path");
     let text_only = cli.text_only || env_text_only();
     let resource_policy = resource_policy::resolve_resource_policy(
         text_only,
@@ -737,6 +752,26 @@ async fn run_cli() -> anyhow::Result<()> {
             flashbrowse_core::BrowserEngine::Firefox if chrome_path_explicit => {
                 return Err(anyhow::anyhow!(
                     "--chrome-path requires --engine chrome (selected engine: firefox)"
+                ));
+            }
+            flashbrowse_core::BrowserEngine::Firefox if ladybird_path_explicit => {
+                return Err(anyhow::anyhow!(
+                    "--ladybird-path requires --engine ladybird (selected engine: firefox)"
+                ));
+            }
+            flashbrowse_core::BrowserEngine::Chrome if ladybird_path_explicit => {
+                return Err(anyhow::anyhow!(
+                    "--ladybird-path requires --engine ladybird (selected engine: chrome)"
+                ));
+            }
+            flashbrowse_core::BrowserEngine::Ladybird if chrome_path_explicit => {
+                return Err(anyhow::anyhow!(
+                    "--chrome-path requires --engine chrome (selected engine: ladybird)"
+                ));
+            }
+            flashbrowse_core::BrowserEngine::Ladybird if firefox_path_explicit => {
+                return Err(anyhow::anyhow!(
+                    "--firefox-path requires --engine firefox (selected engine: ladybird)"
                 ));
             }
             _ => {}

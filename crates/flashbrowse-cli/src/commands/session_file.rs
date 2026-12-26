@@ -470,6 +470,7 @@ pub fn pid_belongs_to_browser(pid: u32, engine: BrowserEngine) -> bool {
         match engine {
             BrowserEngine::Chrome => lower.contains("chrome") || lower.contains("chromium"),
             BrowserEngine::Firefox => lower.contains("firefox"),
+            BrowserEngine::Ladybird => lower.contains("ladybird"),
             // An engine this build does not know is not assumed to be this
             // process, so a live owner is never killed on a guess.
             _ => false,

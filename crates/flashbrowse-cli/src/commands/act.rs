@@ -282,7 +282,7 @@ pub async fn run(
                         SettledIdentity::Clear
                     };
                 let target_update = match persisted.engine {
-                    BrowserEngine::Firefox => Some((
+                    BrowserEngine::Firefox | BrowserEngine::Ladybird => Some((
                         session.target_id().to_string(),
                         session.current_url().to_string(),
                     )),

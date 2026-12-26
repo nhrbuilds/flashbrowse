@@ -477,6 +477,10 @@ pub(super) async fn call_downloads(
     let action = arg_opt_string(arguments, "action")?.unwrap_or_else(|| "list".into());
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
+    // An engine that reports no download answers with a typed refusal that
+    // names the directory the browser writes to, so an empty list is never
+    // read as "nothing was downloaded".
+    session.require_download_tracking()?;
     if action == "wait" {
         let guid = arg_string(arguments, "guid")?;
         let timeout_ms = arg_opt_u64(arguments, "timeout_ms")?
