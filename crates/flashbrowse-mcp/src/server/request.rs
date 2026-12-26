@@ -388,7 +388,9 @@ where
             }
         };
         if failure {
-            let recovery = RecoveryScope::RefreshActiveTree.recover(handle, "request failure");
+            let recovery = RecoveryScope::RefreshActiveTree
+                .recover_async(handle, "request failure")
+                .await;
             if let Some(id) = request_id.clone() {
                 let response = JsonRpcErrorResponse {
                     jsonrpc: "2.0".to_string(),
@@ -411,7 +413,9 @@ where
             }
             Ok(Err(error)) => {
                 tracing::error!(target: "flashbrowse_mcp::server", %error, "MCP frame handling failed before responding");
-                let recovery = RecoveryScope::RefreshActiveTree.recover(handle, "frame failure");
+                let recovery = RecoveryScope::RefreshActiveTree
+                    .recover_async(handle, "frame failure")
+                    .await;
                 if request_is_notification != Some(true) {
                     let response = JsonRpcErrorResponse {
                         jsonrpc: "2.0".to_string(),
@@ -431,7 +435,9 @@ where
             Err(payload) => {
                 flashbrowse_core::async_runtime::discard_panic_payload(payload);
                 tracing::error!(target: "flashbrowse_mcp::server", "MCP frame handler panicked; keeping the server available");
-                let recovery = RecoveryScope::RefreshActiveTree.recover(handle, "frame panic");
+                let recovery = RecoveryScope::RefreshActiveTree
+                    .recover_async(handle, "frame panic")
+                    .await;
                 if request_is_notification != Some(true) {
                     let response = JsonRpcErrorResponse {
                         jsonrpc: "2.0".to_string(),

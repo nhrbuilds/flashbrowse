@@ -5,4 +5,4 @@
  r 1.8.0 | --engine firefox | Native WebDriver BiDi sessions
  r 1.8.2 | --resource-policy | One tree on both engines
  r 1.9.0 | --tree-format compact | A smaller payload for the same nodes
- a #146 Back to the index
+ a #147 Back to the index

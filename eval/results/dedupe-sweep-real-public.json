@@ -1,0 +1,113 @@
+{
+  "engine": "chrome",
+  "binary": "target/release/flashbrowse",
+  "binary_sha256": "36872fa7145d6a20277a0792d063bd717779679cdfb53ce88167ba03045d4c0e",
+  "binary_version": "flashbrowse 1.15.0",
+  "provenance": "binary_sha256 identifies the build these gates ran against. Rust embeds build paths, so rebuilding the same source on another machine produces a different sha: it is evidence of this build, not a reproducible artifact hash.",
+  "urlList": "eval/urls/real-public.txt",
+  "exclusionsFile": "eval/urls/real-public-exclusions.json",
+  "totals": {
+    "pages": 19,
+    "ok": 15,
+    "defects": 0,
+    "skipped": 2,
+    "excluded": 2
+  },
+  "results": [
+    {
+      "url": "https://example.com",
+      "status": "ok",
+      "removedDuplicates": 6
+    },
+    {
+      "url": "https://www.iana.org/domains/example",
+      "status": "ok",
+      "removedDuplicates": 10
+    },
+    {
+      "url": "https://www.wikipedia.org",
+      "status": "ok",
+      "removedDuplicates": 21
+    },
+    {
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTML",
+      "status": "unstable",
+      "reason": "page content changed between two renders"
+    },
+    {
+      "url": "https://news.ycombinator.com",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://www.rust-lang.org",
+      "status": "ok",
+      "removedDuplicates": 19
+    },
+    {
+      "url": "https://doc.rust-lang.org/std/",
+      "status": "ok",
+      "removedDuplicates": 108
+    },
+    {
+      "url": "https://httpbin.org/forms/post",
+      "status": "ok",
+      "removedDuplicates": 7
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/login",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/tables",
+      "status": "ok",
+      "removedDuplicates": 3
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/dropdown",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/checkboxes",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/dynamic_loading/1",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "https://the-internet.herokuapp.com/infinite_scroll",
+      "status": "unstable",
+      "reason": "page content changed between two renders"
+    },
+    {
+      "url": "https://www.w3.org/WAI/demos/bad/",
+      "status": "ok",
+      "removedDuplicates": 44
+    },
+    {
+      "url": "https://github.com/torvalds/linux",
+      "status": "ok",
+      "removedDuplicates": 5
+    },
+    {
+      "url": "https://jsonplaceholder.typicode.com/",
+      "status": "ok",
+      "removedDuplicates": 14
+    },
+    {
+      "url": "https://httpstat.us/200",
+      "status": "excluded",
+      "reason": "host no longer answers reliably for automation; not a flashbrowse defect"
+    },
+    {
+      "url": "https://httpstat.us/500",
+      "status": "excluded",
+      "reason": "same host as the 200 probe; excluded for symmetry"
+    }
+  ]
+}

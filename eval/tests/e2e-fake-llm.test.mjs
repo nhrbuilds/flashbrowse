@@ -54,7 +54,10 @@ function runProcess(cmd, args, { env = {}, cwd = evalDir } = {}) {
   });
 }
 
-test("e2e fake LLM server drives Arm A multi-tool turn and Arm E Playwright baseline", async (t) => {
+test(
+  "e2e fake LLM server drives Arm A multi-tool turn and Arm E Playwright baseline",
+  { concurrency: false },
+  async (t) => {
   await access(releaseBin, fsConstants.X_OK);
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "flashbrowse-eval-e2e-"));
@@ -66,10 +69,34 @@ test("e2e fake LLM server drives Arm A multi-tool turn and Arm E Playwright base
   let mode = "arm-a";
 
   const llmServer = http.createServer((req, res) => {
+    const pathOnly = (req.url ?? "").split("?")[0];
+    if (req.method !== "POST" || !pathOnly.endsWith("/chat/completions")) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "not found" } }));
+
+      return;
+    }
+
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (!raw.trim()) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "empty completion body" } }));
+
+        return;
+      }
+
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "invalid completion json" } }));
+
+        return;
+      }
       requests.push(body);
 
       if (mode === "arm-a") {

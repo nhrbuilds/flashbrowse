@@ -61,8 +61,11 @@ async fn stress_mcp_x50() {
             2 => ("scroll", serde_json::json!("down")),
             _ => ("press_key", serde_json::json!("Enter")),
         };
+        let fill_id = 2;
+        let click_id = 1;
+        let act_id = if action == "fill" { fill_id } else { click_id };
         let resp = roundtrip(&mut client_out, &mut client_lines,
-            serde_json::json!({"jsonrpc":"2.0","id": 100+i,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":1,"action":action,"value":value}}})).await;
+            serde_json::json!({"jsonrpc":"2.0","id": 100+i,"method":"tools/call","params":{"name":"browser_act","arguments":{"action_id":act_id,"action":action,"value":value}}})).await;
         assert!(resp.get("error").is_none(), "act {i} failed: {resp}");
         let is_err = resp
             .get("result")

@@ -53,7 +53,7 @@ pub(super) async fn call_fill_form(
     session.set_snapshot_options(options);
     // The scope is refused before a single field is filled: a failed fill
     // still types into the page, so the caller has to know nothing ran.
-    if let Some(refusal) = refuse_unknown_scope(session, options) {
+    if let Some(refusal) = refuse_unknown_scope(session, options, false) {
         return Ok(refusal);
     }
     // A selector or a role and a name is resolved before anything is
@@ -205,7 +205,7 @@ pub(super) async fn call_act(
     // the side effect would either lose the scope or report a failure for an
     // action that did happen: an agent reads that error as "the click did not
     // happen" and clicks again, and a form submit runs twice.
-    if let Some(refusal) = refuse_unknown_scope(session, options) {
+    if let Some(refusal) = refuse_unknown_scope(session, options, false) {
         return Ok(refusal);
     }
     let resolved_action_id = resolved.as_ref().map(|resolved| resolved.action_id);
@@ -337,7 +337,7 @@ pub(super) async fn call_snapshot(
         ));
     };
     session.set_snapshot_options(options);
-    if let Some(refusal) = refuse_unknown_scope(session, options) {
+    if let Some(refusal) = refuse_unknown_scope(session, options, false) {
         return Ok(refusal);
     }
     match session.rebuild_tree().await {
@@ -544,7 +544,7 @@ pub(super) async fn call_mouse(
     // only thing that can be stale here. It is refused before the pointer
     // moves: a click that lands and then answers with an error reads as a
     // click that did not happen.
-    if let Some(refusal) = refuse_unknown_scope(session, options) {
+    if let Some(refusal) = refuse_unknown_scope(session, options, false) {
         return Ok(refusal);
     }
 

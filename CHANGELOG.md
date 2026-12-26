@@ -2,6 +2,39 @@
 
 All notable changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.15.0] - 2026-12-25
+
+A minor release for Chrome scroll reliability, Firefox intercept and settle parity, stale-tree MCP scope, and navigation identity fail-closed behavior.
+
+### Fixed
+
+- **Chrome scroll no longer hangs on `Input.dispatchMouseEvent` `mouseWheel`.** Viewport scroll uses the real viewport center, sends `mouseMoved` before the wheel, and falls back through `window.scrollBy`, element scroll, and `Input.synthesizeScrollGesture` with bounded CDP waits. Element-targeted `browser_act` scroll avoids the hung wheel path. `stress_mcp` scroll acts succeed again.
+- **Firefox blocked requests are answered on a dedicated task.** The BiDi reader only enqueues blocked requests; a missing request id is counted and reported in navigate-timeout evidence.
+- **A failed navigation clears `last_nodes` as well as the action map.** MCP refuses a section handle on a dead tree (while `browser_open` may still accept one on a fresh session).
+- **Navigation identity `Unknown` fails closed** after short retries, except for empty documents such as `about:blank`, with `navigation_stale` on Chrome and Firefox.
+- **Firefox settle waits for `frames.pending == 0`** using frame-walk counts from the BiDi accessibility fetch.
+- **Ambiguous unbracketed IPv6 authorities such as `::1:8080` are refused** at normalization time; bracketed forms remain supported.
+- **Compressor fallback trees are labelled informational** when parent links are invalid, so they cannot be mistaken for a normal actionable tree.
+- **Screenshot prepare logs when the 200-image re-request cap is hit.**
+
+### Changed
+
+- **`FLASHBROWSE_NO_DEDUPE` warns once on stderr** when duplicate removal is turned off for the process.
+- **CDP and BiDi transport errors map to stable MCP kinds** (`protocol_timeout`, `protocol_error`, `browser_unreachable`) instead of a generic `browser` class.
+
+### Fixed (continued)
+
+- **Viewport scroll skips work on non-scrollable pages** and tries `window.scrollBy` before the CDP wheel path, which keeps MCP stress throughput on short documents within budget on loaded macOS Chrome hosts.
+- **Firefox frame walks count skipped, pending, empty and walked frames** with the same pending window Chrome uses, so settle does not wait on hidden or finished frames.
+
+### Added
+
+- **`bidi-closed-shadow.html` fixture** with per-engine expected trees, a named engine-parity difference, and interaction coverage for Firefox closed shadow text versus Chromium.
+- **`interaction_surfaces.rs`** focused tests for shadow clicks, modal dialog save, open-shadow combobox, native dialog triggers, and the closed-shadow BiDi baseline.
+- **`eval/urls/real-public-exclusions.json` and `REAL-PUBLIC-POLICY.md`** so dedupe sweeps name excluded hosts instead of treating them as unstable rotations.
+- **Soak JSON `summary` block** (`label`, `gates_pass`, `gates_failed`, drift and error-rate headline fields) for quicker report scanning.
+- **`eval/package-lock.json` and Playwright install notes** in `eval/README.md` for reproducible harness setup.
+
 ## [1.14.1] - 2026-12-24
 
 A patch release for Firefox on Windows and for the test and CI harness around it.

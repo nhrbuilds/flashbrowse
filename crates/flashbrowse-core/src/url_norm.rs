@@ -288,6 +288,12 @@ pub fn normalize_url(input: &str) -> Result<String, UrlError> {
     }
 
     let authority = host_of(t);
+    if unbracketed_ipv6_with_port(authority) {
+        return Err(UrlError::NotAUrl {
+            input: t.to_string(),
+            hint: "bracket the IPv6 address (for example [::1]:8080)",
+        });
+    }
     let scheme = if is_local_host(host_without_port(authority)) {
         "http"
     } else {
@@ -367,6 +373,22 @@ fn split_host_port(hostport: &str) -> (&str, Option<&str>) {
 ///
 /// `::1` becomes `[::1]`. An authority that is not an IPv6 literal is
 /// returned untouched, brackets included.
+/// True when the authority looks like `ipv6:port` without brackets.
+fn unbracketed_ipv6_with_port(authority: &str) -> bool {
+    if authority.starts_with('[') {
+        return false;
+    }
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    // `::1` must stay valid; only reject when a port suffix makes the authority
+    // ambiguous, such as `::1:8080`, not when the last segment is part of the address.
+    host.contains(':') && !host.ends_with(':')
+}
+
 fn bracket_ipv6_authority(authority: &str) -> String {
     if authority.starts_with('[') {
         return authority.to_string();
@@ -464,12 +486,9 @@ mod tests {
     }
 
     #[test]
-    fn unbracketed_ipv6_with_a_colon_is_an_address() {
-        // Two colons in an authority can only be an IPv6 literal: RFC 3986
-        // requires brackets for an IPv6 address in a URI. The address reading
-        // wins over a host:port reading, because `::1:8080` is itself a valid
-        // IPv6 address and nothing in the input says which one was meant.
-        assert_eq!(normalize_url("::1:8080").unwrap(), "https://[::1:8080]");
+    fn unbracketed_ipv6_with_a_port_is_refused() {
+        let error = normalize_url("::1:8080").unwrap_err();
+        assert!(matches!(error, UrlError::NotAUrl { .. }), "{error:?}");
     }
 
     #[test]

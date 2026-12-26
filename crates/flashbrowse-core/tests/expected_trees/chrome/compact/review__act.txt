@@ -1,6 +1,6 @@
 # fb2 | http://127.0.0.1:PORT/review/act.html | Act
  h2 Cart
  li Widget
-  b #171 Place order
+  b #172 Place order
  t orders: 0
- a #172 Next page
+ a #173 Next page

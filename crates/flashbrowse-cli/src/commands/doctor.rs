@@ -1029,6 +1029,7 @@ fn count_orphan_browsers_from(candidates: &[OrphanCandidate]) -> usize {
 
 /// Count the flashbrowse-managed browsers that look orphaned right now.
 #[cfg(test)]
+#[allow(dead_code)] // used by `windows_tests::non_browser_process_with_matching_cmdline_is_not_an_orphan`
 fn count_orphan_browsers() -> usize {
     count_orphan_browsers_from(&snapshot_orphan_candidates())
 }
@@ -1130,9 +1131,13 @@ mod tests {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod orphan_tests {
     use super::{
-        chrome_cmdline_has_flashbrowse_profile, count_orphan_browsers, count_orphan_browsers_from,
-        profile_dir_still_exists, self_and_ancestry_pids, OrphanCandidate,
+        chrome_cmdline_has_flashbrowse_profile, count_orphan_browsers_from,
+        profile_dir_still_exists, self_and_ancestry_pids, snapshot_orphan_candidates,
+        OrphanCandidate,
     };
+    use std::sync::Mutex;
+
+    static ORPHAN_SCAN_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn recognizes_flashbrowse_chrome_cmdline() {
@@ -1170,10 +1175,10 @@ mod orphan_tests {
 
     #[test]
     fn a_probe_browser_is_not_counted_as_an_orphan() {
+        let _guard = ORPHAN_SCAN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // A process that matches the cmdline pattern but whose profile
         // directory does not exist is what the doctor's own launched-and-
         // closed probe browsers look like in a ps scan read too late.
-        let before = count_orphan_browsers();
         let decoys = vec![
             OrphanCandidate {
                 pid: u32::MAX - 1,
@@ -1193,7 +1198,27 @@ mod orphan_tests {
             },
         ];
         assert_eq!(count_orphan_browsers_from(&decoys), 0);
-        assert_eq!(count_orphan_browsers(), before);
+        let real = snapshot_orphan_candidates();
+        let baseline = count_orphan_browsers_from(&real);
+        let mut mixed = real;
+        mixed.extend(decoys);
+        assert_eq!(
+            count_orphan_browsers_from(&mixed),
+            baseline,
+            "probe-shaped rows with missing profile dirs must not raise the orphan count"
+        );
+        for candidate in snapshot_orphan_candidates() {
+            if profile_dir_still_exists(&candidate.cmdline) {
+                continue;
+            }
+            assert_eq!(
+                count_orphan_browsers_from(core::slice::from_ref(&candidate)),
+                0,
+                "live probe-shaped process must not count as orphan: pid={} cmdline={}",
+                candidate.pid,
+                candidate.cmdline
+            );
+        }
     }
 }
 

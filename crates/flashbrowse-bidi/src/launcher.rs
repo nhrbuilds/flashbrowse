@@ -18,9 +18,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use crate::error::{BidiError, FirefoxNotAvailable};
-use crate::transport::BidiClient;
-
-const LAUNCH_TIMEOUT_SECS: u64 = 15;
+use crate::transport::{BidiClient, STARTUP_TIMEOUT};
 static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Options for launching a managed headless Firefox instance with WebDriver BiDi.
@@ -666,7 +664,7 @@ async fn await_bidi_ws_url(
         }
     });
 
-    match timeout(Duration::from_secs(LAUNCH_TIMEOUT_SECS), rx).await {
+    match timeout(STARTUP_TIMEOUT, rx).await {
         Ok(Ok(url)) => Ok(url),
         Ok(Err(_)) => {
             let code = child
@@ -680,7 +678,7 @@ async fn await_bidi_ws_url(
             })
         }
         Err(_) => Err(BidiError::LaunchTimeout {
-            seconds: LAUNCH_TIMEOUT_SECS,
+            seconds: STARTUP_TIMEOUT.as_secs(),
             stderr: format_stderr_tail(&tail),
         }),
     }

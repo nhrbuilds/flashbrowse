@@ -108,18 +108,22 @@ node scripts/record-ax-fixtures.mjs --url <url> --name <name>
 Two suites compare the compressor's output against recorded trees and across
 engines rather than against a rule:
 
-- `cargo test -p flashbrowse-core --test expected_trees` renders all 59 fixture
-  pages (the 34 in `crates/flashbrowse-core/tests/fixtures/` and the 25 review
-  pages in `fixtures/review/`) in both grammars and compares each result with a
-  recorded tree. The corpus is 236 files under
-  `crates/flashbrowse-core/tests/expected_trees/<engine>/<grammar>/<page>.txt`:
-  59 pages, two engines, two grammars. Expectations are per engine, because
-  Chrome and Firefox do not expose the same accessibility wrappers for the same
-  page.
+- `cargo test -p flashbrowse-core --test expected_trees` renders every fixture
+  page (top-level HTML under `crates/flashbrowse-core/tests/fixtures/` plus the
+  `fixtures/review/` set) in both grammars and compares each result with a
+  recorded tree under
+  `crates/flashbrowse-core/tests/expected_trees/<engine>/<grammar>/<page>.txt`.
+  Expectations are per engine, because Chrome and Firefox do not expose the same
+  accessibility wrappers for the same page.
 - `cargo test -p flashbrowse-core --test engine_parity` compares what the two
-  engines produce for every fixture of that same corpus. The list of accepted
-  engine differences is empty, and a difference added to it fails the test once
-  the fixture stops differing, so the list cannot rot.
+  engines produce for every fixture of that same corpus. Fixtures that are
+  intentionally different are named in `KNOWN_ENGINE_DIFFERENCES`; the test
+  fails when a listed difference disappears, so the list cannot rot.
+- `cargo test -p flashbrowse-core --test interaction_surfaces` runs focused
+  interaction regressions (shadow click, modal dialog save, combobox trigger,
+  native dialog trigger, closed-shadow BiDi baseline) on each engine that is
+  installed. Tree shape stays in `expected_trees`; these tests assert that the
+  page still accepts the act.
 
 Recording an expectation is a deliberate act, not an automatic update: a page
 with no recorded tree fails instead of being recorded. Both suites skip when the

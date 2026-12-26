@@ -1,6 +1,7 @@
 //! Firefox WebDriver BiDi implementation of [`BrowserDriver`].
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
@@ -11,7 +12,7 @@ use flashbrowse_cdp::protocol::page::Viewport;
 use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
 
-use crate::driver::{BrowserDriver, SelectorMatches};
+use crate::driver::{AxTree, BrowserDriver, FrameWalk, SelectorMatches};
 use crate::interceptor;
 use crate::observability_session::{url_matches, RouteRule};
 use crate::resource_policy::ResourcePolicy;
@@ -82,6 +83,8 @@ pub struct BidiInterceptController {
     client: Arc<BidiClient>,
     context_id: String,
     state: Arc<Mutex<InterceptState>>,
+    /// Blocked requests that could not be answered because the event had no request id.
+    blocked_without_request_id: Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -97,7 +100,17 @@ impl BidiInterceptController {
             client,
             context_id,
             state: Arc::new(Mutex::new(InterceptState::default())),
+            blocked_without_request_id: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub(crate) fn blocked_without_request_id_count(&self) -> u64 {
+        self.blocked_without_request_id.load(Ordering::Relaxed)
+    }
+
+    fn record_blocked_without_request_id(&self) {
+        self.blocked_without_request_id
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     #[allow(dead_code)] // driver accessor
@@ -241,7 +254,11 @@ pub(crate) async fn handle_blocked_request(
     else {
         // Nothing can be answered without the request id, and the request
         // then waits forever. It has never been observed, so make it loud.
-        tracing::error!("blocked Firefox request without a request id cannot be answered");
+        controller.record_blocked_without_request_id();
+        tracing::error!(
+            count = controller.blocked_without_request_id_count(),
+            "blocked Firefox request without a request id cannot be answered"
+        );
         return;
     };
     let url = params
@@ -287,6 +304,26 @@ pub(crate) async fn handle_blocked_request(
     let _ = network::continue_request(client, req_id).await;
 }
 
+fn frame_has_content(nodes: &[AXNode]) -> bool {
+    nodes.iter().any(|node| {
+        if node.ignored {
+            return false;
+        }
+        let role = node
+            .role
+            .as_ref()
+            .map(|role| role.as_text().to_string())
+            .unwrap_or_default();
+        if role.eq_ignore_ascii_case("rootwebarea") {
+            return false;
+        }
+        node.name
+            .as_ref()
+            .map(|name| !name.as_text().trim().is_empty())
+            .unwrap_or(false)
+    })
+}
+
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -303,12 +340,16 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
+/// How long a Firefox child browsing context may show an empty tree while loading.
+const PENDING_CONTEXT_WAIT_MS: u64 = 2_000;
+
 /// Firefox WebDriver BiDi implementation of [`BrowserDriver`].
 #[derive(Clone)]
 pub struct BiDiDriver {
     client: Arc<BidiClient>,
     context_id: Arc<RwLock<String>>,
     snapshot: Arc<RwLock<DriverSnapshot>>,
+    pending_contexts: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
     intercept: BidiInterceptController,
     /// The selector the next accessibility walk reports its matches for.
     pending_selector: Arc<RwLock<Option<String>>>,
@@ -339,6 +380,8 @@ struct DriverSnapshot {
     omitted_nodes: usize,
     /// Nodes whose derived name the last walk could not read completely.
     omitted_text_nodes: usize,
+    /// What the last frame walk left out of the tree.
+    frames: FrameWalk,
 }
 
 #[derive(serde::Deserialize)]
@@ -390,6 +433,12 @@ struct RectResult {
 }
 
 impl BiDiDriver {
+    pub(crate) fn last_frame_walk(&self) -> FrameWalk {
+        self.snapshot
+            .read()
+            .map(|guard| guard.frames)
+            .unwrap_or_default()
+    }
     pub fn new(
         client: Arc<BidiClient>,
         context_id: String,
@@ -399,9 +448,26 @@ impl BiDiDriver {
             client,
             context_id: Arc::new(RwLock::new(context_id)),
             snapshot: Arc::new(RwLock::new(DriverSnapshot::default())),
+            pending_contexts: Arc::new(std::sync::Mutex::new(HashMap::new())),
             intercept,
             pending_selector: Arc::new(RwLock::new(None)),
             last_selector_matches: Arc::new(RwLock::new(SelectorMatches::default())),
+        }
+    }
+
+    fn note_pending_context(&self, context_id: &str) -> bool {
+        let Ok(mut since) = self.pending_contexts.lock() else {
+            return false;
+        };
+        let first = since
+            .entry(context_id.to_string())
+            .or_insert_with(std::time::Instant::now);
+        first.elapsed() < std::time::Duration::from_millis(PENDING_CONTEXT_WAIT_MS)
+    }
+
+    fn clear_pending_context(&self, context_id: &str) {
+        if let Ok(mut since) = self.pending_contexts.lock() {
+            since.remove(context_id);
         }
     }
 
@@ -767,6 +833,7 @@ impl BrowserDriver for BiDiDriver {
 
         let mut contexts = Vec::new();
         flatten_contexts(&root, None, &mut contexts);
+        let context_count = contexts.len();
 
         // Fetch every context concurrently, then restore the depth-first order.
         // The assembly below depends on that order (a parent has to be reachable
@@ -875,6 +942,7 @@ impl BrowserDriver for BiDiDriver {
         reachable_contexts.insert(root_context_id);
         let mut visible_snapshots: Vec<ContextSnapshot> = Vec::with_capacity(snapshots.len());
         let mut visible_frame_owners = HashMap::new();
+        let mut frames = FrameWalk::default();
         for snapshot in snapshots {
             let Some(parent_context) = snapshot.parent_context.as_deref() else {
                 reachable_contexts.insert(snapshot.context_id.clone());
@@ -882,6 +950,7 @@ impl BrowserDriver for BiDiDriver {
                 continue;
             };
             if !reachable_contexts.contains(parent_context) {
+                frames.skipped = frames.skipped.saturating_add(1);
                 continue;
             }
             let Some(owner) = frame_owners.get(&snapshot.context_id).cloned() else {
@@ -939,6 +1008,7 @@ impl BrowserDriver for BiDiDriver {
                         snapshot.context_id
                     )));
                 }
+                frames.skipped = frames.skipped.saturating_add(1);
                 continue;
             }
             reachable_contexts.insert(snapshot.context_id.clone());
@@ -1100,7 +1170,32 @@ impl BrowserDriver for BiDiDriver {
             .iter()
             .map(|snapshot| snapshot.omitted_text_nodes)
             .sum();
+        for snapshot in &visible_snapshots {
+            if snapshot.parent_context.is_none() {
+                continue;
+            }
+            if frame_has_content(&snapshot.nodes) {
+                self.clear_pending_context(&snapshot.context_id);
+                frames.walked = frames.walked.saturating_add(1);
+            } else if self.note_pending_context(&snapshot.context_id) {
+                frames.pending = frames.pending.saturating_add(1);
+            } else {
+                frames.empty = frames.empty.saturating_add(1);
+            }
+        }
+        let _ = context_count;
+        state.frames = frames;
         Ok(nodes)
+    }
+
+    async fn get_full_ax_tree_with_sessions(&self) -> Result<AxTree, CoreError> {
+        let nodes = self.get_full_ax_tree().await?;
+        let frames = self.last_frame_walk();
+        Ok(AxTree {
+            nodes,
+            node_sessions: HashMap::new(),
+            frames,
+        })
     }
 
     async fn capture_screenshot(&self, full_page: bool) -> Result<String, CoreError> {

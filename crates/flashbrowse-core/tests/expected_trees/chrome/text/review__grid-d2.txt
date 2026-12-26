@@ -2,8 +2,8 @@ Title: Grid d2
 URL: http://127.0.0.1:PORT/review/grid-d2.html
 ---
   Row: Owner | Notes
-  Row: [176] Team lead since 2019 | x
-    [176] Link: "Ana"
+  Row: [177] Team lead since 2019 | x
+    [177] Link: "Ana"
   Row: Who | Note
-  Row: [177] Joined in March | y
-    [177] Link: "Bo"
+  Row: [178] Joined in March | y
+    [178] Link: "Bo"

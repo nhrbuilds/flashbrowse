@@ -141,7 +141,7 @@ impl Fake {
             .to_string();
         let result = serde_json::json!({ "frameId": FRAME_ID, "loaderId": loader });
         let mut events = Vec::new();
-        if fate != Fate::Served && fate != Fate::NoContent {
+        if fate == Fate::RequestOnly || fate == Fate::LifecycleOnly {
             // The browser accepted the navigation, so the document it is
             // replacing is on its way out: nothing can settle until the new
             // one commits, which is exactly what never happens here.

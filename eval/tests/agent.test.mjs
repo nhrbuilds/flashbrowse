@@ -21,6 +21,7 @@ function makeMockMcpTools() {
   const names = [
     "browser_open",
     "browser_act",
+    "browser_snapshot",
     "browser_extract_markdown",
     "browser_evaluate",
     "browser_screenshot",
@@ -67,16 +68,17 @@ test("mapMcpToolsToOpenAi supports full, minimal, and excludeTools", () => {
   const mcpTools = makeMockMcpTools();
 
   const defFull = mapMcpToolsToOpenAi(mcpTools);
-  assert.equal(defFull.tools.length, 23);
+  assert.equal(defFull.tools.length, 24);
   assert.equal(defFull.exposedToolNames.includes("browser_evaluate"), false);
   assert.ok(defFull.toolSchemaChars > 100);
 
-  const all24 = mapMcpToolsToOpenAi(mcpTools, {
+  const allFull = mapMcpToolsToOpenAi(mcpTools, {
     toolSet: "full",
     excludeTools: [],
   });
-  assert.equal(all24.tools.length, 24);
-  assert.ok(all24.exposedToolNames.includes("browser_evaluate"));
+  assert.equal(allFull.tools.length, 25);
+  assert.ok(allFull.exposedToolNames.includes("browser_evaluate"));
+  assert.ok(allFull.exposedToolNames.includes("browser_snapshot"));
 
   const min = mapMcpToolsToOpenAi(mcpTools, { toolSet: "minimal" });
   assert.deepEqual(min.exposedToolNames, ["browser_open", "browser_act"]);
@@ -85,7 +87,7 @@ test("mapMcpToolsToOpenAi supports full, minimal, and excludeTools", () => {
     () => mapMcpToolsToOpenAi(mcpTools, { toolSet: "bogus" }),
     /unknown --tool-set/,
   );
-  const emulate = all24.tools.find((tool) => tool.function.name === "browser_emulate");
+  const emulate = allFull.tools.find((tool) => tool.function.name === "browser_emulate");
   assert.equal(emulate.function.parameters.properties.reset.type, "boolean");
   assert.throws(
     () => mapMcpToolsToOpenAi(mcpTools, { excludeTools: ["browser_missing"], strictExclusions: true }),
@@ -768,7 +770,10 @@ test("runAgentLoop feeds tool failures back and aborts only on harness errors", 
   );
 });
 
-test("McpClient handles -32602 tool_error, timeout, unexpected exit, missing binary, and closeAsync", async (t) => {
+test(
+  "McpClient handles -32602 tool_error, timeout, unexpected exit, missing binary, and closeAsync",
+  { concurrency: false },
+  async (t) => {
   const missing = new McpClient("/nonexistent-flashbrowse-binary-xyz");
   t.after(() => missing.closeAsync());
   await assert.rejects(

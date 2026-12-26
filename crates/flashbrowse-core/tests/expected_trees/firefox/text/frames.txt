@@ -5,5 +5,5 @@ URL: http://127.0.0.1:PORT/frames.html
   Text: Parent text before the frame.
   Iframe: Inner frame
     Text: Inside frame text.
-    [39] Button: "Frame button"
+    [40] Button: "Frame button"
   Text: Parent text after the frame.

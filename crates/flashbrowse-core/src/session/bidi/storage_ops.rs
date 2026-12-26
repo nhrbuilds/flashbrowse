@@ -118,7 +118,19 @@ impl BidiSession {
         } else {
             self.url.clone()
         };
-        self.open(&current_url).await
+        let tree = self.open(&current_url).await?;
+        let ready_script = crate::session::storage::local_storage_import_ready_script(origins)?;
+        let driver = self.driver.clone();
+        crate::session::storage::wait_for_local_storage_import_ready(|| {
+            let driver = driver.clone();
+            let ready_script = ready_script.clone();
+            async move {
+                let value = driver.evaluate(&ready_script).await?;
+                Ok(value.as_bool() == Some(true))
+            }
+        })
+        .await?;
+        Ok(tree)
     }
 
     pub(in crate::session) async fn upload_files(

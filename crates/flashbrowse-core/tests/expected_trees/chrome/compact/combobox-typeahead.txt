@@ -1,2 +1,2 @@
 # fb2 | http://127.0.0.1:PORT/combobox-typeahead.html | Typeahead combobox
- cb #18 Search fruit
+ cb #19 Search fruit

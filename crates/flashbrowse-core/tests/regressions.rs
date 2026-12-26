@@ -222,9 +222,9 @@ async fn failed_navigation_clears_the_action_map() {
     if flashbrowse_cdp::test_support::skip_no_chrome() {
         return;
     }
-    use flashbrowse_core::{BrowserSession, SessionConfig};
+    use flashbrowse_core::{EngineSession, EngineSessionConfig};
 
-    let mut session = BrowserSession::launch(SessionConfig::default())
+    let mut session = EngineSession::launch(EngineSessionConfig::default())
         .await
         .expect("launch");
 
@@ -252,6 +252,10 @@ async fn failed_navigation_clears_the_action_map() {
         session.action_map().is_empty(),
         "stale action map survived a failed navigation: {:?}",
         session.action_map()
+    );
+    assert!(
+        session.last_nodes().is_empty(),
+        "stale tree nodes survived a failed navigation"
     );
     let acted = session.click(1).await;
     assert!(

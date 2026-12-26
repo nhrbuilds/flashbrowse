@@ -1066,6 +1066,13 @@ impl CdpSession {
             if count > 0 {
                 tracing::debug!(target: "flashbrowse_core::session", count, "re-requested blocked images");
             }
+            if count as usize >= MAX_RETRY {
+                tracing::warn!(
+                    target: "flashbrowse_core::session",
+                    cap = MAX_RETRY,
+                    "screenshot preparation hit the blocked-image re-request cap; some images may still be missing"
+                );
+            }
         }
         Ok(())
     }

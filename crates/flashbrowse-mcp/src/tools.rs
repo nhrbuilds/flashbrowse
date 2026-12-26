@@ -1071,7 +1071,11 @@ fn resolve_format(explicit: Option<TreeFormat>, server_default: TreeFormat) -> T
 /// failure for work that did happen: an agent reads that error as "the action
 /// did not happen" and does it again, and a form submits twice. `None` means
 /// the scope names an element of the current tree.
-fn refuse_unknown_scope(session: &EngineSession, options: SnapshotOptions) -> Option<ToolResult> {
+fn refuse_unknown_scope(
+    session: &EngineSession,
+    options: SnapshotOptions,
+    allow_dead_tree_section: bool,
+) -> Option<ToolResult> {
     if let Some(scope) = options.target {
         if session.action_map().contains_key(&scope) {
             return None;
@@ -1088,6 +1092,16 @@ fn refuse_unknown_scope(session: &EngineSession, options: SnapshotOptions) -> Op
         // unknown handle there, which is what the CLI does with the same
         // flag. Every other tool runs against a tree, and there a handle that
         // is not in it is refused before anything moves.
+        if session.action_map().is_empty()
+            && session.last_nodes().is_empty()
+            && !allow_dead_tree_section
+        {
+            return Some(ToolResult::error(
+                "there is no page tree in this session. Nothing was done. \
+                 Open a page with browser_open first, then use a section handle from that tree."
+                    .to_string(),
+            ));
+        }
         if session.last_nodes().is_empty() || session.section_exists(section) {
             return None;
         }
@@ -1252,6 +1266,9 @@ async fn ensure_session<'a>(
         .as_ref()
         .is_some_and(|session| !session.is_connected())
     {
+        // Detach every stale browser client before a replacement session is
+        // launched; dropping a session without an explicit shutdown left the
+        // old CDP socket tied up on some hosts.
         guard.shutdown_all().await;
     }
     if let Some(session) = guard.as_mut() {

@@ -32,7 +32,7 @@ pub(super) async fn call_navigate(
     // Validate the scope before navigating. Ids do not survive a navigation, so
     // a target checked only afterwards reports failure for a navigation that
     // already happened, and an agent retries it.
-    if let Some(refusal) = refuse_unknown_scope(session, options) {
+    if let Some(refusal) = refuse_unknown_scope(session, options, false) {
         return Ok(refusal);
     }
     let res = match action.as_str() {
@@ -105,7 +105,7 @@ pub(super) async fn call_wait_for(
     let mut guard = handle.lock().await;
     let session = require_session(&mut guard)?;
     session.set_snapshot_options(options);
-    if let Some(refusal) = refuse_unknown_scope(session, options) {
+    if let Some(refusal) = refuse_unknown_scope(session, options, false) {
         return Ok(refusal);
     }
     let waited = session.wait_for(condition, timeout_ms).await;
@@ -864,7 +864,7 @@ pub(super) async fn call_open(
     // The scope names an element of the tree the caller is looking at, and
     // that tree does not survive the navigation. It is checked before the
     // browser moves, so an error here means the page really did not change.
-    if let Some(refusal) = refuse_unknown_scope(session, options) {
+    if let Some(refusal) = refuse_unknown_scope(session, options, true) {
         return Ok(refusal);
     }
     let mut cfg = default_config.clone();
@@ -1048,7 +1048,7 @@ pub(super) async fn call_tabs(
             // refuses the call instead of reporting a failure after the tab
             // moved. A scope the switch removes is not an error: the core
             // reports it as a note on the new page.
-            if let Some(refusal) = refuse_unknown_scope(session, options) {
+            if let Some(refusal) = refuse_unknown_scope(session, options, false) {
                 return Ok(refusal);
             }
             let selected = session.select_tab(&id, &config).await;
@@ -1085,7 +1085,7 @@ pub(super) async fn call_tabs(
             }
             // Same as `select`: refuse an unknown scope before the tab closes,
             // never after.
-            if let Some(refusal) = refuse_unknown_scope(session, options) {
+            if let Some(refusal) = refuse_unknown_scope(session, options, false) {
                 return Ok(refusal);
             }
             let closed = session.close_tab(&id, &config).await;

@@ -22,7 +22,7 @@ impl RecoveryScope {
         }
     }
 
-    pub(super) fn recover(
+    pub(super) async fn recover_async(
         self,
         handle: &mut tools::SessionHandle,
         reason: &'static str,
@@ -40,7 +40,7 @@ impl RecoveryScope {
                 }
             }
         }
-        retire_sessions(handle, reason);
+        retire_sessions(handle, reason).await;
         "browser session reset"
     }
 }
@@ -65,7 +65,7 @@ async fn recover_interrupted_call(
             Err(error) => format!("capture recovery retired affected browser state: {error}"),
         };
     }
-    scope.recover(handle, reason).to_string()
+    scope.recover_async(handle, reason).await.to_string()
 }
 
 /// Outer `tools/call` budget: the documented 120 s unless a test overrides it.
@@ -166,11 +166,24 @@ impl Drop for AbortOnDrop {
     }
 }
 
-fn retire_sessions(handle: &mut tools::SessionHandle, reason: &'static str) {
+#[cfg(test)]
+thread_local! {
+    static RETIRE_SESSION_EVENTS: std::cell::RefCell<Vec<&'static str>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
+async fn retire_sessions(handle: &mut tools::SessionHandle, reason: &'static str) {
+    // Detach first without blocking on a mutex the caller may already hold (see
+    // `isolated_tool_call_aborts_task_on_timeout`). Every recover path awaits
+    // this function before returning, so no later tools/call on the live handle
+    // completes until `cleanup_sessions` on the retired Arc has finished.
     let retired = std::mem::replace(handle, Arc::new(Mutex::new(tools::SessionManager::new())));
-    tokio::spawn(async move {
-        cleanup_sessions(&retired, reason).await;
-    });
+    #[cfg(test)]
+    RETIRE_SESSION_EVENTS.with(|events| events.borrow_mut().push("replaced"));
+    cleanup_sessions(&retired, reason).await;
+    #[cfg(test)]
+    RETIRE_SESSION_EVENTS.with(|events| events.borrow_mut().push("shutdown_done"));
+    tracing::info!(target: "flashbrowse_mcp::server", reason, "detached browser clients before replacing the session manager");
 }
 
 /// Run browser cleanup in a supervised task. A stuck CDP peer or panic during
@@ -216,5 +229,26 @@ mod tests {
             RecoveryScope::for_tool("browser_act", &json!({})),
             RecoveryScope::RefreshActiveTree
         ));
+    }
+
+    /// Fails when `retire_sessions` returns before `cleanup_sessions` finishes
+    /// (drop the `.await` on cleanup and this assert flips).
+    #[tokio::test]
+    async fn retire_sessions_shuts_down_before_replacing_manager() {
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        use crate::tools::{self, SessionManager};
+
+        super::RETIRE_SESSION_EVENTS.with(|events| events.borrow_mut().clear());
+        let mut handle: tools::SessionHandle = Arc::new(Mutex::new(SessionManager::new()));
+        super::retire_sessions(&mut handle, "test").await;
+        super::RETIRE_SESSION_EVENTS.with(|events| {
+            assert_eq!(
+                *events.borrow(),
+                vec!["replaced", "shutdown_done"],
+                "the live handle must swap before teardown on the retired Arc finishes"
+            );
+        });
     }
 }

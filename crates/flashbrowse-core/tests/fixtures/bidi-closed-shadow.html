@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>flashbrowse BiDi closed shadow baseline</title>
+  </head>
+  <body>
+    <h1>Closed shadow host</h1>
+    <p>Light DOM before the closed host.</p>
+    <div id="host" tabindex="0" aria-label="Closed shadow host"></div>
+    <p id="status">idle</p>
+    <p>Light DOM after the closed host.</p>
+    <script>
+      const host = document.getElementById("host");
+      const root = host.attachShadow({ mode: "closed" });
+      root.innerHTML =
+        '<p id="inner">Closed shadow paragraph.</p>' +
+        '<button id="inner-btn" type="button">Closed shadow button</button>';
+      host.addEventListener("click", () => {
+        document.getElementById("status").textContent = "host-clicked";
+      });
+    </script>
+  </body>
+</html>

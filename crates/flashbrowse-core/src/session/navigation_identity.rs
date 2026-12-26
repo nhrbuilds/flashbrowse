@@ -59,6 +59,8 @@ impl DocumentIdentity {
     /// The expression returns both values in one string, so a single
     /// evaluation cannot read a URL from one document and a time origin
     /// from another.
+    const READ_RETRY_ATTEMPTS: usize = 4;
+
     pub(crate) async fn read(driver: &dyn crate::driver::BrowserDriver) -> Self {
         let raw = driver
             .evaluate(DOCUMENT_IDENTITY_JS)
@@ -83,6 +85,52 @@ impl DocumentIdentity {
                 Some(url.to_string())
             },
         }
+    }
+
+    /// Read the document identity with short backoff when the first read is empty.
+    pub(crate) async fn read_with_retry(
+        driver: &dyn crate::driver::BrowserDriver,
+        attempts: usize,
+    ) -> Self {
+        let mut delay = std::time::Duration::from_millis(50);
+        let tries = attempts.max(1);
+        for attempt in 0..tries {
+            let identity = Self::read(driver).await;
+            if identity.time_origin.is_some() || identity.url.is_some() {
+                return identity;
+            }
+            let next = attempt.saturating_add(1);
+            if next < tries {
+                tokio::time::sleep(delay).await;
+                delay = delay.saturating_mul(2);
+            }
+        }
+        Self::default()
+    }
+
+    /// After settle, decide whether the navigation reached the requested document.
+    ///
+    /// When identity cannot be read and the navigation is not to an empty
+    /// document such as `about:blank`, the navigation fails closed.
+    pub(crate) async fn outcome_after_navigation(
+        driver: &dyn crate::driver::BrowserDriver,
+        before: &Self,
+        requested: &str,
+        shown: &str,
+    ) -> Result<NavigationOutcome, crate::session::CoreError> {
+        let after = Self::read_with_retry(driver, Self::READ_RETRY_ATTEMPTS).await;
+        let outcome = check_navigation_reached_new_document(before, &after, requested, shown);
+        if outcome == NavigationOutcome::Unknown
+            && !crate::session::is_about_blank(requested)
+            && !crate::session::is_about_blank(shown)
+        {
+            return Err(crate::session::CoreError::NavigationStale {
+                requested: flashbrowse_tls::redact_url(requested),
+                shown: flashbrowse_tls::redact_url(shown),
+                reason: "the browser did not report which document it is showing after the navigation settled".to_string(),
+            });
+        }
+        Ok(outcome)
     }
 
     /// True when this identity and `other` describe the same document.

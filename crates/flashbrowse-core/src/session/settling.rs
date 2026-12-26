@@ -53,6 +53,11 @@ impl NetActivity {
         self.requests.load(Ordering::Relaxed)
     }
 
+    /// Requests still marked in flight in the network tracker.
+    pub(super) fn inflight(&self) -> usize {
+        self.inflight.load(Ordering::Relaxed)
+    }
+
     fn finish(&self) {
         let _ = self
             .inflight

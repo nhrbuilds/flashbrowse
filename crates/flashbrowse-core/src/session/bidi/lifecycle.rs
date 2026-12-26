@@ -926,6 +926,15 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
     // what is observed, never what is answered.
     let answer_client = Arc::clone(client);
     let answer_intercept = intercept.clone();
+    let (blocked_tx, mut blocked_rx) = tokio::sync::mpsc::unbounded_channel();
+    let answerer_controller = answer_intercept.clone();
+    let answerer_sender = Arc::clone(&answer_client);
+    spawn_bidi_supervised(client, async move {
+        while let Some(params) = blocked_rx.recv().await {
+            handle_blocked_request(&answerer_controller, &answerer_sender, &params).await;
+        }
+    });
+    let blocked_shutdown = Arc::clone(client);
     let blocked_request_observer =
         client
             .events()
@@ -933,13 +942,11 @@ fn install_bidi_observers(setup: ObserverSetup<'_>) -> Arc<BidiEventObserver> {
                 if params.get("isBlocked").and_then(Value::as_bool) != Some(true) {
                     return;
                 }
-                let params = params.clone();
-                let controller = answer_intercept.clone();
-                let sender = Arc::clone(&answer_client);
-                if let Err(error) = flashbrowse_bidi::runtime::spawn(async move {
-                    handle_blocked_request(&controller, &sender, &params).await;
-                }) {
-                    tracing::error!(%error, "could not answer a blocked Firefox request");
+                if blocked_tx.send(params.clone()).is_err() {
+                    tracing::error!(
+                        "blocked-request answerer stopped; shutting down the Firefox session"
+                    );
+                    blocked_shutdown.shutdown();
                 }
             });
 

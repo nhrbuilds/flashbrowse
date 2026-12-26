@@ -485,10 +485,9 @@ release that carries the change.
   every run because their content changes between renders. Either gate them
   another way or record them as a named exclusion with the reason, so the
   sweep's coverage is stated rather than implied.
-- **Frames and waits that say what they mean.** A child frame still arriving is
+- **Frames that say what they mean.** A child frame still arriving can be
   labelled `empty` because a two second budget expired, not because the frame
-  has no document, and the storage-state wait is headroom rather than a fix.
-  Both need a cause and a test that fails without it, in a way that does not
+  has no document. That still needs a cause and a test in a way that does not
   disturb the settle loop.
 
 Not planned: video recording, tracing and action recording, arbitrary

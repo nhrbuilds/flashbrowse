@@ -3,21 +3,21 @@
  t Deterministic page used by the soak harness and by CI. It exercises headings, links, form controls, a table, and a long scroll region.
  h2 Search
  t Query
- tx #47 Query
+ tx #48 Query
  t Kind
- cb #48 Kind (value="All")
+ cb #49 Kind (value="All")
   op All (selected)
   op Docs
   op Issues
  t Notes
- tx #49 Notes
- b #50 Submit
+ tx #50 Notes
+ b #51 Submit
  t idle
  h2 Links
- a #51 Documentation
- a #52 Issue tracker
- a #53 External example
- a #54 About this fixture
+ a #52 Documentation
+ a #53 Issue tracker
+ a #54 External example
+ a #55 About this fixture
  h2 Table
  r ID | Name | Status
  r 1 | alpha | ok
@@ -65,4 +65,4 @@
  i inline fixture badge
  i lazy marker
  h2 Footer
- a #55 Footer link
+ a #56 Footer link

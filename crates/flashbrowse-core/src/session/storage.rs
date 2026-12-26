@@ -1,4 +1,41 @@
 use super::*;
+use std::time::Duration;
+
+/// Expression that is true when every imported `localStorage` entry for this
+/// origin is present with the expected value.
+pub(in crate::session) fn local_storage_import_ready_script(
+    origins: &[Value],
+) -> Result<String, CoreError> {
+    let encoded = serde_json::to_string(origins)?;
+    Ok(format!(
+        "(() => {{ const states = {encoded}; const state = states.find(item => item.origin === location.origin); if (!state || !Array.isArray(state.localStorage)) return true; return state.localStorage.every(item => localStorage.getItem(item.name) === item.value); }})()"
+    ))
+}
+
+/// Poll until imported localStorage for the current origin is visible, instead
+/// of assuming the settle loop alone left enough headroom before page scripts.
+pub(in crate::session) async fn wait_for_local_storage_import_ready<F, Fut>(
+    mut poll_ready: F,
+) -> Result<(), CoreError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, CoreError>>,
+{
+    let deadline = tokio::time::Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .unwrap_or_else(tokio::time::Instant::now);
+    loop {
+        if poll_ready().await? {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(CoreError::StorageState(
+                "imported localStorage was not ready on the document before page scripts could observe it".into(),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
 
 impl CdpSession {
     /// Export Playwright-compatible cookies and per-origin localStorage.
@@ -86,7 +123,26 @@ impl CdpSession {
         } else {
             self.url.clone()
         };
-        self.open(&current_url).await
+        let tree = self.open(&current_url).await?;
+        let ready_script = local_storage_import_ready_script(origins)?;
+        let session_id = self.session_id.clone();
+        let client = self.client.clone();
+        wait_for_local_storage_import_ready(|| {
+            let client = client.clone();
+            let session_id = session_id.clone();
+            let ready_script = ready_script.clone();
+            async move {
+                let value = runtime::evaluate(&client, &session_id, &ready_script).await?;
+                Ok(value
+                    .result
+                    .value
+                    .as_ref()
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false))
+            }
+        })
+        .await?;
+        Ok(tree)
     }
 
     /// Populate an `<input type=file>` with existing files and rebuild its tree.

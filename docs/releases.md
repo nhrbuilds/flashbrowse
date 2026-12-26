@@ -7,7 +7,8 @@ release's numbers are only worth anything with the binary that produced them.
 
 Each entry below is a tag on `main`, annotated except for v1.8.1, which is a
 lightweight tag. v1.0.0 predates the first tag (v1.0.1) and is listed because
-the changelog records it. The current release is v1.14.1,
+the changelog records it. The current release is v1.15.0 (in progress on branch `v1.15.0`, not yet
+published). The last published release is v1.14.1,
 published 2026-12-24 with five platform archives, `SHA256SUMS` and
 `release-manifest.json`:
 <https://github.com/nhrbuilds/flashbrowse/releases/tag/v1.14.1>.
@@ -15,6 +16,7 @@ v1.13.0 was the first release whose six crates are published on crates.io.
 
 | Tag | Date | Headline | Notes | Soak reports from that release's binary |
 |---|---|---|---|---|
+| v1.15.0 | (unreleased) | Chrome scroll reliability, Firefox intercept and settle parity, stale-tree scope | [changelog](../CHANGELOG.md#1150---2026-12-25) | [Chrome](../eval/results/soak-v1.15.0-chrome.json), [Firefox](../eval/results/soak-v1.15.0-firefox.json) |
 | v1.14.1 | 2026-12-24 | Firefox on Windows gets a drained stdout pipe, and the test and CI harness around it | [changelog](../CHANGELOG.md#1141---2026-12-24) | none retained; see the note below |
 | v1.14.0 | 2026-12-23 | The pager that cannot stall, the estimator that cannot under-count, and the closed metadata range | [changelog](../CHANGELOG.md#1140---2026-12-23) | none retained; see the note below |
 | v1.13.0 | 2026-12-20 | A token budget that spends the ceiling instead of falling off a cliff | [changelog](../CHANGELOG.md#1130---2026-12-20) | none retained; see the note below |

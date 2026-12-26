@@ -3,11 +3,11 @@ URL: http://127.0.0.1:PORT/icon-button.html
 ---
   Heading 1: Toolbar
   Toolbar: Search tools
-    [41] Button: "Search or jump to, type / to search"
-    [42] Button: "Open the main menu"
+    [42] Button: "Search or jump to, type / to search"
+    [43] Button: "Open the main menu"
       Text: Menu
-    [43] Button: "Show notifications"
+    [44] Button: "Show notifications"
       Text: Bell
-  [44] Button: "Save draft"
-  [45] Button: "Publish"
-  [46] Link: "Back to the index"
+  [45] Button: "Save draft"
+  [46] Button: "Publish"
+  [47] Link: "Back to the index"

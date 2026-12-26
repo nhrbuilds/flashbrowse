@@ -1,4 +1,4 @@
 # fb2 | http://127.0.0.1:PORT/lazy-tabs.html | lazy tabs
- tab #57 One (selected)
- tab #58 Two
+ tab #58 One (selected)
+ tab #59 Two
  t Panel one visible

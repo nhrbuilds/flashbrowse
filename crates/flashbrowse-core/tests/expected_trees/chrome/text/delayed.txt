@@ -3,6 +3,6 @@ URL: http://127.0.0.1:PORT/delayed.html
 ---
   Heading 1: Delayed hydration fixture
   Text: Widgets ready
-  [26] Button: "Confirm delayed action"
+  [27] Button: "Confirm delayed action"
   Text: Shadow hydrated
-  [27] Button: "Activate shadow widget"
+  [28] Button: "Activate shadow widget"

@@ -449,7 +449,8 @@ impl CoreError {
     /// breaking change, and a class that gains a variant keeps its name.
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Cdp(_) | Self::Bidi(_) => "browser",
+            Self::Cdp(error) => Self::cdp_error_kind(error),
+            Self::Bidi(error) => Self::bidi_error_kind(error),
             Self::Json(_) => "serialization",
             Self::ActionNotFound(_) => "action_not_found",
             Self::ActionTreeMoved { .. } => "action_tree_moved",
@@ -483,11 +484,33 @@ impl CoreError {
             Self::RequestTooLarge { .. } => "request_too_large",
         }
     }
+
+    fn cdp_error_kind(error: &CdpError) -> &'static str {
+        match error {
+            CdpError::Timeout { .. } => "protocol_timeout",
+            CdpError::ProtocolError { .. } => "protocol_error",
+            CdpError::Disconnected { .. }
+            | CdpError::WsConnectFailed { .. }
+            | CdpError::InvalidCdpEndpoint { .. } => "browser_unreachable",
+            _ => "browser",
+        }
+    }
+
+    fn bidi_error_kind(error: &flashbrowse_bidi::BidiError) -> &'static str {
+        match error {
+            flashbrowse_bidi::BidiError::Timeout { .. } => "protocol_timeout",
+            flashbrowse_bidi::BidiError::ProtocolError { .. } => "protocol_error",
+            flashbrowse_bidi::BidiError::Disconnected { .. }
+            | flashbrowse_bidi::BidiError::WsConnectFailed { .. } => "browser_unreachable",
+            _ => "browser",
+        }
+    }
 }
 
 #[cfg(test)]
 mod kind_tests {
     use super::CoreError;
+    use flashbrowse_cdp::CdpError;
 
     #[test]
     fn a_class_is_a_name_and_not_the_message() {
@@ -517,6 +540,13 @@ mod kind_tests {
             }
             .kind(),
             "navigation_stale"
+        );
+        assert_eq!(
+            CoreError::Cdp(CdpError::Timeout {
+                method: "Input.dispatchMouseEvent".to_string(),
+            })
+            .kind(),
+            "protocol_timeout"
         );
         assert_eq!(
             CoreError::RequestTooLarge {
@@ -1694,6 +1724,7 @@ impl CdpSession {
         self.action_sessions.clear();
         self.frame_sessions.clear();
         self.action_labels.clear();
+        self.last_nodes.clear();
         self.last_tree.clear();
     }
 

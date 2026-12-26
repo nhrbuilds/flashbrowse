@@ -1,6 +1,4 @@
-use super::navigation_identity::{
-    check_navigation_reached_new_document, DocumentIdentity, NavigationOutcome,
-};
+use super::navigation_identity::DocumentIdentity;
 use super::*;
 
 /// Legacy settle result kept while the candidate is measured in shadow mode.
@@ -125,8 +123,13 @@ impl CdpSession {
             .client
             .events()
             .subscribe_envelopes("Page.lifecycleEvent");
+        let mut network_rx = self
+            .client
+            .events()
+            .subscribe_envelopes("Network.requestWillBeSent");
         let t_nav = std::time::Instant::now();
         let requests_before = self.net.requests();
+        let mut nav_loader_request_seen = false;
         let nav = page::navigate(&self.client, &self.session_id, url).await?;
         // A navigation that failed at the network layer reports the reason
         // here. Reporting it now is what keeps an offline session from
@@ -145,6 +148,30 @@ impl CdpSession {
         }
         let nav_ms = t_nav.elapsed().as_millis() as u64;
         let nav_loader = nav.loader_id.clone();
+        // Give the network tracker and loader-scoped drain a moment to see
+        // the main-document request before the commit window decides whether
+        // the navigation was dropped.
+        {
+            let network_grace = tokio::time::Instant::now()
+                .checked_add(Duration::from_millis(500))
+                .unwrap_or_else(tokio::time::Instant::now);
+            while tokio::time::Instant::now() < network_grace {
+                while let Ok(env) = network_rx.try_recv() {
+                    if env.session_id.as_deref() != Some(self.session_id.as_str()) {
+                        continue;
+                    }
+                    if navigation_request_event_matches(&env.params, nav_loader.as_deref(), url) {
+                        nav_loader_request_seen = true;
+                    }
+                }
+                if nav_loader_request_seen
+                    || self.net.requests().saturating_sub(requests_before) > 0
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         // NOTE: we deliberately do NOT wait for the `load` event - it waits
         // for every subresource (8+ s on heavy pages) while the AX tree is
         // usually final much earlier. Readiness is decided by the settle loop
@@ -268,6 +295,18 @@ impl CdpSession {
         let before_href = before_identity.url.clone().unwrap_or_default();
         let mut observed_href = before_href.clone();
         let mut saw_new_document = before_href.is_empty();
+        // `Page.navigate` returns before commit; `location.href` may already
+        // name the target while the previous document still shows `complete`.
+        // Letting the settle loop treat that as "no navigation yet" would
+        // re-issue a live navigation and race the first request.
+        if !self.url.is_empty() {
+            observed_href.clone_from(&self.url);
+            if navigation_target_observed(url, &before_href, &self.url, saw_new_document) {
+                if urls_without_fragment(&self.url) != urls_without_fragment(&before_href) {
+                    saw_new_document = true;
+                }
+            }
+        }
         // Evidence for the failure message. A settle that expires has to say
         // which phase it was in (fixture, commit, AX), because "did not reach
         // a stable tree" alone cannot tell a slow server from a frame that
@@ -327,22 +366,45 @@ impl CdpSession {
                     last_change = tokio::time::Instant::now();
                 }
             }
-            // A navigation that never reached the network has no side
-            // effects, so a browser whose network service crashed and is
-            // restarting must not burn the whole deadline first: once the
-            // commit window has passed with no commit, no lifecycle event for
-            // our loader and no request at all, break and let the shared
-            // branch below re-issue it once.
-            if tokio::time::Instant::now() >= commit_fallback
-                && should_reissue(
+            while let Ok(env) = network_rx.try_recv() {
+                if env.session_id.as_deref() != Some(self.session_id.as_str()) {
+                    continue;
+                }
+                if navigation_request_event_matches(&env.params, nav_loader.as_deref(), url) {
+                    nav_loader_request_seen = true;
+                }
+            }
+            // A navigation that never reached the network has no side effects, so
+            // a browser whose network service crashed must not burn the whole
+            // deadline first. A page that is still `loading` the requested URL
+            // is live even when the network tracker has not seen a request yet.
+            if tokio::time::Instant::now() >= commit_fallback {
+                drain_navigation_network_activity(
+                    &mut network_rx,
+                    &self.session_id,
+                    nav_loader.as_deref(),
+                    url,
+                    requests_before,
+                    &self.net,
+                    &mut nav_loader_request_seen,
+                    Duration::from_millis(2000),
+                )
+                .await;
+                if should_reissue(
                     allow_reissue,
+                    url,
+                    &before_href,
+                    &observed_href,
                     saw_new_document,
                     last_lifecycle.as_deref(),
                     self.net.requests().saturating_sub(requests_before),
-                )
-            {
-                exit_reason = "no network activity";
-                break;
+                    self.net.inflight(),
+                    &last_ready_state,
+                    nav_loader_request_seen,
+                ) {
+                    exit_reason = "no network activity";
+                    break;
+                }
             }
             if !nav_committed {
                 if tokio::time::Instant::now() >= commit_fallback {
@@ -545,7 +607,7 @@ impl CdpSession {
             raw_ax_nodes = fresh.len();
             let (n2, m2) = compress(&fresh);
             let fp2 = tree_fingerprint(&n2, &m2);
-            let ratio_ok = dom_count < 100 || raw_ax_nodes as u64 >= dom_count.div_ceil(4);
+            let ratio_ok = settle_dom_ax_ratio_ok(dom_count, raw_ax_nodes);
             let same = raw_ax_nodes_before == raw_ax_nodes && fp2 == fingerprint;
             action_sessions = build_action_sessions(&n2, &node_sessions);
             nodes = n2;
@@ -592,11 +654,22 @@ impl CdpSession {
             // out the whole deadline.
             let empty_document =
                 nodes.is_empty() && page_complete && crate::session::is_about_blank(url);
+            let requests_since_navigate_loop = self.net.requests().saturating_sub(requests_before);
+            let navigation_live = nav_loader_request_seen
+                || requests_since_navigate_loop > 0
+                || last_lifecycle.is_some();
             let stable = same
                 && ratio_ok
                 && (!nodes.is_empty() || empty_document)
                 && (page_complete || net_idle)
-                && tree.frames.pending == 0;
+                && tree.frames.pending == 0
+                && (navigation_live
+                    || navigation_target_observed(
+                        url,
+                        &before_href,
+                        &observed_href,
+                        saw_new_document,
+                    ));
             let legacy_stable = stable
                 && (!first_fetch || !legacy_saw_change)
                 && legacy_quiet_enough
@@ -644,6 +717,53 @@ impl CdpSession {
                 break;
             }
         }
+        if legacy_snapshot.is_none() && exit_reason == "no network activity" {
+            drain_navigation_network_activity(
+                &mut network_rx,
+                &self.session_id,
+                nav_loader.as_deref(),
+                url,
+                requests_before,
+                &self.net,
+                &mut nav_loader_request_seen,
+                Duration::from_millis(1000),
+            )
+            .await;
+            let requests_since_navigate = self.net.requests().saturating_sub(requests_before);
+            if should_reissue(
+                allow_reissue,
+                url,
+                &before_href,
+                &observed_href,
+                saw_new_document,
+                last_lifecycle.as_deref(),
+                requests_since_navigate,
+                self.net.inflight(),
+                &last_ready_state,
+                nav_loader_request_seen,
+            ) {
+                tracing::warn!(
+                    target: "flashbrowse_core::session",
+                    url = %flashbrowse_tls::redact_url(url),
+                    loader = ?nav_loader,
+                    "the navigation never reached the network or the browser; re-issuing it once"
+                );
+                let outcome = Box::pin(self.open_with_raw_snapshot_locked(url, false)).await;
+                return outcome.map_err(|error| match error {
+                    CoreError::NavigationFailed(message) => {
+                        let evidence = format!(
+                            "{} (committed: {saw_new_document}, observed: {}, loader: {nav_loader:?}, last_lifecycle: {last_lifecycle:?}, exit: {exit_reason}, readyState: {last_ready_state}, requests since navigate: {requests_since_navigate})",
+                            flashbrowse_tls::redact_url(&self.url),
+                            flashbrowse_tls::redact_url(&observed_href),
+                        );
+                        CoreError::NavigationFailed(format!(
+                            "{message}\nthe attempt before the re-issue: {evidence}"
+                        ))
+                    }
+                    other => other,
+                });
+            }
+        }
         if legacy_snapshot.is_none()
             && (exit_reason == "deadline" || exit_reason == "no network activity")
         {
@@ -679,26 +799,6 @@ impl CdpSession {
                 frame_sessions.len(),
                 nodes.len()
             );
-            if should_reissue(
-                allow_reissue,
-                saw_new_document,
-                last_lifecycle.as_deref(),
-                requests_since_navigate,
-            ) {
-                tracing::warn!(
-                    target: "flashbrowse_core::session",
-                    url = %flashbrowse_tls::redact_url(url),
-                    loader = ?nav_loader,
-                    "the navigation never reached the network or the browser; re-issuing it once"
-                );
-                let outcome = Box::pin(self.open_with_raw_snapshot_locked(url, false)).await;
-                return outcome.map_err(|error| match error {
-                    CoreError::NavigationFailed(message) => CoreError::NavigationFailed(format!(
-                        "{message}\nthe attempt before the re-issue: {evidence}"
-                    )),
-                    other => other,
-                });
-            }
             return Err(CoreError::NavigationFailed(
                 crate::session::settle_timeout_message(self.timeouts, &evidence),
             ));
@@ -757,20 +857,13 @@ impl CdpSession {
         // the tree below belongs to the PREVIOUS page, and reporting it as
         // the result of this navigation would send an agent to act on the
         // old page.
-        let after_identity = DocumentIdentity::read(self.driver.as_ref()).await;
-        let outcome = check_navigation_reached_new_document(
+        let outcome = DocumentIdentity::outcome_after_navigation(
+            self.driver.as_ref(),
             &before_identity,
-            &after_identity,
             url,
             &self.url,
-        );
-        if outcome == NavigationOutcome::Unknown {
-            // The browser could not be asked which document it is showing.
-            // That is not proof that the navigation failed, and it is not
-            // proof that it succeeded either, so the navigation continues
-            // and the gap is recorded.
-            tracing::warn!(target: "flashbrowse_core::session", url = %flashbrowse_tls::redact_url(url), "the document identity could not be read, so the navigation could not be confirmed");
-        }
+        )
+        .await?;
         if outcome.is_stale() {
             self.invalidate_tree();
             self.last_settle = Some(crate::observability::SettleBreakdown {
@@ -1061,6 +1154,85 @@ impl CdpSession {
     }
 }
 
+/// Whether the document being polled is plausibly the navigation target.
+///
+/// A navigation to a new URL must not settle on the previous document: the
+/// tree would belong to the old page while the caller believes it opened a
+/// new one.
+fn navigation_target_observed(
+    requested: &str,
+    before_href: &str,
+    observed_href: &str,
+    saw_new_document: bool,
+) -> bool {
+    if crate::session::is_about_blank(requested) {
+        return true;
+    }
+    if saw_new_document {
+        return true;
+    }
+    if urls_without_fragment(requested) == urls_without_fragment(before_href) {
+        return true;
+    }
+    urls_without_fragment(requested) == urls_without_fragment(observed_href)
+}
+
+fn urls_without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+fn navigation_request_event_matches(
+    params: &serde_json::Value,
+    nav_loader: Option<&str>,
+    requested_url: &str,
+) -> bool {
+    let loader = params.get("loaderId").and_then(|v| v.as_str());
+    let document_url = params
+        .get("documentURL")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            params
+                .get("request")
+                .and_then(|r| r.get("url"))
+                .and_then(|u| u.as_str())
+        });
+    let loader_match = nav_loader.is_none_or(|expected| loader == Some(expected));
+    let url_match = document_url
+        .is_some_and(|seen| urls_without_fragment(seen) == urls_without_fragment(requested_url));
+    loader_match || url_match
+}
+
+/// Wait for main-document network signals that can lag under load before
+/// deciding a navigation never left the browser.
+async fn drain_navigation_network_activity(
+    network_rx: &mut tokio::sync::broadcast::Receiver<flashbrowse_cdp::EventEnvelope>,
+    session_id: &str,
+    nav_loader: Option<&str>,
+    url: &str,
+    requests_before: u64,
+    net: &NetActivity,
+    nav_loader_request_seen: &mut bool,
+    budget: Duration,
+) {
+    let end = tokio::time::Instant::now()
+        .checked_add(budget)
+        .unwrap_or_else(tokio::time::Instant::now);
+    while tokio::time::Instant::now() < end {
+        while let Ok(env) = network_rx.try_recv() {
+            if env.session_id.as_deref() != Some(session_id) {
+                continue;
+            }
+            if navigation_request_event_matches(&env.params, nav_loader, url) {
+                *nav_loader_request_seen = true;
+            }
+        }
+        if *nav_loader_request_seen || net.requests().saturating_sub(requests_before) > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Whether a settle that expired may re-issue its navigation once.
 ///
 /// Only when nothing was sent: no new document committed, no lifecycle event
@@ -1071,11 +1243,31 @@ impl CdpSession {
 /// would race it, so it is never re-issued then.
 pub(crate) fn should_reissue(
     allow_reissue: bool,
+    requested_url: &str,
+    before_href: &str,
+    observed_href: &str,
     saw_new_document: bool,
     last_lifecycle: Option<&str>,
     requests_since_navigate: u64,
+    net_inflight: usize,
+    ready_state: &str,
+    nav_loader_request_seen: bool,
 ) -> bool {
-    allow_reissue && !saw_new_document && last_lifecycle.is_none() && requests_since_navigate == 0
+    allow_reissue
+        && !navigation_target_observed(
+            requested_url,
+            before_href,
+            observed_href,
+            saw_new_document,
+        )
+        && last_lifecycle.is_none()
+        && !nav_loader_request_seen
+        && requests_since_navigate == 0
+        && net_inflight == 0
+        // The fast re-issue check can run before the first readyState poll;
+        // an empty value is unknown, not "not loading".
+        && !ready_state.is_empty()
+        && !ready_state.eq_ignore_ascii_case("loading")
 }
 
 /// How long the settle loop naps before it looks again.
@@ -1086,6 +1278,10 @@ pub(crate) fn should_reissue(
 /// left of it, and the confirming fetch lands when the window elapses
 /// instead of a whole tick later. The nap is never zero, so a loop that is
 /// already past its window still yields to the runtime.
+fn settle_dom_ax_ratio_ok(dom_count: u64, raw_ax_nodes: usize) -> bool {
+    dom_count < 100 || raw_ax_nodes as u64 >= dom_count.div_ceil(4)
+}
+
 fn settle_nap_ms(raw_ax_nodes: usize, quiet_hint_ms: u64, elapsed: Duration, tick_ms: u64) -> u64 {
     if raw_ax_nodes == 0 {
         return tick_ms;
@@ -1099,6 +1295,13 @@ fn settle_nap_ms(raw_ax_nodes: usize, quiet_hint_ms: u64, elapsed: Duration, tic
 mod settle_nap_tests {
     use super::{settle_nap_ms, should_reissue};
     use std::time::Duration;
+
+    #[test]
+    fn the_dom_ax_ratio_heuristic_guards_sparse_trees_on_large_pages() {
+        assert!(super::settle_dom_ax_ratio_ok(50, 10));
+        assert!(!super::settle_dom_ax_ratio_ok(200, 40));
+        assert!(super::settle_dom_ax_ratio_ok(200, 50));
+    }
 
     #[test]
     fn before_the_first_tree_the_nap_is_a_full_tick() {
@@ -1133,15 +1336,76 @@ mod settle_nap_tests {
     /// browser, and only once.
     #[test]
     fn a_dropped_navigation_is_reissued_once_and_nothing_else_is() {
+        const URL: &str = "http://fault.test/";
+        const BLANK: &str = "about:blank";
         // Dropped: no commit, no lifecycle event, no request.
-        assert!(should_reissue(true, false, None, 0));
+        assert!(should_reissue(
+            true, URL, BLANK, BLANK, false, None, 0, 0, "complete", false
+        ));
         // A request was sent: the navigation is live, never re-issue.
-        assert!(!should_reissue(true, false, None, 1));
+        assert!(!should_reissue(
+            true, URL, BLANK, BLANK, false, None, 1, 0, "complete", false
+        ));
+        assert!(!should_reissue(
+            true, URL, BLANK, BLANK, false, None, 0, 0, "complete", true
+        ));
         // A lifecycle event arrived: the browser is working on it.
-        assert!(!should_reissue(true, false, Some("init Some(\"L1\")"), 0));
+        assert!(!should_reissue(
+            true,
+            URL,
+            BLANK,
+            BLANK,
+            false,
+            Some("init Some(\"L1\")"),
+            0,
+            0,
+            "complete",
+            false
+        ));
         // The document committed.
-        assert!(!should_reissue(true, true, None, 0));
+        assert!(!should_reissue(
+            true, URL, BLANK, URL, true, None, 0, 0, "complete", false
+        ));
         // Already re-issued once.
-        assert!(!should_reissue(false, false, None, 0));
+        assert!(!should_reissue(
+            false, URL, BLANK, BLANK, false, None, 0, 0, "complete", false
+        ));
+        // A document still loading or a request in flight means live.
+        assert!(!should_reissue(
+            true, URL, BLANK, BLANK, false, None, 0, 0, "loading", false
+        ));
+        assert!(!should_reissue(
+            true, URL, BLANK, BLANK, false, None, 0, 1, "complete", false
+        ));
+        // Before the first poll, readyState is unknown.
+        assert!(!should_reissue(
+            true, URL, BLANK, BLANK, false, None, 0, 0, "", false
+        ));
+        // The bar already shows the target URL even though commit is pending.
+        assert!(!should_reissue(
+            true, URL, BLANK, URL, false, None, 0, 0, "complete", false
+        ));
+    }
+
+    #[test]
+    fn a_navigation_to_a_new_url_cannot_settle_on_the_previous_document() {
+        assert!(!super::navigation_target_observed(
+            "http://fake.test/page",
+            "about:blank",
+            "about:blank",
+            false
+        ));
+        assert!(super::navigation_target_observed(
+            "http://fake.test/page",
+            "about:blank",
+            "http://fake.test/page",
+            false
+        ));
+        assert!(super::navigation_target_observed(
+            "http://fake.test/page#one",
+            "http://fake.test/page",
+            "http://fake.test/page#two",
+            false
+        ));
     }
 }
