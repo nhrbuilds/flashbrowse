@@ -169,7 +169,7 @@ impl Drop for AbortOnDrop {
 #[cfg(test)]
 thread_local! {
     static RETIRE_SESSION_EVENTS: std::cell::RefCell<Vec<&'static str>> =
-        std::cell::RefCell::new(Vec::new());
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 async fn retire_sessions(handle: &mut tools::SessionHandle, reason: &'static str) {

@@ -301,10 +301,10 @@ impl CdpSession {
         // re-issue a live navigation and race the first request.
         if !self.url.is_empty() {
             observed_href.clone_from(&self.url);
-            if navigation_target_observed(url, &before_href, &self.url, saw_new_document) {
-                if urls_without_fragment(&self.url) != urls_without_fragment(&before_href) {
-                    saw_new_document = true;
-                }
+            if navigation_target_observed(url, &before_href, &self.url, saw_new_document)
+                && urls_without_fragment(&self.url) != urls_without_fragment(&before_href)
+            {
+                saw_new_document = true;
             }
         }
         // Evidence for the failure message. A settle that expires has to say
@@ -1204,6 +1204,7 @@ fn navigation_request_event_matches(
 
 /// Wait for main-document network signals that can lag under load before
 /// deciding a navigation never left the browser.
+#[allow(clippy::too_many_arguments)]
 async fn drain_navigation_network_activity(
     network_rx: &mut tokio::sync::broadcast::Receiver<flashbrowse_cdp::EventEnvelope>,
     session_id: &str,
@@ -1241,6 +1242,7 @@ async fn drain_navigation_network_activity(
 /// navigation before it did anything, so sending it again is idempotent. A
 /// request or a lifecycle event means the navigation is live and a second one
 /// would race it, so it is never re-issued then.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn should_reissue(
     allow_reissue: bool,
     requested_url: &str,
