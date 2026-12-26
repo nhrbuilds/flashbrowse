@@ -78,6 +78,10 @@ impl BidiSession {
     }
 
     pub(in crate::session) async fn rebuild_tree(&mut self) -> Result<String, CoreError> {
+        // Dialogs the shim answered since the last tree are recorded before
+        // anything else, so a caller that reads them after an action sees the
+        // dialog that action raised.
+        self.collect_dialogs().await;
         let raw = match self.driver.get_full_ax_tree().await {
             Ok(raw) => raw,
             Err(error) => {
@@ -207,6 +211,7 @@ impl BidiSession {
     /// it is dispatched instead of being reported as a success that changed
     /// nothing.
     pub(in crate::session) async fn click(&mut self, action_id: u32) -> Result<String, CoreError> {
+        self.arm_dialog_override().await;
         let backend = *self
             .action_map
             .get(&action_id)
@@ -228,6 +233,7 @@ impl BidiSession {
     /// The page is the witness that the touch arrived: a tap the page never
     /// saw is an error, never a success.
     pub(in crate::session) async fn tap(&mut self, action_id: u32) -> Result<String, CoreError> {
+        self.arm_dialog_override().await;
         let (context_id, x, y) = self.resolve_action_center(action_id).await?;
         self.touch_tap_at(&context_id, x, y).await?;
         self.post_action_settle(Duration::from_millis(300)).await?;
@@ -501,6 +507,7 @@ impl BidiSession {
             .action_map
             .get(&action_id)
             .ok_or(CoreError::ActionNotFound(action_id))?;
+        self.arm_dialog_override().await;
         let before = self.precheck_fill(action_id, backend).await?;
         self.fill_backend(action_id, backend, text).await?;
         self.postcheck_fill(action_id, backend, before.as_ref(), text)
@@ -558,6 +565,7 @@ impl BidiSession {
         &mut self,
         action_id: u32,
     ) -> Result<String, CoreError> {
+        self.arm_dialog_override().await;
         let (context_id, x, y) = self.resolve_action_center(action_id).await?;
         input::click_at(&self.client, &context_id, x, y, 0, 2).await?;
         self.post_action_settle(Duration::from_millis(300)).await?;
@@ -569,6 +577,7 @@ impl BidiSession {
         &mut self,
         action_id: u32,
     ) -> Result<String, CoreError> {
+        self.arm_dialog_override().await;
         let (context_id, x, y) = self.resolve_action_center(action_id).await?;
         input::click_at(&self.client, &context_id, x, y, 2, 1).await?;
         self.post_action_settle(Duration::from_millis(300)).await?;
@@ -581,6 +590,7 @@ impl BidiSession {
         source_id: u32,
         target_id: u32,
     ) -> Result<String, CoreError> {
+        self.arm_dialog_override().await;
         if !self.action_map.contains_key(&target_id) {
             return Err(CoreError::ActionNotFound(target_id));
         }
@@ -704,6 +714,7 @@ impl BidiSession {
     }
 
     pub(in crate::session) async fn press_key(&mut self, key: &str) -> Result<String, CoreError> {
+        self.arm_dialog_override().await;
         let _ = crate::actions::keys::resolve_chord(key)
             .ok_or_else(|| CoreError::UnsupportedKey(key.to_string()))?;
         input::press_key(&self.client, &self.context_id, key).await?;

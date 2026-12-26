@@ -5,6 +5,7 @@ impl BidiSession {
         &self,
         config: &EngineSessionConfig,
     ) -> Result<Self, CoreError> {
+        self.capabilities.require(Feature::IsolatedContexts)?;
         let mut cleanup = create_user_context_cleanup(self.client.clone()).await?;
         let user_ctx = cleanup
             .user_context
@@ -13,8 +14,12 @@ impl BidiSession {
             .to_string();
         let created =
             browsing_context::create_detailed(&self.client, "tab", Some(&user_ctx), None).await?;
+        // An isolated context is a tab of a user context this session
+        // created, so it never owns a browser service of its own.
+        let mut no_service = None;
         let mut sess = Self::build_on_client(super::lifecycle::BuildClientParams {
             firefox: None,
+            ladybird: &mut no_service,
             client: self.client.clone(),
             ws_url: self.ws_url.clone(),
             bidi_session_id: self.bidi_session_id.clone(),
@@ -134,8 +139,12 @@ impl BidiSession {
             switch_guard.rollback().await;
             return Err(error.into());
         }
+        // The service stays with the session that owns it: the replacement
+        // takes it over below.
+        let mut no_service = None;
         let mut replacement = match Self::build_on_client(super::lifecycle::BuildClientParams {
             firefox: None,
+            ladybird: &mut no_service,
             client: self.client.clone(),
             ws_url: self.ws_url.clone(),
             bidi_session_id: self.bidi_session_id.clone(),
@@ -191,6 +200,7 @@ impl BidiSession {
         }
         self.intercept.clear_intercept().await;
         replacement.firefox = self.firefox.take();
+        replacement.ladybird = self.ladybird.take();
         *self = replacement;
         switch_guard.disarm();
         Ok(self.last_tree.clone())

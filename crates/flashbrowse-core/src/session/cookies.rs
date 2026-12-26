@@ -8,6 +8,7 @@
 use serde_json::Value;
 
 use super::{BidiSession, CdpSession, CoreError, EngineSession, SessionBackend};
+use crate::capabilities::Feature;
 
 /// What a cookie operation does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +214,7 @@ impl CdpSession {
 impl BidiSession {
     /// The cookies of the browser context.
     async fn cookies_bidi(&self) -> Result<Vec<CookieInfo>, CoreError> {
+        self.capabilities.require(Feature::Cookies)?;
         let cookies = flashbrowse_bidi::protocol::storage::get_cookies(
             &self.client,
             self.target_user_context.as_deref(),
@@ -235,6 +237,7 @@ impl BidiSession {
 
     /// Set one cookie in Firefox.
     async fn set_cookie_bidi(&self, spec: &CookieSpec) -> Result<(), CoreError> {
+        self.capabilities.require(Feature::Cookies)?;
         // The same rule the Chrome path applies: a cookie belongs to the host
         // the page is on or to one of its parent domains.
         if let Some(page_host) = host_of(&self.url) {
@@ -299,6 +302,7 @@ impl BidiSession {
 
     /// Delete one cookie in Firefox.
     async fn delete_cookie_bidi(&self, name: &str) -> Result<(), CoreError> {
+        self.capabilities.require(Feature::Cookies)?;
         let filter = flashbrowse_bidi::protocol::storage::CookieFilter {
             name: Some(name.to_string()),
             domain: None,
@@ -316,6 +320,7 @@ impl BidiSession {
 
     /// Remove every cookie of the browser context in Firefox.
     async fn clear_cookies_bidi(&self) -> Result<(), CoreError> {
+        self.capabilities.require(Feature::Cookies)?;
         let filter = flashbrowse_bidi::protocol::storage::CookieFilter::default();
         flashbrowse_bidi::protocol::storage::delete_cookies_filtered(
             &self.client,

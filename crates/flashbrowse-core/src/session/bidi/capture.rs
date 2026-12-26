@@ -594,6 +594,7 @@ impl BidiSession {
             .await?;
         }
         if let Some(tz) = opts.timezone {
+            self.capabilities.require(Feature::EmulateTimezone)?;
             // The browser accepts an unknown zone and answers with a page in
             // the wrong zone, so the value is refused here with the
             // offending value named.
@@ -606,6 +607,7 @@ impl BidiSession {
             emulation::set_timezone_override(&self.client, &self.context_id, tz_opt).await?;
         }
         if let Some(loc) = opts.locale {
+            self.capabilities.require(Feature::EmulateLocale)?;
             if !crate::session::is_locale_tag(&loc) {
                 return Err(CoreError::NavigationFailed(format!(
                     "'{loc}' is not a locale tag such as en-US"
@@ -615,6 +617,7 @@ impl BidiSession {
             emulation::set_locale_override(&self.client, &self.context_id, loc_opt).await?;
         }
         if let Some(geo) = opts.geolocation {
+            self.capabilities.require(Feature::EmulateGeolocation)?;
             emulation::set_geolocation_override(
                 &self.client,
                 &self.context_id,
@@ -633,9 +636,19 @@ impl BidiSession {
             }
         };
         remember(browsing_context::set_viewport(&self.client, &self.context_id, None, None).await);
-        remember(emulation::set_timezone_override(&self.client, &self.context_id, None).await);
-        remember(emulation::set_locale_override(&self.client, &self.context_id, None).await);
-        remember(emulation::set_geolocation_override(&self.client, &self.context_id, None).await);
+        // A command an engine does not implement is not sent: the reset
+        // clears what this engine can carry and says nothing about the rest.
+        if self.capabilities.supports(Feature::EmulateTimezone) {
+            remember(emulation::set_timezone_override(&self.client, &self.context_id, None).await);
+        }
+        if self.capabilities.supports(Feature::EmulateLocale) {
+            remember(emulation::set_locale_override(&self.client, &self.context_id, None).await);
+        }
+        if self.capabilities.supports(Feature::EmulateGeolocation) {
+            remember(
+                emulation::set_geolocation_override(&self.client, &self.context_id, None).await,
+            );
+        }
         // The page was told which locale it is in, so it is told to report
         // its own value again.
         let restore = crate::session::emulation_overrides::restore_overrides_script();
@@ -660,6 +673,9 @@ impl BidiSession {
             Err(_) => Vec::new(),
         };
         for (origin, name) in granted {
+            if !self.capabilities.supports(Feature::Permissions) {
+                break;
+            }
             remember(
                 permissions::set_permission(
                     &self.client,
@@ -682,6 +698,7 @@ impl BidiSession {
         origin: Option<&str>,
         permission_names: &[String],
     ) -> Result<(), CoreError> {
+        self.capabilities.require(Feature::Permissions)?;
         let target_origin = match origin {
             Some(o) if !o.is_empty() => o.to_string(),
             _ => {
@@ -737,6 +754,7 @@ impl BidiSession {
         &self,
         opts: PdfExportOptions,
     ) -> Result<Vec<u8>, CoreError> {
+        self.capabilities.require(Feature::Pdf)?;
         const CM_PER_INCH: f64 = 2.54;
         let safe_scale = if opts.scale.is_finite() {
             opts.scale.clamp(0.1, 2.0)

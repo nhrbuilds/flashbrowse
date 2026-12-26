@@ -38,7 +38,9 @@ impl EngineSession {
                 target_identity: None,
                 section_identity: None,
             }),
-            BrowserEngine::Firefox => Ok(Self {
+            // Firefox and Ladybird share the WebDriver BiDi session; the
+            // engine decides how the session is created and what is gated.
+            BrowserEngine::Firefox | BrowserEngine::Ladybird => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(BidiSession::launch(config).await?)),
                 snapshot_options: SnapshotOptions::default(),
                 snapshot_meta: SnapshotMeta::default(),
@@ -75,7 +77,7 @@ impl EngineSession {
                 target_identity: None,
                 section_identity: None,
             }),
-            BrowserEngine::Firefox => Ok(Self {
+            BrowserEngine::Firefox | BrowserEngine::Ladybird => Ok(Self {
                 backend: SessionBackend::Bidi(Box::new(
                     BidiSession::attach_with_target_url(ws_url, target_id, expected_url, config)
                         .await?,
@@ -142,7 +144,9 @@ impl EngineSession {
     pub fn engine(&self) -> BrowserEngine {
         match &self.backend {
             SessionBackend::Cdp(_) => BrowserEngine::Chrome,
-            SessionBackend::Bidi(_) => BrowserEngine::Firefox,
+            // Firefox and Ladybird share the BiDi backend, so the engine is
+            // the one the session was built for, not the backend's default.
+            SessionBackend::Bidi(s) => s.engine,
         }
     }
 
@@ -1398,6 +1402,18 @@ impl EngineSession {
             SessionBackend::Bidi(s) => s.upload_files(action_id, files).await,
         }?;
         self.finish_tree(tree).await
+    }
+
+    /// Whether this engine reports the downloads a page started.
+    ///
+    /// A gated engine answers with a typed refusal that names the directory
+    /// the browser writes to, so a caller is never handed an empty list that
+    /// reads as "nothing was downloaded".
+    pub fn require_download_tracking(&self) -> Result<(), CoreError> {
+        match &self.backend {
+            SessionBackend::Cdp(_) => Ok(()),
+            SessionBackend::Bidi(s) => s.require_download_tracking(),
+        }
     }
 
     pub fn downloads(&self) -> Vec<DownloadInfo> {

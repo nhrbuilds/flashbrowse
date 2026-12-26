@@ -1,4 +1,5 @@
 use super::*;
+use crate::capabilities::{DialogSupport, EngineCapabilities, Feature};
 use crate::observability_session::status_has_body;
 use crate::session::navigation_identity::attach_lands_on_settled_document;
 use crate::session::{record_attach, warn_insecure_tls, MediaEmulation};
@@ -65,6 +66,9 @@ impl BidiSession {
         if let Some(endpoint) = config.bidi_url.as_deref() {
             return Self::attach(endpoint.to_string(), None, &config).await;
         }
+        if config.base.engine == BrowserEngine::Ladybird {
+            return Self::launch_ladybird(&config).await;
+        }
         // A browser that never yields an addressable context inside the
         // startup budget is replaced once, the way the Chrome launch replaces a
         // browser whose network service never serves. A second browser that
@@ -84,8 +88,17 @@ impl BidiSession {
                 .await?;
             let ws_url = firefox.ws_url().to_string();
             let client = Arc::new(client);
-            match Self::setup_session(Some(firefox), client, ws_url, None, None, &config, true)
-                .await
+            match Self::setup_session(
+                Some(firefox),
+                None,
+                client,
+                ws_url,
+                None,
+                None,
+                &config,
+                true,
+            )
+            .await
             {
                 Ok(sess) => return Ok(sess),
                 Err(SetupFailure::StartupExhausted(error)) if !replaced => {
@@ -99,6 +112,38 @@ impl BidiSession {
                 Err(failure) => return Err(failure.into_core_error()),
             }
         }
+    }
+
+    /// Start a managed Ladybird WebDriver service, create its classic session
+    /// with a BiDi endpoint, and attach to that endpoint.
+    ///
+    /// The service is started with a writable `XDG_RUNTIME_DIR` (it creates its
+    /// session socket there and fails to start without one) and with an
+    /// `XDG_DOWNLOAD_DIR` this session controls. The classic session is
+    /// deleted when the session shuts down, and kept when it detaches.
+    async fn launch_ladybird(config: &EngineSessionConfig) -> Result<Self, CoreError> {
+        let download_dir = download_directory(&config.base);
+        let (process, client) =
+            flashbrowse_bidi::launch_connected_ladybird(flashbrowse_bidi::LadybirdLaunchOptions {
+                driver_path: config.ladybird_path.clone(),
+                no_sandbox: config.ladybird_no_sandbox,
+                download_dir,
+            })
+            .await?;
+        let ws_url = process.ws_url().to_string();
+        let client = Arc::new(client);
+        Self::setup_session(
+            None,
+            Some(process),
+            client,
+            ws_url,
+            None,
+            None,
+            config,
+            true,
+        )
+        .await
+        .map_err(SetupFailure::into_core_error)
     }
 
     pub(in crate::session) async fn attach(
@@ -125,6 +170,7 @@ impl BidiSession {
         record_attach(&normalized_ws, started, config.base.wss_insecure);
         Self::setup_session(
             None,
+            None,
             client,
             normalized_ws,
             target_id,
@@ -136,8 +182,12 @@ impl BidiSession {
         .map_err(SetupFailure::into_core_error)
     }
 
+    // The managed browser is one of two kinds, and which one is a parameter
+    // rather than a field of a struct the callers would each have to build.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn setup_session(
         firefox: Option<FirefoxProcess>,
+        ladybird: Option<LadybirdProcess>,
         client: Arc<BidiClient>,
         ws_url: String,
         target_context: Option<String>,
@@ -145,26 +195,49 @@ impl BidiSession {
         config: &EngineSessionConfig,
         is_fresh_launch: bool,
     ) -> Result<Self, SetupFailure> {
+        // Ladybird creates its BiDi session from classic WebDriver and refuses
+        // `session.new` on the endpoint it hands out, so the session that is
+        // already there is adopted and never ended. Every other engine keeps
+        // creating its own session, exactly as before.
+        let adopt = config.base.engine == BrowserEngine::Ladybird;
+        let mut ladybird = ladybird;
+        let cleanup_client = Arc::clone(&client);
         let mut new_session = None;
-        for attempt in 0..5u32 {
-            match new_session_with_cleanup(client.clone()).await {
-                Ok((res, guard)) => {
-                    new_session = Some((res, guard));
-                    break;
-                }
-                Err(err)
-                    if attempt < 4
-                        && err
-                            .to_string()
-                            .contains("Maximum number of active sessions") =>
-                {
-                    tokio::time::sleep(Duration::from_millis(80)).await;
-                }
-                Err(err) => {
-                    if let Some(mut ff) = firefox {
-                        ff.shutdown().await;
+        if adopt {
+            new_session = Some((
+                session::NewSessionResult {
+                    session_id: session_id_of(&ws_url),
+                    capabilities: ladybird
+                        .as_ref()
+                        .map(|process| process.capabilities().clone())
+                        .unwrap_or(serde_json::Value::Null),
+                },
+                None,
+            ));
+        } else {
+            for attempt in 0..5u32 {
+                match new_session_with_cleanup(client.clone()).await {
+                    Ok((res, guard)) => {
+                        new_session = Some((res, Some(guard)));
+                        break;
                     }
-                    return Err(SetupFailure::Other(err));
+                    Err(err)
+                        if attempt < 4
+                            && err
+                                .to_string()
+                                .contains("Maximum number of active sessions") =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                    }
+                    Err(err) => {
+                        if let Some(mut ff) = firefox {
+                            ff.shutdown().await;
+                        }
+                        if let Some(mut process) = ladybird {
+                            process.shutdown().await;
+                        }
+                        return Err(SetupFailure::Other(err));
+                    }
                 }
             }
         }
@@ -182,7 +255,7 @@ impl BidiSession {
 
         let result = async {
             let bidi_session_id = new_sess.session_id.clone();
-            let default_ua = new_sess
+            let mut default_ua = new_sess
                 .capabilities
                 .get("userAgent")
                 .and_then(Value::as_str)
@@ -201,7 +274,7 @@ impl BidiSession {
                     let found =
                         resolve_attach_context(&tree, &ctx, expected_target_url.as_deref())?;
                     (found.context.clone(), found.user_context.clone(), false)
-                } else if is_fresh_launch {
+                } else if is_fresh_launch && !adopt {
                     // The tree read, the liveness probe and the tab create are one
                     // startup step: a browser that is still starting can discard
                     // the context it published, and the recovery belongs with the
@@ -230,8 +303,23 @@ impl BidiSession {
                     (context, user_context, false)
                 };
 
+            // An adopted session reports no capabilities over BiDi, so the
+            // user agent is read from the page instead. It is only used to
+            // rewrite a Windows stealth profile, and an empty value is
+            // handled there.
+            if default_ua.is_empty() {
+                if let Ok(result) =
+                    script::evaluate(&client, &context_id, "navigator.userAgent", false).await
+                {
+                    if let Some(ua) = result.value.as_str() {
+                        default_ua = ua.to_string();
+                    }
+                }
+            }
+
             let mut sess = Self::build_on_client(BuildClientParams {
                 firefox,
+                ladybird: &mut ladybird,
                 client,
                 ws_url,
                 bidi_session_id,
@@ -282,11 +370,22 @@ impl BidiSession {
 
         match result {
             Ok(sess) => {
-                cleanup.disarm();
+                if let Some(guard) = cleanup.as_mut() {
+                    guard.disarm();
+                }
                 Ok(sess)
             }
             Err(error) => {
-                cleanup.end().await;
+                match cleanup.as_mut() {
+                    Some(guard) => guard.end().await,
+                    // An adopted session is not ended. The socket is closed
+                    // with a closing handshake instead, so an endpoint that
+                    // allows one client per session can take the next one.
+                    None => cleanup_client.close().await,
+                }
+                if let Some(mut process) = ladybird {
+                    process.shutdown().await;
+                }
                 Err(error)
             }
         }
@@ -295,6 +394,7 @@ impl BidiSession {
     pub(super) async fn build_on_client(params: BuildClientParams<'_>) -> Result<Self, CoreError> {
         let BuildClientParams {
             firefox,
+            ladybird,
             client,
             ws_url,
             bidi_session_id,
@@ -306,6 +406,12 @@ impl BidiSession {
             set_default_viewport,
             activate_before_first_navigation,
         } = params;
+        let engine = config.base.engine;
+        let capabilities = EngineCapabilities::for_engine(engine);
+        // Only a session this process created may be ended. An adopted one
+        // belongs to whoever created it, and a persistent session re-attaches
+        // to it later.
+        let owns_session = engine != BrowserEngine::Ladybird;
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
 
         let download_dir = download_directory(config);
@@ -434,6 +540,10 @@ impl BidiSession {
         }
 
         if config.stealth_profile == StealthProfile::Windows {
+            // The Windows profile is a user-agent override, so an engine
+            // without one refuses the profile instead of pretending to apply
+            // it.
+            capabilities.require(Feature::EmulateUserAgent)?;
             let win_ua = rewrite_firefox_windows_ua(&default_ua);
             let _ = emulation::set_user_agent_override(
                 &client,
@@ -450,11 +560,26 @@ impl BidiSession {
             .set_blocklist(blocked_patterns(config.resource_policy))
             .await?;
 
+        // An engine that can neither report nor answer a prompt gets the
+        // shim, so no prompt can open and wedge the session.
+        if capabilities.dialogs() == DialogSupport::PreloadShim {
+            crate::session::bidi::dialog_shim::install_dialog_shim(
+                &client,
+                &context_id,
+                config.dialog_policy,
+            )
+            .await?;
+        }
+
         let driver = BiDiDriver::new(client.clone(), context_id.clone(), intercept.clone());
 
         let sess = Self {
             timeouts: config.timeouts,
             firefox,
+            ladybird: ladybird.take(),
+            engine,
+            capabilities,
+            owns_session,
             ws_url,
             client,
             bidi_session_id,
@@ -504,16 +629,22 @@ impl BidiSession {
     }
 
     pub(in crate::session) fn pid(&self) -> Option<u32> {
-        self.firefox.as_ref().and_then(|f| f.pid())
+        self.firefox
+            .as_ref()
+            .and_then(|f| f.pid())
+            .or_else(|| self.ladybird.as_ref().and_then(|process| process.pid()))
     }
 
     pub(in crate::session) fn user_data_dir(&self) -> Option<&PathBuf> {
-        self.firefox.as_ref().map(|f| f.user_data_dir())
+        self.firefox
+            .as_ref()
+            .map(|f| f.user_data_dir())
+            .or_else(|| self.ladybird.as_ref().map(|process| process.runtime_dir()))
     }
 
     pub(in crate::session) fn detached_metadata(&self) -> EngineDetachedSession {
         EngineDetachedSession {
-            engine: BrowserEngine::Firefox,
+            engine: self.engine,
             browser_ws_url: self.ws_url.clone(),
             target_id: self.context_id.clone(),
             pid: self.pid().unwrap_or(0),
@@ -524,24 +655,42 @@ impl BidiSession {
 
     /// Gracefully end the WebDriver BiDi session before detaching Firefox so
     /// subsequent CLI processes can call `session.new` and re-attach.
+    ///
+    /// A session this process did not create is not ended: it is left for the
+    /// next process, which adopts it again.
     pub(in crate::session) async fn detach_async(
         mut self,
     ) -> Result<EngineDetachedSession, CoreError> {
         let metadata = self.detached_metadata();
-        if let Err(error) = session::end(&self.client).await {
-            self.client.shutdown();
-            return Err(error.into());
+        if self.owns_session {
+            if let Err(error) = session::end(&self.client).await {
+                self.client.shutdown();
+                return Err(error.into());
+            }
         }
         if let Some(ff) = self.firefox.take() {
             if let Some((child, _dir)) = ff.detach() {
                 std::mem::forget(child);
             }
         }
-        self.client.shutdown();
+        if let Some(process) = self.ladybird.take() {
+            if let Some((child, _dir)) = process.detach() {
+                std::mem::forget(child);
+            }
+        }
+        self.client.close().await;
         Ok(metadata)
     }
 
     pub(in crate::session) async fn shutdown(mut self) {
+        if let Some(mut process) = self.ladybird.take() {
+            // A managed service owns its classic session: the socket is
+            // closed first, then the session is deleted and the service
+            // stopped.
+            self.client.close().await;
+            process.shutdown().await;
+            return;
+        }
         if self.firefox.is_none() {
             if let Some(uc) = self.owned_user_context.take() {
                 let mut cleanup = BidiContextCleanup::new(self.client.clone(), uc);
@@ -550,9 +699,12 @@ impl BidiSession {
                 }
                 return;
             }
-            // Attached (non-owned) session: end BiDi session without terminating Firefox.
-            let _ = session::end(&self.client).await;
-            self.client.shutdown();
+            // Attached (non-owned) session: end the BiDi session only when
+            // this process created it, and never terminate the browser.
+            if self.owns_session {
+                let _ = session::end(&self.client).await;
+            }
+            self.client.close().await;
             return;
         }
         let _ = session::end(&self.client).await;
@@ -682,6 +834,21 @@ fn resolve_attach_context<'a>(
     Ok(context)
 }
 
+/// The session id an endpoint URL carries.
+///
+/// Ladybird's endpoint is `ws://127.0.0.1:<port>/session/<id>`, so the last
+/// path segment is the id of the session that is adopted. An endpoint without
+/// one (`ws://host/session`) keeps its last segment as the name.
+fn session_id_of(ws_url: &str) -> String {
+    ws_url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|segment| !segment.is_empty())
+        .unwrap_or("adopted")
+        .to_string()
+}
+
 fn rewrite_firefox_windows_ua(raw_ua: &str) -> String {
     if let Some((prefix, suffix)) = raw_ua.split_once("Mozilla/5.0 (") {
         if let Some((_, tail)) = suffix.split_once(')') {
@@ -693,6 +860,8 @@ fn rewrite_firefox_windows_ua(raw_ua: &str) -> String {
 
 pub(super) struct BuildClientParams<'a> {
     pub(super) firefox: Option<FirefoxProcess>,
+    /// The managed Ladybird service, taken into the session when it is built.
+    pub(super) ladybird: &'a mut Option<LadybirdProcess>,
     pub(super) client: Arc<BidiClient>,
     pub(super) ws_url: String,
     pub(super) bidi_session_id: String,

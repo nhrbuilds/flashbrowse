@@ -28,6 +28,7 @@
 compile_error!("flashbrowse requires panic unwinding for panic recovery.");
 
 pub mod actions;
+pub mod capabilities;
 pub(crate) mod driver;
 pub mod engine;
 pub(crate) mod interceptor;
@@ -42,6 +43,7 @@ pub mod stealth;
 pub mod tree;
 pub mod url_norm;
 
+pub use capabilities::{DialogSupport, EngineCapabilities, Feature};
 pub use engine::BrowserEngine;
 #[doc(hidden)]
 pub use flashbrowse_cdp::runtime as async_runtime;

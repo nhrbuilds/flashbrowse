@@ -12,12 +12,13 @@ use flashbrowse_bidi::protocol::{
 };
 use flashbrowse_bidi::transport::STARTUP_TIMEOUT;
 use flashbrowse_bidi::BidiEventObserver;
-use flashbrowse_bidi::{BidiClient, FirefoxLaunchOptions, FirefoxProcess};
+use flashbrowse_bidi::{BidiClient, FirefoxLaunchOptions, FirefoxProcess, LadybirdProcess};
 use flashbrowse_cdp::protocol::accessibility::AXNode;
 use flashbrowse_cdp::protocol::target::TargetInfo;
 use serde_json::Value;
 
 use crate::actions::ScrollDirection;
+use crate::capabilities::{EngineCapabilities, Feature};
 use crate::driver::{
     handle_blocked_request, BiDiDriver, BidiInterceptController, BrowserDriver,
     BIDI_CLOSED_SHADOW_PRELOAD,
@@ -42,6 +43,7 @@ use super::{
 
 mod actions;
 mod capture;
+mod dialog_shim;
 mod lifecycle;
 mod mouse;
 mod navigation;
@@ -320,6 +322,21 @@ pub(super) struct BidiSession {
     /// The navigation and call deadlines this session carries.
     pub(super) timeouts: crate::session::Timeouts,
     pub(super) firefox: Option<FirefoxProcess>,
+    /// The managed Ladybird WebDriver service, when this session started one.
+    pub(super) ladybird: Option<LadybirdProcess>,
+    /// The engine this session speaks for.
+    ///
+    /// Gates are engine-scoped: a Firefox session keeps every feature it has
+    /// today, and only the Ladybird engine is gated.
+    pub(super) engine: BrowserEngine,
+    /// What this engine can carry.
+    pub(super) capabilities: EngineCapabilities,
+    /// Whether this session created the WebDriver BiDi session itself.
+    ///
+    /// A session it did not create is never ended: `session.end` closes a
+    /// browser somebody else owns, and an adopted session outlives this
+    /// process on purpose.
+    pub(super) owns_session: bool,
     pub(super) ws_url: String,
     pub(super) client: Arc<BidiClient>,
     pub(super) bidi_session_id: String,

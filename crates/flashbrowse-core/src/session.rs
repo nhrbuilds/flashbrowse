@@ -392,6 +392,22 @@ pub enum CoreError {
     /// caller never sees a silent no-op.
     #[error("{feature} is not supported on this engine")]
     UnsupportedOnEngine { feature: String },
+    /// The engine cannot carry the feature, and the reason is known.
+    ///
+    /// The refusal names the engine, the feature and what the engine is
+    /// missing, so a caller can tell a gated feature from a broken browser
+    /// without reading the protocol. The message starts with the error kind,
+    /// so a surface that carries text only (an MCP tool result, a CLI line)
+    /// still says which refusal it is.
+    #[error("unsupported_by_engine: {feature} is not supported by the {engine} engine: {reason}")]
+    UnsupportedByEngine {
+        /// The engine that refused, as `--engine` spells it.
+        engine: String,
+        /// The feature, in the words a caller used.
+        feature: String,
+        /// What the engine is missing.
+        reason: String,
+    },
     /// `select` could not complete for a reason other than a missing option.
     #[error("select failed: {0}")]
     SelectFailed(String),
@@ -456,6 +472,7 @@ impl CoreError {
             Self::WaitTimeout { .. } => "timeout",
             Self::UnsupportedEngine(_) => "unsupported_engine",
             Self::UnsupportedOnEngine { .. } => "unsupported_on_engine",
+            Self::UnsupportedByEngine { .. } => "unsupported_by_engine",
             Self::MarksFailed(_) => "screenshot_marks_failed",
             Self::TargetNotFound { .. } => "target_not_found",
             Self::AmbiguousTarget { .. } => "target_ambiguous",
@@ -801,6 +818,12 @@ pub struct EngineSessionConfig {
     pub base: SessionConfig,
     pub firefox_path: Option<PathBuf>,
     pub bidi_url: Option<String>,
+    /// Explicit `ladybird-driver` path (`--ladybird-path` / `LADYBIRD_PATH`).
+    /// The managed install and `PATH` are tried when this is `None`.
+    pub ladybird_path: Option<PathBuf>,
+    /// Opt-in: start the Ladybird WebDriver service with `--disable-sandbox`.
+    /// The sandbox stays on unless a container needs it off.
+    pub ladybird_no_sandbox: bool,
 }
 
 impl EngineSessionConfig {
@@ -826,6 +849,18 @@ impl EngineSessionConfig {
                 }
             }
             BrowserEngine::Firefox => {
+                if self.base.cdp_url.is_some() {
+                    return Err(CoreError::NavigationFailed(
+                        "--cdp-url requires --engine chrome".into(),
+                    ));
+                }
+                if self.bidi_url.is_some() && self.base.user_data_dir.is_some() {
+                    return Err(CoreError::NavigationFailed(
+                        "--bidi-url and --user-data-dir cannot be used together".into(),
+                    ));
+                }
+            }
+            BrowserEngine::Ladybird => {
                 if self.base.cdp_url.is_some() {
                     return Err(CoreError::NavigationFailed(
                         "--cdp-url requires --engine chrome".into(),

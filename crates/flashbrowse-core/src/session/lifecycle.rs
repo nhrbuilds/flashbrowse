@@ -1039,7 +1039,11 @@ pub async fn probe_attach_endpoints(config: &EngineSessionConfig) -> Result<(), 
                 .map_err(|error| {
                     CoreError::AttachUnreachable(format!("{endpoint} did not answer: {error}"))
                 })?;
-        client.shutdown();
+        // The probe connection is closed with a closing handshake, not
+        // dropped: an endpoint that allows one client per session frees the
+        // slot only when it sees the close frame, and the session this probe
+        // is about to attach to would otherwise be refused.
+        client.close().await;
     }
     Ok(())
 }

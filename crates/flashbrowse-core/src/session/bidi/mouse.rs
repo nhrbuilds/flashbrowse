@@ -12,6 +12,7 @@ impl BidiSession {
     /// Run one mouse command at viewport coordinates and return the refreshed
     /// semantic tree.
     pub async fn mouse(&mut self, command: &MouseCommand) -> Result<String, CoreError> {
+        self.arm_dialog_override().await;
         let context = self.context_id.clone();
         match command {
             MouseCommand::Move { x, y } => {

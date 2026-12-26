@@ -1,4 +1,5 @@
-//! Browser engine selection (Chrome CDP and Firefox WebDriver BiDi).
+//! Browser engine selection (Chrome CDP, Firefox WebDriver BiDi and Ladybird
+//! WebDriver BiDi).
 
 use std::fmt;
 use std::str::FromStr;
@@ -14,6 +15,12 @@ pub enum BrowserEngine {
     Chrome,
     /// Native WebDriver BiDi via `flashbrowse-bidi`.
     Firefox,
+    /// Ladybird over its WebDriver BiDi endpoint.
+    ///
+    /// A gated engine: the features Ladybird does not implement answer with
+    /// [`crate::CoreError::UnsupportedByEngine`] instead of a protocol error,
+    /// a hang or an empty answer. `docs/ladybird.md` lists them.
+    Ladybird,
 }
 
 impl BrowserEngine {
@@ -21,6 +28,7 @@ impl BrowserEngine {
         match self {
             BrowserEngine::Chrome => "chrome",
             BrowserEngine::Firefox => "firefox",
+            BrowserEngine::Ladybird => "ladybird",
         }
     }
 }
@@ -38,8 +46,9 @@ impl FromStr for BrowserEngine {
         match s.trim().to_ascii_lowercase().as_str() {
             "chrome" | "chromium" => Ok(Self::Chrome),
             "firefox" => Ok(Self::Firefox),
+            "ladybird" => Ok(Self::Ladybird),
             other => Err(format!(
-                "invalid browser engine '{other}' (expected 'chrome' or 'firefox')"
+                "invalid browser engine '{other}' (expected 'chrome', 'firefox' or 'ladybird')"
             )),
         }
     }

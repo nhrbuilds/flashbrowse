@@ -39,6 +39,7 @@ impl BidiSession {
         &self,
         request_id: &str,
     ) -> Result<String, CoreError> {
+        self.capabilities.require(Feature::NetworkBodies)?;
         // A stale request id is an explicit error, not a protocol failure
         // the caller has to decode.
         if let Some(reason) = crate::observability_session::body_fetch_refusal(

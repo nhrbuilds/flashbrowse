@@ -2,6 +2,7 @@ use super::*;
 
 impl BidiSession {
     pub(in crate::session) async fn export_storage_state(&self) -> Result<Value, CoreError> {
+        self.capabilities.require(Feature::StorageState)?;
         let cookies =
             storage::get_cookies(&self.client, self.target_user_context.as_deref()).await?;
         let exported_cookies: Vec<Value> = cookies
@@ -50,6 +51,7 @@ impl BidiSession {
         &mut self,
         state: &Value,
     ) -> Result<String, CoreError> {
+        self.capabilities.require(Feature::StorageState)?;
         flashbrowse_bidi::transport::validate_json_depth(state)?;
         let cookies = state
             .get("cookies")
@@ -124,6 +126,7 @@ impl BidiSession {
         action_id: u32,
         files: &[PathBuf],
     ) -> Result<String, CoreError> {
+        self.capabilities.require(Feature::FileUpload)?;
         if files.is_empty() {
             return Err(CoreError::NavigationFailed(
                 "upload requires at least one file".into(),
@@ -174,6 +177,27 @@ impl BidiSession {
         )
         .await?;
         self.rebuild_tree().await
+    }
+
+    /// Whether this engine reports the downloads a page started.
+    ///
+    /// A gated engine answers with the directory the browser writes to, so a
+    /// caller knows where the file is even though nothing reports it.
+    pub(in crate::session) fn require_download_tracking(&self) -> Result<(), CoreError> {
+        if self.capabilities.supports(Feature::DownloadTracking) {
+            return Ok(());
+        }
+        let reason = if self.ladybird.is_some() {
+            format!(
+                "Ladybird emits no browsingContext.downloadWillBegin or downloadEnd event and does not implement browser.setDownloadBehavior; the browser writes downloads to {}",
+                self.download_dir.display()
+            )
+        } else {
+            "Ladybird emits no browsingContext.downloadWillBegin or downloadEnd event and does not implement browser.setDownloadBehavior; the browser writes downloads to its own download directory (XDG_DOWNLOAD_DIR, or ~/Downloads)".to_string()
+        };
+        Err(self
+            .capabilities
+            .refusal_because(Feature::DownloadTracking, &reason))
     }
 
     pub(in crate::session) fn downloads(&self) -> Vec<DownloadInfo> {
