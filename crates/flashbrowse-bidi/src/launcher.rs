@@ -190,7 +190,55 @@ const CANDIDATES: &[&str] = &[
     "Mozilla Firefox",
 ];
 
-/// Resolve Firefox using explicit path, `FIREFOX_PATH`, or PATH.
+/// The directory `flashbrowse setup --browser firefox` installs into.
+///
+/// The cache base mirrors `flashbrowse_core::paths::cache_dir`, which this
+/// crate cannot depend on. The CLI writes the managed install through this
+/// function, so the installer and this discovery name one directory.
+pub fn managed_firefox_root() -> PathBuf {
+    managed_cache_base().join("firefox")
+}
+
+fn managed_cache_base() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            if !local.is_empty() {
+                return PathBuf::from(local).join("flashbrowse");
+            }
+        }
+    }
+    if let Ok(xdg) = env::var("XDG_CACHE_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("flashbrowse");
+        }
+    }
+    let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".cache").join("flashbrowse")
+}
+
+/// The executables a managed Firefox install can have.
+///
+/// The Linux archive unpacks to `firefox/firefox` next to the install root,
+/// the macOS disk image to `Firefox.app` inside it.
+fn managed_firefox_paths() -> Vec<PathBuf> {
+    let root = managed_firefox_root();
+    vec![
+        root.join("firefox"),
+        root.join("firefox.exe"),
+        root.join("Firefox.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("firefox"),
+    ]
+}
+
+/// Resolve Firefox using explicit path, `FIREFOX_PATH`, PATH, or the managed
+/// install `flashbrowse setup --browser firefox` writes.
+///
+/// A system Firefox wins over the managed one: the managed install exists so
+/// that a machine without Firefox has one, not to replace an install the
+/// caller already chose.
 pub fn find_firefox(explicit: Option<&PathBuf>) -> Result<PathBuf, FirefoxNotAvailable> {
     let mut searched = Vec::new();
     if let Some(p) = explicit {
@@ -219,6 +267,12 @@ pub fn find_firefox(explicit: Option<&PathBuf>) -> Result<PathBuf, FirefoxNotAva
         searched.push(app.display().to_string());
         if app.is_file() {
             return Ok(app);
+        }
+    }
+    for candidate in managed_firefox_paths() {
+        searched.push(candidate.display().to_string());
+        if candidate.is_file() {
+            return Ok(candidate);
         }
     }
     Err(FirefoxNotAvailable { searched })
@@ -856,6 +910,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::{find_firefox, parse_bidi_ws_url, prepare_profile_prefs};
+    use super::{managed_firefox_paths, managed_firefox_root};
     // Only the unix-gated tests below build launch options.
     #[cfg(unix)]
     use super::FirefoxLaunchOptions;
@@ -872,6 +927,24 @@ mod tests {
     fn find_firefox_err_when_missing() {
         let err = find_firefox(Some(&PathBuf::from("/nonexistent/firefox"))).unwrap_err();
         assert_eq!(err.searched, vec!["/nonexistent/firefox".to_string()]);
+    }
+
+    /// The managed candidates are the ones `flashbrowse setup --browser
+    /// firefox` writes, so a managed install is discoverable without a flag.
+    #[test]
+    fn the_managed_candidates_live_under_the_managed_root() {
+        let root = managed_firefox_root();
+        assert!(root.ends_with("firefox"), "{}", root.display());
+        let candidates = managed_firefox_paths();
+        assert!(!candidates.is_empty());
+        for candidate in &candidates {
+            assert!(
+                candidate.starts_with(&root),
+                "a managed candidate must name the managed root: {}",
+                candidate.display()
+            );
+        }
+        assert!(candidates.contains(&root.join("firefox")));
     }
 
     #[test]

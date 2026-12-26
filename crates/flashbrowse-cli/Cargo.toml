@@ -30,6 +30,7 @@ tracing-subscriber = { workspace = true }
 reqwest = { workspace = true }
 zip = { workspace = true }
 flate2 = { workspace = true }
+lzma-rs = { workspace = true }
 tar = { workspace = true }
 futures-util = { workspace = true }
 ring = { workspace = true }

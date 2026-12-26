@@ -40,6 +40,7 @@ pub mod transport;
 pub use error::{BidiError, FirefoxNotAvailable};
 pub use events::{BidiEvent, BidiEventEmitter, BidiEventObserver};
 pub use launcher::{
-    find_firefox, firefox_version, launch_connected_firefox, FirefoxLaunchOptions, FirefoxProcess,
+    find_firefox, firefox_version, launch_connected_firefox, managed_firefox_root,
+    FirefoxLaunchOptions, FirefoxProcess,
 };
 pub use transport::BidiClient;

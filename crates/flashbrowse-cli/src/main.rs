@@ -9,6 +9,7 @@
 //! flashbrowse dump https://example.com --format raw   # uncompressed AX tree
 //! flashbrowse bench https://example.com
 //! flashbrowse setup                                  # managed Chrome
+//! flashbrowse setup --browser firefox,blood          # the other browsers
 //! flashbrowse close --session-id s1
 //! ```
 
@@ -576,16 +577,22 @@ enum Commands {
         #[arg(long)]
         geometry: bool,
     },
-    /// Download managed Chrome-for-Testing (no manual install needed).
+    /// Download the browsers flashbrowse drives (managed Chrome by default).
     Setup {
         /// Re-download even if already installed.
         #[arg(long)]
         force: bool,
         /// Which build to download: `shell` (the small headless shell, the
         /// default) or `full` (the full Chrome for Testing build, which
-        /// separates a cross-site frame into its own process).
+        /// separates a cross-site frame into its own process). It only
+        /// applies when Chrome is one of the installed browsers.
         #[arg(long, default_value = "shell", value_parser = ["shell", "full"])]
         chrome: String,
+        /// Which browsers to install: `chrome` (the default), `firefox`,
+        /// `blood` or `ladybird`. Repeat the flag or separate names with
+        /// commas. Without it, managed Chrome is installed and nothing else.
+        #[arg(long = "browser", value_delimiter = ',')]
+        browser: Vec<String>,
     },
     /// Diagnose the environment (Chrome, cache, disk, memory, sessions).
     Doctor {
@@ -954,10 +961,14 @@ async fn run_cli() -> anyhow::Result<()> {
             Commands::Bench { urls, geometry } => {
                 commands::bench::run(urls, geometry, base_config).await
             }
-            Commands::Setup { force, chrome } => {
+            Commands::Setup {
+                force,
+                chrome,
+                browser,
+            } => {
                 let variant = flashbrowse_cdp::ChromeVariant::parse(&chrome)
                     .ok_or_else(|| anyhow::anyhow!("unknown chrome build '{chrome}'"))?;
-                commands::setup::run(force, variant).await
+                commands::setup::run(force, variant, &browser).await
             }
             Commands::Doctor { json } => {
                 let ok = commands::doctor::run(commands::doctor::DoctorOptions {

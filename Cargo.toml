@@ -41,6 +41,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # and never compresses them, so the Zopfli encoder is unnecessary.
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1.1"
+# The Firefox release archive is a .tar.xz and Mozilla publishes no other
+# Linux format, so setup needs an XZ decoder. This one is pure Rust, so no
+# system xz is required and no C toolchain is pulled into the build.
+lzma-rs = "0.3"
 tar = { version = "0.4", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
