@@ -717,7 +717,14 @@ impl CdpSession {
                 break;
             }
         }
-        if legacy_snapshot.is_none() && exit_reason == "no network activity" {
+        // A settle that ran out its deadline with nothing sent is the same
+        // case as one that gave up early: the fast check above can run before
+        // the first readyState poll, so a short deadline reaches here with a
+        // readyState it never saw and the navigation still provably never left
+        // the browser.
+        if legacy_snapshot.is_none()
+            && (exit_reason == "no network activity" || exit_reason == "deadline")
+        {
             drain_navigation_network_activity(
                 &mut network_rx,
                 &self.session_id,
