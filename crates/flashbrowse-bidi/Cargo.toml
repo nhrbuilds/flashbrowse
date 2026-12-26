@@ -13,7 +13,7 @@ keywords = ["bidi", "webdriver", "firefox", "automation"]
 categories = ["web-programming", "api-bindings"]
 
 [dependencies]
-flashbrowse-tls = { version = "1.15.0", path = "../flashbrowse-tls" }
+flashbrowse-tls = { version = "1.14.1", path = "../flashbrowse-tls" }
 dashmap = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }
@@ -45,7 +45,7 @@ anyhow = { workspace = true }
 # instead of sleeping.
 tokio = { workspace = true, features = ["test-util"] }
 # The `wss://` tests need the local TLS server of the TLS crate.
-flashbrowse-tls = { version = "1.15.0", path = "../flashbrowse-tls", features = ["test-support"] }
+flashbrowse-tls = { version = "1.14.1", path = "../flashbrowse-tls", features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -17,9 +17,9 @@ categories = ["web-programming", "api-bindings"]
 exclude = ["tests/fixtures/", "tests/expected_trees/"]
 
 [dependencies]
-flashbrowse-bidi = { version = "1.15.0", path = "../flashbrowse-bidi" }
-flashbrowse-cdp = { version = "1.15.0", path = "../flashbrowse-cdp" }
-flashbrowse-tls = { version = "1.15.0", path = "../flashbrowse-tls" }
+flashbrowse-bidi = { version = "1.14.1", path = "../flashbrowse-bidi" }
+flashbrowse-cdp = { version = "1.14.1", path = "../flashbrowse-cdp" }
+flashbrowse-tls = { version = "1.14.1", path = "../flashbrowse-tls" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -37,7 +37,7 @@ regex = { workspace = true }
 # edge. The dev-dependency on `flashbrowse-mcp` is gone: it made the two
 # crates un-publishable in either order (a dev-dependency cycle), and the
 # three MCP server tests that needed it live in `flashbrowse-mcp/tests`.
-flashbrowse-cdp = { version = "1.15.0", path = "../flashbrowse-cdp" }
+flashbrowse-cdp = { version = "1.14.1", path = "../flashbrowse-cdp" }
 # The token budget is a claim about a real tokenizer, so the test that holds it
 # to that claim counts with the real thing. `tiktoken-rs` (MIT) embeds the
 # cl100k_base ranks, so the test needs no network, and it is a dev-dependency:
