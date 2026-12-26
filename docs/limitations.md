@@ -66,20 +66,6 @@ expects a faster tree to make a hydrating page open sooner. It does not.
 final. `--outline` and `--auto-outline-tokens` reduce the tokens a caller pays
 for, not the wait.
 
-## The evaluation harness's `npm ci` does not work
-
-**What it is.** `eval/` ships no `package-lock.json`, so `npm ci` inside it fails
-and a clean install of the harness is not reproducible from the repository.
-`npm install` works.
-
-**Source.** The `eval/` directory in this tree, and its `package.json`.
-
-**Who it affects.** Anyone reproducing an evaluation run, including a future
-maintainer checking a number in `EVAL.md`.
-
-**Workaround.** `npm install` once in `eval/`, and expect resolved versions rather
-than the versions a lockfile would pin.
-
 ## The npm wrapper lags the native release
 
 **What it is.** The CLI and the six crates are published on crates.io at the

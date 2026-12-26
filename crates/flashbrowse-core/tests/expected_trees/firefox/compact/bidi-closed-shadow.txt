@@ -1,0 +1,8 @@
+# fb2 | http://127.0.0.1:PORT/bidi-closed-shadow.html | flashbrowse BiDi closed shadow baseline
+ h1 Closed shadow host
+ t Light DOM before the closed host.
+ t Closed shadow host
+  t Closed shadow paragraph.
+  b #13 Closed shadow button
+ t idle
+ t Light DOM after the closed host.

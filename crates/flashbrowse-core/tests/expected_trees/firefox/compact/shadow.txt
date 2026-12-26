@@ -2,5 +2,5 @@
  h1 Shadow fixture
  t Light DOM paragraph before the host.
  t Shadow paragraph text.
- b #143 Shadow button
+ b #144 Shadow button
  t Light DOM paragraph after the host.

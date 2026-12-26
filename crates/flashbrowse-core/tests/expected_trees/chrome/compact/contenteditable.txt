@@ -1,4 +1,4 @@
 # fb2 | http://127.0.0.1:PORT/contenteditable.html | contenteditable
  h1 RTE
- tx #24 seed text
- b #25 Read
+ tx #25 seed text
+ b #26 Read

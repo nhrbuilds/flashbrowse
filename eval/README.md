@@ -7,9 +7,18 @@ The harness is not part of shipped release binaries.
 ## Quick start
 
 ```sh
-# Install Node deps once
-cd eval && npm install && npx playwright install chromium
+# Install Node deps once (writes package-lock.json; commit it with eval changes)
+cd eval && npm ci && npx playwright install chromium
 ```
+
+Playwright is only for Arm E baselines in this harness. flashbrowse MCP arms need a built
+`target/release/flashbrowse` binary and a browser (Chrome by default, or Firefox with
+`FLASHBROWSE_ENGINE=firefox`). Neither arm needs Playwright unless you run Arm E.
+
+Real-world URL sweeps use `eval/urls/real-public.txt`. Named exclusions (hosts that
+no longer answer, for example) live in `eval/urls/real-public-exclusions.json`;
+see `eval/urls/REAL-PUBLIC-POLICY.md` for how `ok`, `excluded`, and `unstable`
+counts are reported.
 
 From the repository root, `with-fixtures.mjs` serves `crates/flashbrowse-core/tests/fixtures`
 and defaults the child working directory to `eval/` (override with `--cwd`):

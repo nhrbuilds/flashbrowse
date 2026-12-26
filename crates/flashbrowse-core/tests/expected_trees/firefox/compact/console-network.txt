@@ -1,12 +1,12 @@
 # fb2 | http://127.0.0.1:PORT/console-network.html | flashbrowse capability - console and network
  h1 Diagnostics fixture
  t Click Run diagnostics to emit a console error token and a failing network request.
- b #19 Run diagnostics
+ b #20 Run diagnostics
  h2 Console verification
  t Console token
- tx #20 Console token
- b #21 Submit console token
+ tx #21 Console token
+ b #22 Submit console token
  h2 Network verification
  t Failed endpoint
- tx #22 Failed endpoint
- b #23 Submit failed endpoint
+ tx #23 Failed endpoint
+ b #24 Submit failed endpoint

@@ -3,7 +3,6 @@ URL: http://127.0.0.1:PORT/many-buttons.html
 ---
   Heading 1: Disambiguate button #37
   Text: none
-  [59] Button: "Submit"
   [60] Button: "Submit"
   [61] Button: "Submit"
   [62] Button: "Submit"
@@ -39,8 +38,8 @@ URL: http://127.0.0.1:PORT/many-buttons.html
   [92] Button: "Submit"
   [93] Button: "Submit"
   [94] Button: "Submit"
-  [95] Button: "Target"
-  [96] Button: "Submit"
+  [95] Button: "Submit"
+  [96] Button: "Target"
   [97] Button: "Submit"
   [98] Button: "Submit"
   [99] Button: "Submit"
@@ -63,3 +62,4 @@ URL: http://127.0.0.1:PORT/many-buttons.html
   [116] Button: "Submit"
   [117] Button: "Submit"
   [118] Button: "Submit"
+  [119] Button: "Submit"

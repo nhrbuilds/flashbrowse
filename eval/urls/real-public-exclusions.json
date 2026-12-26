@@ -1,0 +1,12 @@
+{
+  "exclusions": [
+    {
+      "url": "https://httpstat.us/200",
+      "reason": "host no longer answers reliably for automation; not a flashbrowse defect"
+    },
+    {
+      "url": "https://httpstat.us/500",
+      "reason": "same host as the 200 probe; excluded for symmetry"
+    }
+  ]
+}

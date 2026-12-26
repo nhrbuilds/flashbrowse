@@ -818,28 +818,28 @@ impl CdpSession {
         direction: ScrollDirection,
         amount: f64,
     ) -> Result<String, CoreError> {
-        let (x, y) = match action_id {
-            Some(id) if id > 0 => self.resolve_action_center(id).await?,
-            _ => (640.0, 400.0),
+        let (dom_sid, x, y, element_backend) = match action_id {
+            Some(id) if id > 0 => {
+                let (frame_sid, _, _) = self.frame_for_action(id);
+                let (x, y) = self.resolve_action_center(id).await?;
+                let backend = *self
+                    .action_map
+                    .get(&id)
+                    .ok_or(CoreError::ActionNotFound(id))?;
+                (frame_sid, x, y, Some(backend))
+            }
+            _ => {
+                let (x, y) = self.viewport_center().await?;
+                (self.session_id.clone(), x, y, None)
+            }
         };
         let (dx, dy) = direction.delta(amount);
-        input::dispatch_mouse_event(
-            &self.client,
-            &self.session_id,
-            &input::DispatchMouseEventParams {
-                type_: "mouseWheel".to_string(),
-                x,
-                y,
-                button: None,
-                buttons: None,
-                click_count: None,
-                delta_x: Some(dx),
-                delta_y: Some(dy),
-                modifiers: None,
-            },
-        )
-        .await?;
-        self.post_action_settle(Duration::from_millis(300)).await?;
+        let scrolled = self
+            .wheel_scroll_at(&dom_sid, x, y, dx, dy, element_backend)
+            .await?;
+        if scrolled {
+            self.post_action_settle(Duration::from_millis(300)).await?;
+        }
         self.rebuild_tree().await
     }
 
@@ -942,32 +942,50 @@ impl CdpSession {
     /// for the real `window.innerWidth`/`innerHeight`. A viewport constant
     /// here would be wrong the moment `browser_emulate` changes the viewport,
     /// and it used to hold every click past 1280x800 for the whole timeout.
-    pub(super) async fn wait_for_actionable(
+    pub(super) async fn wait_for_actionable_budget(
+        &self,
+        dom_session_id: &str,
+        backend: i64,
+        budget: Duration,
+    ) -> Result<(f64, f64), CoreError> {
+        flashbrowse_cdp::runtime::run(self.wait_for_actionable_inner(
+            dom_session_id,
+            backend,
+            budget,
+        ))
+        .await?
+    }
+
+    async fn actionable_center(
         &self,
         dom_session_id: &str,
         backend: i64,
     ) -> Result<(f64, f64), CoreError> {
-        flashbrowse_cdp::runtime::run(self.wait_for_actionable_inner(dom_session_id, backend))
-            .await?
+        let resp = dom::get_box_model(&self.client, dom_session_id, backend).await?;
+        let center = box_center(&resp.model).ok_or(CoreError::NoBoxModel(0))?;
+        if resp.model.width <= 0.0 || resp.model.height <= 0.0 {
+            return Err(CoreError::NoBoxModel(0));
+        }
+        Ok(center)
     }
 
     async fn wait_for_actionable_inner(
         &self,
         dom_session_id: &str,
         backend: i64,
+        budget: Duration,
     ) -> Result<(f64, f64), CoreError> {
         let mut prev: Option<(f64, f64)> = None;
         let mut stable_count = 0u8;
         let deadline = {
             let now = tokio::time::Instant::now();
-            now.checked_add(Duration::from_secs(5)).unwrap_or(now)
+            now.checked_add(budget).unwrap_or(now)
         };
+        if let Err(e) = dom::scroll_into_view_if_needed(&self.client, dom_session_id, backend).await
+        {
+            tracing::warn!(target: "flashbrowse_core::session", backend, "scrollIntoViewIfNeeded failed (proceeding): {e}");
+        }
         loop {
-            if let Err(e) =
-                dom::scroll_into_view_if_needed(&self.client, dom_session_id, backend).await
-            {
-                tracing::warn!(target: "flashbrowse_core::session", backend, "scrollIntoViewIfNeeded failed (proceeding): {e}");
-            }
             let resp = match dom::get_box_model(&self.client, dom_session_id, backend).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -1039,7 +1057,17 @@ impl CdpSession {
         out_of_process: bool,
         backend: i64,
     ) -> Result<(), CoreError> {
-        let (cx, cy) = self.wait_for_actionable(dom_session_id, backend).await?;
+        if let Err(e) = dom::scroll_into_view_if_needed(&self.client, dom_session_id, backend).await
+        {
+            tracing::warn!(target: "flashbrowse_core::session", backend, "scrollIntoViewIfNeeded failed (proceeding): {e}");
+        }
+        let (cx, cy) = match self.actionable_center(dom_session_id, backend).await {
+            Ok(center) => center,
+            Err(_) => {
+                self.wait_for_actionable_budget(dom_session_id, backend, Duration::from_millis(400))
+                    .await?
+            }
+        };
         self.check_click_geometry(dom_session_id, backend).await?;
         let (ox, oy) = self.box_model_offset(owner_backend, out_of_process).await;
         let (x, y) = (cx + ox, cy + oy);

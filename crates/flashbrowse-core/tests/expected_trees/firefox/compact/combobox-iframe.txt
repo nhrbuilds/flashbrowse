@@ -1,5 +1,5 @@
 # fb2 | http://127.0.0.1:PORT/combobox-iframe.html | Iframe combobox
  t Before
  fr Frame with the combobox
-  cb #13 Choose a country (value="Choose a country")
+  cb #14 Choose a country (value="Choose a country")
  t After

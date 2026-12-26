@@ -83,3 +83,36 @@ async fn test_open_click_fill_scroll() {
 
     session.shutdown().await;
 }
+
+#[tokio::test]
+async fn chrome_viewport_scroll_moves_scroll_y_on_tall_page() {
+    if flashbrowse_cdp::test_support::skip_no_chrome() {
+        return;
+    }
+
+    let mut session = BrowserSession::launch(SessionConfig::default())
+        .await
+        .expect("launch");
+
+    let tall = "data:text/html,<html><body style='height:4000px'><p id='top'>top</p></body></html>";
+    session.open(tall).await.expect("open");
+    let before = session.evaluate_scroll_y().await;
+    session
+        .scroll(ScrollDirection::Down, 400.0)
+        .await
+        .expect("scroll");
+    let mut after = session.evaluate_scroll_y().await;
+    for _ in 0..40 {
+        if after > before + 1.0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        after = session.evaluate_scroll_y().await;
+    }
+    assert!(
+        after > before + 1.0,
+        "scrollY should increase on a tall page (before={before}, after={after})"
+    );
+
+    session.shutdown().await;
+}

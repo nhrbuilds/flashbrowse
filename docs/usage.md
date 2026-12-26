@@ -152,6 +152,9 @@ Pass `dialog_action` to `browser_act` to override the next dialog, and include
 
 ## MCP tool groups
 
+- **Re-read without navigation:** `browser_snapshot` rebuilds the action tree
+  for the current page. Use it when the DOM changed on its own; a default call
+  matches what `browser_open` would return for the same URL.
 - **History & explicit waits:** `browser_navigate` (`back`, `forward`,
   `reload`) and `browser_wait_for` (`text`, `selector`, `url`,
   `network_idle_ms` with open `shadowRoot` traversal).
@@ -245,9 +248,9 @@ the tree exactly as it was, byte for byte, and pays nothing for the
 measurement.
 
 **Geometry.** Ask for it per call with `geometry: true` on any
-tree-returning MCP tool (`browser_open`, `browser_act`, `browser_mouse`,
-`browser_fill_form`, `browser_navigate`, `browser_wait_for`, `browser_tabs`,
-`browser_upload`), or with `--geometry` on `flashbrowse open` and
+tree-returning MCP tool (`browser_open`, `browser_act`, `browser_snapshot`,
+`browser_mouse`, `browser_fill_form`, `browser_navigate`, `browser_wait_for`,
+`browser_tabs`, `browser_upload`), or with `--geometry` on `flashbrowse open` and
 `flashbrowse dump --format axtree`. Every actionable line then carries its
 box:
 

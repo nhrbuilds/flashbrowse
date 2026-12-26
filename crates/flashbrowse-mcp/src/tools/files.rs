@@ -457,7 +457,7 @@ pub(super) async fn call_upload(
     session.set_snapshot_options(options);
     // A file the browser has picked up cannot be taken back, so a scope that
     // is not in the tree is refused before the input is touched.
-    if let Some(refusal) = refuse_unknown_scope(session, options) {
+    if let Some(refusal) = refuse_unknown_scope(session, options, false) {
         return Ok(refusal);
     }
     let uploaded = session.upload_files(action_id, &files).await;

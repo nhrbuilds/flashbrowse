@@ -3,9 +3,9 @@ URL: http://127.0.0.1:PORT/review/03-table-header.html
 ---
   Row: Name | Status
   Row: Name | Status
-  Row: [154] Name | Status pending
-    [154] Link: "Edit"
-  [155] Link: "Open"
+  Row: [155] Name | Status pending
+    [155] Link: "Edit"
+  [156] Link: "Open"
   Text: Deep cell note
   Text: B
   Text: Shipped Monday

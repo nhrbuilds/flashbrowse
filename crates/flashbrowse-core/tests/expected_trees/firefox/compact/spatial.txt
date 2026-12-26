@@ -4,6 +4,6 @@
  t Red zone
  t Green zone
  t Zoom
- sl #144 Zoom (value="50")
- dr #145 Drag me
+ sl #145 Zoom (value="50")
+ dr #146 Drag me
  t Legend: red is bad, green is good.

@@ -1204,7 +1204,17 @@ impl Default for CompressOptions {
 static DEDUPE_DEFAULT: OnceLock<bool> = OnceLock::new();
 
 /// Set the session-wide dedupe default. The first call wins.
+static NO_DEDUPE_WARNED: std::sync::Once = std::sync::Once::new();
+
 pub fn set_default_dedupe(dedupe: bool) {
+    if !dedupe {
+        NO_DEDUPE_WARNED.call_once(|| {
+            tracing::warn!(
+                target: "flashbrowse_core::tree",
+                "FLASHBROWSE_NO_DEDUPE is set: duplicate-removal passes are off for this process"
+            );
+        });
+    }
     let _ = DEDUPE_DEFAULT.set(dedupe);
 }
 
@@ -1336,7 +1346,7 @@ fn has_ownership_breaking_duplicate(nodes: &[AXNode], prune: bool) -> bool {
 /// Preserve the original text when invalid links make AX ownership ambiguous.
 fn render_unlinked_nodes(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) {
     tracing::warn!("invalid accessibility tree links; preserving nodes in input order");
-    let semantic = nodes
+    let mut semantic: Vec<SemanticNode> = nodes
         .iter()
         .filter(|node| !node.ignored)
         .map(|node| {
@@ -1353,6 +1363,19 @@ fn render_unlinked_nodes(nodes: &[AXNode]) -> (Vec<SemanticNode>, ActionMap) {
             }
         })
         .collect();
+    semantic.insert(
+        0,
+        SemanticNode {
+            action_id: None,
+            inline_refs: Vec::new(),
+            name: "[flashbrowse: accessibility parent links were invalid; this tree is informational only and has no action ids]".to_string(),
+            extras: Vec::new(),
+            level: None,
+            node_id: "flashbrowse:unlinked-warning".to_string(),
+            role: "note".to_string(),
+            depth: 0,
+        },
+    );
     (semantic, HashMap::new())
 }
 

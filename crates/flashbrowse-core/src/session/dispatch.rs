@@ -16,7 +16,9 @@ impl BidiSession {
     pub(super) fn invalidate_tree(&mut self) {
         self.action_map.clear();
         self.action_labels.clear();
+        self.last_nodes.clear();
         self.last_tree.clear();
+        self.depth_omitted = (0, 0);
     }
 }
 

@@ -1,7 +1,6 @@
 # fb2 | http://127.0.0.1:PORT/many-buttons.html | many buttons
  h1 Disambiguate button #37
  t none
- b #59 Submit
  b #60 Submit
  b #61 Submit
  b #62 Submit
@@ -37,8 +36,8 @@
  b #92 Submit
  b #93 Submit
  b #94 Submit
- b #95 Target
- b #96 Submit
+ b #95 Submit
+ b #96 Target
  b #97 Submit
  b #98 Submit
  b #99 Submit
@@ -61,3 +60,4 @@
  b #116 Submit
  b #117 Submit
  b #118 Submit
+ b #119 Submit

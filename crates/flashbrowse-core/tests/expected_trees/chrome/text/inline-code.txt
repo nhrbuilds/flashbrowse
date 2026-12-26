@@ -7,4 +7,4 @@ URL: http://127.0.0.1:PORT/inline-code.html
   Listitem: Select a build with --chrome-variant , which takes shell or full .
   Listitem: Keep logs parseable with --log-format json .
   Text: The managed build lives under ~/.cache/flashbrowse/chrome and is installed once by flashbrowse setup .
-  [56] Link: "Back to the index"
+  [57] Link: "Back to the index"

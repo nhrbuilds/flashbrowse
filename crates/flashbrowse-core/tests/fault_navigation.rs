@@ -351,10 +351,11 @@ async fn a_hanging_server_is_not_reissued() {
     let mut session = BrowserSession::launch(SessionConfig::default())
         .await
         .expect("launch");
-    let _ = session
+    let error = session
         .open(&server.url())
         .await
         .expect_err("a hanging page cannot settle");
+    eprintln!("hanging server open reported: {error}");
     assert_eq!(
         server.hits(),
         1,

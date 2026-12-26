@@ -1,7 +1,5 @@
 use super::*;
-use crate::session::navigation_identity::{
-    check_navigation_reached_new_document, DocumentIdentity, NavigationOutcome,
-};
+use crate::session::navigation_identity::DocumentIdentity;
 use crate::session::{document_block, shift_tree_into_block};
 
 /// Append what the browser reported since the navigation was sent to a
@@ -13,14 +11,21 @@ use crate::session::{document_block, shift_tree_into_block};
 fn with_request_evidence(
     error: flashbrowse_bidi::BidiError,
     requests: usize,
+    blocked_without_request_id: u64,
     firefox_stderr: Option<&str>,
 ) -> flashbrowse_bidi::BidiError {
     match error {
         flashbrowse_bidi::BidiError::Timeout { method, detail } => {
-            let evidence = format!(
+            let mut evidence = format!(
                 "the browser reported {requests} request{} since the navigation was sent",
                 if requests == 1 { "" } else { "s" }
             );
+            if blocked_without_request_id > 0 {
+                evidence.push_str(&format!(
+                    "; {blocked_without_request_id} blocked request{} could not be answered because no request id was present",
+                    if blocked_without_request_id == 1 { "" } else { "s" }
+                ));
+            }
             let mut detail = if detail.is_empty() {
                 evidence
             } else {
@@ -162,6 +167,7 @@ impl BidiSession {
                 // a timeout, because zero means the browser never sent it and
                 // more means nothing answered it.
                 let requests = self.net.requests_since_reset();
+                let blocked_without_request_id = self.intercept.blocked_without_request_id_count();
                 let firefox_stderr = self
                     .firefox
                     .as_ref()
@@ -169,6 +175,7 @@ impl BidiSession {
                 return Err(CoreError::Bidi(with_request_evidence(
                     err,
                     requests,
+                    blocked_without_request_id,
                     firefox_stderr.as_deref(),
                 )));
             }
@@ -322,12 +329,14 @@ impl BidiSession {
             // extraction.
             let empty_document =
                 nodes.is_empty() && page_complete && crate::session::is_about_blank(url);
+            let frames = self.driver.last_frame_walk();
             let stable = same
                 && (!nodes.is_empty() || empty_document)
                 && (page_complete || net_idle)
                 && (!first_fetch || !saw_change)
                 && quiet_enough
-                && !tree_unready;
+                && !tree_unready
+                && frames.pending == 0;
 
             last_raw_nodes = fresh;
             if stable {
@@ -391,20 +400,13 @@ impl BidiSession {
         // the tree below belongs to the PREVIOUS page, and reporting it as
         // the result of this navigation would send an agent to act on the
         // old page.
-        let after_identity = DocumentIdentity::read(&self.driver).await;
-        let outcome = check_navigation_reached_new_document(
+        let outcome = DocumentIdentity::outcome_after_navigation(
+            &self.driver,
             &before_identity,
-            &after_identity,
             url,
             &self.url,
-        );
-        if outcome == NavigationOutcome::Unknown {
-            // The browser could not be asked which document it is showing.
-            // That is not proof that the navigation failed, and it is not
-            // proof that it succeeded either, so the navigation continues
-            // and the gap is recorded.
-            tracing::warn!(target: "flashbrowse_core::session", url = %flashbrowse_tls::redact_url(url), "the document identity could not be read, so the navigation could not be confirmed");
-        }
+        )
+        .await?;
         if outcome.is_stale() {
             self.invalidate_tree();
             return Err(outcome.stale_refusal(url, &self.url));
@@ -674,6 +676,7 @@ mod tests {
         let detail = timeout_detail(with_request_evidence(
             error,
             2,
+            0,
             Some("RemoteAgent TRACE Received: network.beforeRequestSent\n\n"),
         ));
         assert_eq!(
@@ -690,9 +693,21 @@ mod tests {
                 detail: String::new(),
             };
             assert_eq!(
-                timeout_detail(with_request_evidence(error, 1, stderr)),
+                timeout_detail(with_request_evidence(error, 1, 0, stderr)),
                 "the browser reported 1 request since the navigation was sent"
             );
         }
+    }
+
+    #[test]
+    fn navigate_timeout_reports_blocked_requests_without_request_id() {
+        let error = BidiError::Timeout {
+            method: "browsingContext.navigate".to_string(),
+            detail: String::new(),
+        };
+        assert_eq!(
+            timeout_detail(with_request_evidence(error, 0, 2, None)),
+            "the browser reported 0 requests since the navigation was sent; 2 blocked requests could not be answered because no request id was present"
+        );
     }
 }

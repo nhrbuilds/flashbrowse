@@ -20,6 +20,16 @@ const PAGE: &str = r##"<!doctype html>
 <p id="note">hello</p>
 </body></html>"##;
 
+const IMPORT_GUARD_PAGE: &str = r##"<!doctype html>
+<html><head>
+<script>
+if (localStorage.getItem("fb_probe") !== "ok") {
+  window.__fbStorageImportMiss = "probe";
+  localStorage.clear();
+}
+</script>
+</head><body style="margin:0"><p id="note">import-guard</p></body></html>"##;
+
 fn start_server() -> (String, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");
@@ -53,12 +63,22 @@ fn serve(mut stream: std::net::TcpStream) {
     if req.is_empty() {
         return;
     }
+    let path = req
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("/");
+    let body = if path.starts_with("/import-guard") {
+        IMPORT_GUARD_PAGE
+    } else {
+        PAGE
+    };
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        PAGE.len()
+        body.len()
     );
     let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(PAGE.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
 }
 
 fn chrome_available() -> bool {
@@ -355,4 +375,58 @@ async fn chrome_storage_state_refusals() {
         return;
     }
     storage_state_refusals().await;
+}
+
+/// Imported storage must be visible before the first inline page script runs.
+async fn imported_storage_state_ready_before_page_scripts(engine: BrowserEngine) {
+    let (base, _stop) = start_server();
+    let guard_url = format!("{base}import-guard");
+    let origin = base.trim_end_matches('/');
+    let mut session = launch(engine).await;
+    let _ = session.open(&guard_url).await.expect("open guard page");
+    let state = serde_json::json!({
+        "cookies": [],
+        "origins": [{
+            "origin": origin,
+            "localStorage": [{"name": "fb_probe", "value": "ok"}],
+        }],
+    });
+    let _ = session
+        .import_storage_state(&state)
+        .await
+        .expect("import storage state");
+    let miss = session
+        .evaluate("window.__fbStorageImportMiss")
+        .await
+        .expect("read miss marker");
+    assert_eq!(
+        miss,
+        serde_json::Value::Null,
+        "preload must set fb_probe before the guard script: {miss}"
+    );
+    assert_eq!(
+        session
+            .evaluate("localStorage.getItem('fb_probe')")
+            .await
+            .expect("read probe"),
+        serde_json::json!("ok")
+    );
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn chrome_imported_storage_state_ready_before_page_scripts() {
+    if !chrome_available() {
+        return;
+    }
+    imported_storage_state_ready_before_page_scripts(BrowserEngine::Chrome).await;
+}
+
+#[tokio::test]
+async fn firefox_imported_storage_state_ready_before_page_scripts() {
+    if !firefox_available() {
+        return;
+    }
+    let _guard = FIREFOX_SESSION_LOCK.lock().await;
+    imported_storage_state_ready_before_page_scripts(BrowserEngine::Firefox).await;
 }

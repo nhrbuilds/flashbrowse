@@ -4,5 +4,5 @@ URL: http://127.0.0.1:PORT/shadow.html
   Heading 1: Shadow fixture
   Text: Light DOM paragraph before the host.
   Text: Shadow paragraph text.
-  [143] Button: "Shadow button"
+  [144] Button: "Shadow button"
   Text: Light DOM paragraph after the host.

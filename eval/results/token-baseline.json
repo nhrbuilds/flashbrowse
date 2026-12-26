@@ -1,20 +1,29 @@
 {
-  "binary": "/tmp/fb182",
+  "binary": "/Users/lume/agent/repos/flashbrowse/target/release/flashbrowse",
   "fixtures": {
     "a11y.html": {
-      "lines": 17,
-      "chars": 485,
-      "cl100k": 168,
-      "o200k": 168,
+      "lines": 16,
+      "chars": 436,
+      "cl100k": 159,
+      "o200k": 159,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "bidi-closed-shadow.html": {
+      "lines": 10,
+      "chars": 332,
+      "cl100k": 91,
+      "o200k": 91,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "combobox-iframe.html": {
-      "lines": 8,
-      "chars": 225,
-      "cl100k": 75,
-      "o200k": 75,
+      "lines": 7,
+      "chars": 203,
+      "cl100k": 68,
+      "o200k": 68,
       "missing": [],
       "duplicateStrings": 1,
       "duplicateSamples": [
@@ -22,10 +31,10 @@
       ]
     },
     "combobox-portal.html": {
-      "lines": 5,
-      "chars": 160,
-      "cl100k": 53,
-      "o200k": 53,
+      "lines": 4,
+      "chars": 138,
+      "cl100k": 47,
+      "o200k": 47,
       "missing": [],
       "duplicateStrings": 1,
       "duplicateSamples": [
@@ -33,10 +42,10 @@
       ]
     },
     "combobox-scoped.html": {
-      "lines": 6,
-      "chars": 185,
-      "cl100k": 63,
-      "o200k": 63,
+      "lines": 5,
+      "chars": 163,
+      "cl100k": 57,
+      "o200k": 57,
       "missing": [],
       "duplicateStrings": 1,
       "duplicateSamples": [
@@ -44,10 +53,10 @@
       ]
     },
     "combobox-shadow.html": {
-      "lines": 5,
-      "chars": 152,
-      "cl100k": 52,
-      "o200k": 52,
+      "lines": 4,
+      "chars": 130,
+      "cl100k": 46,
+      "o200k": 46,
       "missing": [],
       "duplicateStrings": 1,
       "duplicateSamples": [
@@ -55,19 +64,19 @@
       ]
     },
     "combobox-typeahead.html": {
-      "lines": 5,
-      "chars": 138,
-      "cl100k": 47,
-      "o200k": 47,
+      "lines": 4,
+      "chars": 113,
+      "cl100k": 40,
+      "o200k": 40,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "console-network.html": {
-      "lines": 15,
-      "chars": 566,
-      "cl100k": 148,
-      "o200k": 148,
+      "lines": 14,
+      "chars": 515,
+      "cl100k": 138,
+      "o200k": 138,
       "missing": [],
       "duplicateStrings": 2,
       "duplicateSamples": [
@@ -76,8 +85,8 @@
       ]
     },
     "contenteditable.html": {
-      "lines": 7,
-      "chars": 154,
+      "lines": 6,
+      "chars": 141,
       "cl100k": 51,
       "o200k": 52,
       "missing": [],
@@ -85,28 +94,28 @@
       "duplicateSamples": []
     },
     "delayed.html": {
-      "lines": 9,
-      "chars": 307,
-      "cl100k": 82,
-      "o200k": 82,
+      "lines": 8,
+      "chars": 258,
+      "cl100k": 73,
+      "o200k": 73,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "dialog.html": {
-      "lines": 6,
-      "chars": 183,
-      "cl100k": 53,
-      "o200k": 53,
+      "lines": 5,
+      "chars": 145,
+      "cl100k": 45,
+      "o200k": 45,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "forms.html": {
       "lines": 24,
-      "chars": 695,
-      "cl100k": 219,
-      "o200k": 219,
+      "chars": 672,
+      "cl100k": 216,
+      "o200k": 216,
       "missing": [],
       "duplicateStrings": 4,
       "duplicateSamples": [
@@ -117,37 +126,37 @@
       ]
     },
     "frames.html": {
-      "lines": 10,
-      "chars": 301,
-      "cl100k": 85,
-      "o200k": 85,
+      "lines": 9,
+      "chars": 265,
+      "cl100k": 77,
+      "o200k": 77,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "heavy-table.html": {
-      "lines": 207,
-      "chars": 5334,
-      "cl100k": 2857,
-      "o200k": 2857,
+      "lines": 206,
+      "chars": 5316,
+      "cl100k": 2852,
+      "o200k": 2852,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "icon-button.html": {
-      "lines": 12,
-      "chars": 416,
-      "cl100k": 124,
-      "o200k": 124,
+      "lines": 13,
+      "chars": 395,
+      "cl100k": 123,
+      "o200k": 123,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "index.html": {
-      "lines": 71,
-      "chars": 4867,
-      "cl100k": 1096,
-      "o200k": 1098,
+      "lines": 70,
+      "chars": 4814,
+      "cl100k": 1083,
+      "o200k": 1085,
       "missing": [],
       "duplicateStrings": 4,
       "duplicateSamples": [
@@ -158,106 +167,100 @@
       ]
     },
     "inline-code.html": {
-      "lines": 23,
-      "chars": 1056,
-      "cl100k": 280,
-      "o200k": 280,
+      "lines": 10,
+      "chars": 706,
+      "cl100k": 177,
+      "o200k": 177,
       "missing": [],
-      "duplicateStrings": 12,
-      "duplicateSamples": [
-        "2x FLASHBROWSE_ENGINE",
-        "2x firefox",
-        "2x FLASHBROWSE_NO_SANDBOX",
-        "2x --no-sandbox",
-        "2x ~/.cache/flashbrowse/chrome"
-      ]
+      "duplicateStrings": 0,
+      "duplicateSamples": []
     },
     "lazy-tabs.html": {
-      "lines": 7,
-      "chars": 151,
-      "cl100k": 58,
-      "o200k": 58,
+      "lines": 6,
+      "chars": 135,
+      "cl100k": 53,
+      "o200k": 53,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "many-buttons.html": {
-      "lines": 66,
-      "chars": 1570,
-      "cl100k": 588,
-      "o200k": 587,
+      "lines": 65,
+      "chars": 1551,
+      "cl100k": 583,
+      "o200k": 582,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "markdown-div-layout.html": {
-      "lines": 10,
-      "chars": 269,
-      "cl100k": 80,
-      "o200k": 80,
+      "lines": 9,
+      "chars": 229,
+      "cl100k": 71,
+      "o200k": 71,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "markdown-hidden.html": {
+      "lines": 5,
+      "chars": 170,
+      "cl100k": 45,
+      "o200k": 45,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "markdown-long-block.html": {
+      "lines": 4,
+      "chars": 7329,
+      "cl100k": 3039,
+      "o200k": 3040,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "markdown-shadow-slots.html": {
       "lines": 6,
-      "chars": 211,
+      "chars": 199,
+      "cl100k": 61,
+      "o200k": 61,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "markdown-table-layout.html": {
+      "lines": 16,
+      "chars": 389,
+      "cl100k": 141,
+      "o200k": 141,
+      "missing": [],
+      "duplicateStrings": 0,
+      "duplicateSamples": []
+    },
+    "marks.html": {
+      "lines": 7,
+      "chars": 143,
       "cl100k": 54,
       "o200k": 54,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
-    "markdown-long-block.html": {
-      "lines": 5,
-      "chars": 7369,
-      "cl100k": 3048,
-      "o200k": 3049,
-      "missing": [],
-      "duplicateStrings": 0,
-      "duplicateSamples": []
-    },
-    "markdown-shadow-slots.html": {
-      "lines": 7,
-      "chars": 241,
-      "cl100k": 70,
-      "o200k": 70,
-      "missing": [],
-      "duplicateStrings": 0,
-      "duplicateSamples": []
-    },
-    "markdown-table-layout.html": {
-      "lines": 17,
-      "chars": 431,
-      "cl100k": 150,
-      "o200k": 150,
-      "missing": [],
-      "duplicateStrings": 0,
-      "duplicateSamples": []
-    },
-    "marks.html": {
-      "lines": 8,
-      "chars": 163,
-      "cl100k": 59,
-      "o200k": 59,
-      "missing": [],
-      "duplicateStrings": 0,
-      "duplicateSamples": []
-    },
     "modal-dialog.html": {
-      "lines": 5,
-      "chars": 103,
-      "cl100k": 37,
-      "o200k": 37,
+      "lines": 4,
+      "chars": 91,
+      "cl100k": 33,
+      "o200k": 33,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "multi-form.html": {
-      "lines": 16,
-      "chars": 386,
-      "cl100k": 135,
-      "o200k": 135,
+      "lines": 15,
+      "chars": 344,
+      "cl100k": 126,
+      "o200k": 126,
       "missing": [],
       "duplicateStrings": 5,
       "duplicateSamples": [
@@ -269,30 +272,28 @@
       ]
     },
     "nested-depth.html": {
-      "lines": 5,
-      "chars": 101,
-      "cl100k": 36,
-      "o200k": 36,
+      "lines": 4,
+      "chars": 88,
+      "cl100k": 32,
+      "o200k": 32,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "popup-child.html": {
-      "lines": 7,
-      "chars": 225,
-      "cl100k": 67,
-      "o200k": 67,
+      "lines": 5,
+      "chars": 159,
+      "cl100k": 49,
+      "o200k": 49,
       "missing": [],
-      "duplicateStrings": 1,
-      "duplicateSamples": [
-        "2x TAB-TOKEN-91"
-      ]
+      "duplicateStrings": 0,
+      "duplicateSamples": []
     },
     "popup.html": {
-      "lines": 10,
-      "chars": 367,
-      "cl100k": 106,
-      "o200k": 106,
+      "lines": 9,
+      "chars": 323,
+      "cl100k": 97,
+      "o200k": 97,
       "missing": [],
       "duplicateStrings": 1,
       "duplicateSamples": [
@@ -300,19 +301,19 @@
       ]
     },
     "shadow.html": {
-      "lines": 9,
-      "chars": 303,
-      "cl100k": 82,
-      "o200k": 82,
+      "lines": 8,
+      "chars": 263,
+      "cl100k": 73,
+      "o200k": 73,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "spatial.html": {
-      "lines": 12,
-      "chars": 348,
-      "cl100k": 110,
-      "o200k": 110,
+      "lines": 11,
+      "chars": 311,
+      "cl100k": 102,
+      "o200k": 102,
       "missing": [],
       "duplicateStrings": 1,
       "duplicateSamples": [
@@ -320,19 +321,19 @@
       ]
     },
     "table-rows.html": {
-      "lines": 11,
-      "chars": 514,
-      "cl100k": 156,
-      "o200k": 157,
+      "lines": 10,
+      "chars": 459,
+      "cl100k": 144,
+      "o200k": 145,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     },
     "table.html": {
-      "lines": 62,
-      "chars": 1693,
-      "cl100k": 698,
-      "o200k": 698,
+      "lines": 61,
+      "chars": 1658,
+      "cl100k": 690,
+      "o200k": 690,
       "missing": [],
       "duplicateStrings": 1,
       "duplicateSamples": [
@@ -340,18 +341,18 @@
       ]
     },
     "unicode.html": {
-      "lines": 10,
-      "chars": 664,
-      "cl100k": 176,
-      "o200k": 166,
+      "lines": 11,
+      "chars": 670,
+      "cl100k": 180,
+      "o200k": 170,
       "missing": [],
       "duplicateStrings": 0,
       "duplicateSamples": []
     }
   },
   "totals": {
-    "cl100k": 11163,
-    "o200k": 11157,
-    "lines": 703
+    "cl100k": 10916,
+    "o200k": 10910,
+    "lines": 671
   }
 }

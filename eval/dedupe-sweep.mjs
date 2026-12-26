@@ -119,7 +119,22 @@ function carriedByAncestor(lines, index) {
   return false;
 }
 
+async function loadExclusions() {
+  const pathToFile = path.join(repoRoot, "eval/urls/real-public-exclusions.json");
+  try {
+    const parsed = JSON.parse(await readFile(pathToFile, "utf8"));
+    const map = new Map();
+    for (const row of parsed.exclusions ?? []) {
+      if (row?.url) map.set(row.url, row.reason ?? "listed in real-public-exclusions.json");
+    }
+    return map;
+  } catch {
+    return new Map();
+  }
+}
+
 async function main() {
+  const exclusions = await loadExclusions();
   const raw = await readFile(opts.urls, "utf8");
   const urls = raw
     .split("\n")
@@ -129,8 +144,14 @@ async function main() {
   const results = [];
   let defects = 0;
   let skips = 0;
+  let excluded = 0;
   let ok = 0;
   for (const url of urls) {
+    if (exclusions.has(url)) {
+      results.push({ url, status: "excluded", reason: exclusions.get(url) });
+      excluded++;
+      continue;
+    }
     const on = await render(url, true);
     const off = await render(url, false);
     if (!on.ok || !off.ok) {
@@ -245,7 +266,8 @@ async function main() {
       "build paths, so rebuilding the same source on another machine produces a " +
       "different sha: it is evidence of this build, not a reproducible artifact hash.",
     urlList: relativeToRepo(opts.urls),
-    totals: { pages: urls.length, ok, defects, skipped: skips },
+    exclusionsFile: relativeToRepo(path.join(repoRoot, "eval/urls/real-public-exclusions.json")),
+    totals: { pages: urls.length, ok, defects, skipped: skips, excluded },
     results,
   };
   await mkdir(dirname(opts.out), { recursive: true });
@@ -253,12 +275,13 @@ async function main() {
 
   for (const r of results) {
     if (r.status === "ok") console.log(`ok        ${r.url}  (${r.removedDuplicates} dup lines removed)`);
+    else if (r.status === "excluded") console.log(`EXCLUDED  ${r.url}  (${r.reason})`);
     else if (r.status === "skipped") console.log(`SKIPPED   ${r.url}  (${r.reason})`);
     else if (r.status === "unstable") console.log(`UNSTABLE  ${r.url}  (${r.reason})`);
     else console.log(`DEFECT    ${r.url}  lost=${JSON.stringify(r.lostStrings)} added=${JSON.stringify(r.addedStrings)}`);
   }
   console.log(
-    `\n${opts.engine || "chrome"}: ${urls.length} pages, ${ok} ok, ${defects} defects, ${skips} skipped -> ${opts.out}`,
+    `\n${opts.engine || "chrome"}: ${urls.length} pages, ${ok} ok, ${defects} defects, ${excluded} excluded, ${skips} skipped/unstable -> ${opts.out}`,
   );
   process.exit(defects === 0 ? 0 : 1);
 }

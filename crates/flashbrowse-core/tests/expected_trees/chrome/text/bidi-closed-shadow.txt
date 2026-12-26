@@ -1,0 +1,10 @@
+Title: flashbrowse BiDi closed shadow baseline
+URL: http://127.0.0.1:PORT/bidi-closed-shadow.html
+---
+  Heading 1: Closed shadow host
+  Text: Light DOM before the closed host.
+  Text: Closed shadow host
+    Text: Closed shadow paragraph.
+    [13] Button: "Closed shadow button"
+  Text: idle
+  Text: Light DOM after the closed host.

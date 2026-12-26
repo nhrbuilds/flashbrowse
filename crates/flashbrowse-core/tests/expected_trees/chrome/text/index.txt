@@ -5,21 +5,21 @@ URL: http://127.0.0.1:PORT/index.html
   Text: Deterministic page used by the soak harness and by CI. It exercises headings, links, form controls, a table, and a long scroll region.
   Heading 2: Search
   Text: Query
-  [47] Textbox: "Query"
+  [48] Textbox: "Query"
   Text: Kind
-  [48] Combobox: "Kind" (value="All")
+  [49] Combobox: "Kind" (value="All")
     Option: All (selected)
     Option: Docs
     Option: Issues
   Text: Notes
-  [49] Textbox: "Notes"
-  [50] Button: "Submit"
+  [50] Textbox: "Notes"
+  [51] Button: "Submit"
   Text: idle
   Heading 2: Links
-  [51] Link: "Documentation"
-  [52] Link: "Issue tracker"
-  [53] Link: "External example"
-  [54] Link: "About this fixture"
+  [52] Link: "Documentation"
+  [53] Link: "Issue tracker"
+  [54] Link: "External example"
+  [55] Link: "About this fixture"
   Heading 2: Table
   Row: ID | Name | Status
   Row: 1 | alpha | ok
@@ -67,4 +67,4 @@ URL: http://127.0.0.1:PORT/index.html
   Image: inline fixture badge
   Image: lazy marker
   Heading 2: Footer
-  [55] Link: "Footer link"
+  [56] Link: "Footer link"

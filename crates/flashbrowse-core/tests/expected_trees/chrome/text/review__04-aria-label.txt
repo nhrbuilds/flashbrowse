@@ -1,18 +1,18 @@
 Title: Aria
 URL: http://127.0.0.1:PORT/review/04-aria-label.html
 ---
-  [156] Link: "Read more"
-  [157] Button: "Close"
+  [157] Link: "Read more"
+  [158] Button: "Close"
   Group: Information
     Text: Info
     Text: Contact details
   Dialog: Delete account permanently
     Text: Delete
     Text: account
-    [158] Button: "OK"
+    [159] Button: "OK"
   Tabpanel: Overview
     Text: Overview
-  [159] Link: "Categories"
+  [160] Link: "Categories"
     Text: Cat
   Group: Order 12345
     Text: 1234

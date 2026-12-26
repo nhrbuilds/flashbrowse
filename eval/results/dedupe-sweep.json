@@ -1,0 +1,86 @@
+{
+  "engine": "chrome",
+  "binary": "target/release/flashbrowse",
+  "binary_sha256": "3f0b9f8076715be8aee7e2beb5fe768dd4def1594c2def7de9e2aa50dc808102",
+  "binary_version": "flashbrowse 1.15.0",
+  "provenance": "binary_sha256 identifies the build these gates ran against. Rust embeds build paths, so rebuilding the same source on another machine produces a different sha: it is evidence of this build, not a reproducible artifact hash.",
+  "urlList": "eval/urls/fixtures-local.txt",
+  "totals": {
+    "pages": 14,
+    "ok": 14,
+    "defects": 0,
+    "skipped": 0
+  },
+  "results": [
+    {
+      "url": "http://127.0.0.1:8099/index.html",
+      "status": "ok",
+      "removedDuplicates": 5
+    },
+    {
+      "url": "http://127.0.0.1:8099/forms.html",
+      "status": "ok",
+      "removedDuplicates": 3
+    },
+    {
+      "url": "http://127.0.0.1:8099/table.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/a11y.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/unicode.html",
+      "status": "ok",
+      "removedDuplicates": 3
+    },
+    {
+      "url": "http://127.0.0.1:8099/shadow.html",
+      "status": "ok",
+      "removedDuplicates": 3
+    },
+    {
+      "url": "http://127.0.0.1:8099/frames.html",
+      "status": "ok",
+      "removedDuplicates": 3
+    },
+    {
+      "url": "http://127.0.0.1:8099/spatial.html",
+      "status": "ok",
+      "removedDuplicates": 2
+    },
+    {
+      "url": "http://127.0.0.1:8099/heavy-table.html",
+      "status": "ok",
+      "removedDuplicates": 1
+    },
+    {
+      "url": "http://127.0.0.1:8099/many-buttons.html",
+      "status": "ok",
+      "removedDuplicates": 1
+    },
+    {
+      "url": "http://127.0.0.1:8099/modal-dialog.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/nested-depth.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/contenteditable.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    },
+    {
+      "url": "http://127.0.0.1:8099/lazy-tabs.html",
+      "status": "ok",
+      "removedDuplicates": 0
+    }
+  ]
+}

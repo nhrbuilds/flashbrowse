@@ -62,14 +62,23 @@ fn cyclic_or_duplicate_links_preserve_non_ignored_text() {
     let (out, actions) = compress(&input);
     assert_eq!(
         out.iter()
+            .skip(1)
             .map(|node| node.name.as_str())
             .collect::<Vec<_>>(),
         ["First", "Second"]
     );
+    assert!(
+        out[0].name.contains("no action ids"),
+        "a cyclic tree falls back and must warn"
+    );
     assert!(actions.is_empty());
     input[1].node_id = input[0].node_id.clone();
     let (out, actions) = compress(&input);
-    assert_eq!(out.len(), 2);
+    assert_eq!(out.len(), 3, "fallback adds an informational note node");
+    assert!(
+        out[0].name.contains("no action ids"),
+        "fallback must warn that the tree is not actionable"
+    );
     assert!(actions.is_empty());
 }
 
@@ -118,7 +127,7 @@ fn duplicate_ids_between_rendering_nodes_still_fall_back() {
     let a = node("1", "button", "First", Some(3));
     let b = node("1", "button", "Second", Some(4));
     let (out, actions) = compress(&[a, b]);
-    assert_eq!(out.len(), 2);
+    assert_eq!(out.len(), 3, "fallback adds an informational note node");
     assert!(
         actions.is_empty(),
         "an ambiguous duplicate must not invent action ids"
@@ -174,7 +183,7 @@ fn duplicate_id_with_a_visible_node_still_falls_back() {
     let mut hidden = node("1", "generic", "X", None);
     hidden.ignored = true;
     let (out, actions) = compress(&[visible, hidden]);
-    assert_eq!(out.len(), 1);
+    assert_eq!(out.len(), 2, "fallback adds an informational note node");
     assert!(
         actions.is_empty(),
         "a collision with a rendered node must still bail"

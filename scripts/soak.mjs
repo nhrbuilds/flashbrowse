@@ -1343,6 +1343,29 @@ report.memory.leak_gate = gate.memory;
 
 // Which gates this run actually applied, and which it did not, with the reason.
 // A report that quietly omits a gate reads like a pass; this says it out loud.
+const gatesFailed = [
+  gate.errorFail ? "error_rate" : null,
+  gate.driftFail ? "latency_drift" : null,
+  gate.memoryFail ? "memory" : null,
+].filter(Boolean);
+
+report.summary = {
+  label: `${engine} ${args.suite ?? "default"} soak ${args.minutes}m`,
+  engine,
+  suite: args.suite ?? "default",
+  minutes: Number(args.minutes),
+  platform: `${process.platform} ${process.arch}`,
+  browser: browserVersion,
+  tool_calls: samples.length,
+  error_rate_percent: Number(
+    ((errors.length / Math.max(1, samples.length)) * 100).toFixed(2)
+  ),
+  overall_p50_ms: report.overall.p50_ms,
+  drift_per_tool_median: report.drift.per_tool_ratio ?? null,
+  gates_pass: gatesFailed.length === 0,
+  gates_failed: gatesFailed,
+};
+
 report.gates = {
   latency_drift_evaluated: report.drift.drift_evaluated,
   evaluated: [
@@ -1451,6 +1474,12 @@ console.log(
   `load average      start ${report.load_avg_start.join(" ")} -> end ${report.load_avg_end.join(" ")}`
 );
 console.log(`report written    ${resolve(args.out)}`);
+console.log(
+  `summary           ${report.summary.label} gates_pass=${report.summary.gates_pass}` +
+    (report.summary.gates_failed.length
+      ? ` failed=${report.summary.gates_failed.join(",")}`
+      : "")
+);
 
 if (gate.errorFail) console.error("soak FAILED: error rate above 5%");
 if (gate.driftFail) {

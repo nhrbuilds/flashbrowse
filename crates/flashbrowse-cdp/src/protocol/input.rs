@@ -54,6 +54,28 @@ pub struct DispatchKeyEventParams {
     pub text: Option<String>,
 }
 
+/// Params for `Input.synthesizeScrollGesture`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SynthesizeScrollGestureParams {
+    pub x: f64,
+    pub y: f64,
+    pub x_distance: f64,
+    pub y_distance: f64,
+}
+
+/// `Input.synthesizeScrollGesture` - scroll the page when `mouseWheel` is unreliable.
+pub async fn synthesize_scroll_gesture(
+    client: &CdpClient,
+    session_id: &str,
+    params: &SynthesizeScrollGestureParams,
+) -> Result<(), CdpError> {
+    let _: serde_json::Value = client
+        .send_typed(Some(session_id), "Input.synthesizeScrollGesture", params)
+        .await?;
+    Ok(())
+}
+
 /// Dispatch a mouse event (`mouseMoved` | `mousePressed` | `mouseReleased` | `mouseWheel`).
 pub async fn dispatch_mouse_event(
     client: &CdpClient,

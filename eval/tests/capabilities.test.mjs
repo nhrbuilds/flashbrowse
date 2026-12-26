@@ -68,7 +68,10 @@ function actionIdFor(tree, regex, label) {
   return Number(m[1]);
 }
 
-test("all 7 capability tasks are solvable end-to-end on Arm A (MCP) and Arm E (Playwright)", async (t) => {
+test(
+  "all 7 capability tasks are solvable end-to-end on Arm A (MCP) and Arm E (Playwright)",
+  { concurrency: false },
+  async (t) => {
   await access(releaseBin, fsConstants.X_OK);
   const tasks = await loadCapabilityTasks();
   const server = await startFixtureServer();
