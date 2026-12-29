@@ -1,5 +1,15 @@
 # Plans
 
+> **Historical plan.** This page records the plans as they were written, so the
+> body below is not a statement of the current state. Verified 2026-12-29: the
+> current release is v1.14.1 (crates.io and the GitHub release page). The client
+> layout is five flashbrowse repositories under the `nhrbuilds` organisation,
+> not one: `flashbrowse` holds the Rust core, CLI and MCP server,
+> `flashbrowse-js` the JavaScript and TypeScript client, `flashbrowse-go` the Go
+> client, `flashbrowse-php` the PHP client, and `flashbrowse-clients` the Python
+> and .NET clients. The single `clients/{python,go,dotnet,php}` repository with
+> one `pins/native.json` described below was not built.
+
 Two plans exist for where flashbrowse goes next: adaptability and distribution,
 and the launch of v1.12. Both are plans and not commitments; what has shipped
 since is marked in place. v1.13.0 is the current release, no date is attached to

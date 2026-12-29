@@ -49,16 +49,17 @@ verifies its archive before it runs anything, and implements the same contract.
 
 flashbrowse is a single Rust binary that drives Chrome over the Chrome DevTools
 Protocol or Firefox over WebDriver BiDi and turns the page's accessibility tree
-into a compressed text view an agent can act on. The current release is v1.13.0,
-published 2026-12-20: five platform archives plus `SHA256SUMS` and
+into a compressed text view an agent can act on. The current release is v1.14.1,
+published 2026-12-24: five platform archives plus `SHA256SUMS` and
 `release-manifest.json` on the
-[release page](https://github.com/nhrbuilds/flashbrowse/releases/tag/v1.13.0).
+[release page](https://github.com/nhrbuilds/flashbrowse/releases/tag/v1.14.1).
 
-The CLI and all six crates are published on crates.io at 1.13.0, so
+The CLI and all six crates are published on crates.io at 1.14.1, so
 `cargo install flashbrowse` installs the current release. The npm wrapper
-`@nhrbuilds/flashbrowse` is at 1.6.0 on npm and pins native v1.12.2 until the
-next wrapper publish. There is no Homebrew formula or tap, so on a machine
-without Rust the installer or a release archive is how you get it.
+`@nhrbuilds/flashbrowse` is at 1.14.1 on npm and pins native v1.14.1 through
+its five per-platform packages, which are published at that same version. There
+is no Homebrew formula or tap, so on a machine without Rust the installer or a
+release archive is how you get it.
 
 Every claim the project makes has a file behind it, and each of those files
 names the date and the build its numbers came from:
